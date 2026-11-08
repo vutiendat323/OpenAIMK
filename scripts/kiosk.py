@@ -150,19 +150,38 @@ def avatar_command(command, manifest_path):
     return [*command, "--motion-config", str(manifest_path)]
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "status", "stop"))
-    parser.add_argument("--service", choices=("api", "visual", "avatar", "all"), default="all")
-    args = parser.parse_args()
-    os.chdir(ROOT)
-    RUNTIME.mkdir(exist_ok=True)
-    env = {
-        **os.environ,
+def local_settings(path):
+    """KEY=VALUE lines from a local, uncommitted file (e.g. TREND_STAFF_TOKEN).
+
+    `.runtime/` is git-ignored, so values kept here never reach the repository. Blank lines,
+    comments and lines without "=" are skipped; one pair of surrounding quotes is removed.
+    """
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return {}
+    values = {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def service_environment(environ, settings_path):
+    """The services' environment: exported values win over the local settings file."""
+    base = {**local_settings(settings_path), **environ}
+    return {
+        **base,
         "TREND_CODEX_VOICE": "1",
-        "TREND_AVATAR_URL": os.environ.get("TREND_AVATAR_URL", "http://127.0.0.1:8010"),
-        "TREND_MERCHANT_ENABLED": os.environ.get("TREND_MERCHANT_ENABLED", "1"),
-        "TREND_PRINT_QUEUE": os.environ.get("TREND_PRINT_QUEUE", "GP-C180I"),
+        "TREND_AVATAR_URL": base.get("TREND_AVATAR_URL", "http://127.0.0.1:8010"),
+        "TREND_MERCHANT_ENABLED": base.get("TREND_MERCHANT_ENABLED", "1"),
+        "TREND_PRINT_QUEUE": base.get("TREND_PRINT_QUEUE", "GP-C180I"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(ROOT / "Audio/src") + os.pathsep + str(ROOT),
         "HF_HOME": str(RUNTIME / "huggingface"),
@@ -170,6 +189,16 @@ def main():
         "NEMO_CACHE_DIR": str(RUNTIME / "torch/NeMo"),
         "TORCHINDUCTOR_COMPILE_THREADS": "4",
     }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("start", "status", "stop"))
+    parser.add_argument("--service", choices=("api", "visual", "avatar", "all"), default="all")
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    RUNTIME.mkdir(exist_ok=True)
+    env = service_environment(os.environ, RUNTIME / "kiosk.env")
     for name, (port, command) in SERVICES.items():
         if args.service not in ("all", name):
             continue

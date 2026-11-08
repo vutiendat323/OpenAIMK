@@ -12,6 +12,8 @@ const english: Record<string, string> = {
   'Phải nhỏ hơn thời lượng tối đa.': 'Must be less than the max length.',
   'Ngoài giới hạn cho phép.': 'Outside the allowed range.',
   'Mã nhân viên': 'Staff code',
+  Mở: 'Open',
+  'Không kiểm tra được mã.': 'The code could not be checked.',
   'Áp dụng từ khách tiếp theo.': 'Applies from the next guest.',
   'Đã lưu. Áp dụng ngay cho khách tiếp theo.': 'Saved. Applies to the next guest.',
   'Đã lưu. Khách hiện tại giữ thiết lập cũ; áp dụng từ khách tiếp theo.':

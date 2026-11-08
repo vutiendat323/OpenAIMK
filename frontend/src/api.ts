@@ -91,6 +91,8 @@ export const api = {
     ),
   progress: (token: string) => request<Progress>('progress', token),
   kioskTiming: () => request<KioskTimingInfo>('kiosk/timing'),
+  // Answers only for the server's staff token (403 wrong code, 503 staff code not set up).
+  checkStaffCode: (staffCode: string) => request<unknown>('staff/metrics', staffCode),
   saveKioskTiming: (staffCode: string, values: TimingValues) =>
     request<KioskTimingInfo & { applies: 'now' | 'next_guest' }>(
       'kiosk/timing',

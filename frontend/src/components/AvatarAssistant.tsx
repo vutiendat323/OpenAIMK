@@ -43,11 +43,14 @@ export function AvatarAssistant({
   voice,
   token,
   controlsVisible = true,
+  staffOnly = (action) => action(),
 }: {
   voice: Voice
   token: string
   // Staff hide the microphone buttons together with Settings (Ctrl+Alt+S).
   controlsVisible?: boolean
+  // Turning the microphone on or off is a staff action: it may first ask for the staff code.
+  staffOnly?: (action: () => void) => void
 }) {
   const { t, character } = usePreferences()
   const phase = assistantPhase(voice)
@@ -155,14 +158,14 @@ export function AvatarAssistant({
               <Button
                 className="assistant-start"
                 disabled={voice.busy || !token || !voice.voiceOptionsReady}
-                onClick={() => void voice.arm(token)}
+                onClick={() => staffOnly(() => void voice.arm(token))}
               >
                 <Mic size={18} />
                 {t(voice.busy ? 'Đang kết nối…' : 'Bật micro')}
               </Button>
             ) : (
               <div className="assistant-controls-row">
-                <Button className="assistant-disarm" onClick={voice.disarm}>
+                <Button className="assistant-disarm" onClick={() => staffOnly(voice.disarm)}>
                   <MicOff size={16} />
                   {t('Tắt micro')}
                 </Button>

@@ -100,13 +100,26 @@ function SettingsSelect({
   )
 }
 
-export function SettingsDialog({ voice }: { voice: ReturnType<typeof useKioskVoice> }) {
+export function SettingsDialog({
+  voice,
+  staffOnly = (action) => action(),
+}: {
+  voice: ReturnType<typeof useKioskVoice>
+  // Opening Settings is a staff action: it may first ask for the staff code.
+  staffOnly?: (action: () => void) => void
+}) {
   const { theme, language, character, setTheme, setLanguage, setCharacter, t } = usePreferences()
   const [section, setSection] = useState<(typeof sections)[number]['id']>('general')
+  const [open, setOpen] = useState(false)
   return (
     <Dialog
-      onOpenChange={(open) => {
-        if (open) setSection('general')
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) return setOpen(false)
+        staffOnly(() => {
+          setSection('general')
+          setOpen(true)
+        })
       }}
     >
       <DialogTrigger asChild>

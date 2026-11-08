@@ -12,6 +12,15 @@ from test_kiosk_runtime import FakeCodex
 from trendcoffee.api import create_app
 from trendcoffee.kiosk import InteractionHost
 
+STAFF_CODE = "staff-test-secret"
+
+
+def unlock(page):
+    """Settings is staff-only: enter the code (any UI language) once per page load."""
+    page.locator(".staff-unlock input").fill(STAFF_CODE)
+    page.locator(".staff-unlock button[type=submit]").click()
+    page.locator(".staff-unlock").wait_for(state="detached")
+
 
 @pytest.mark.parametrize(
     "width,height", [(1440, 1000), (851, 605), (768, 1000), (375, 812), (667, 375)]
@@ -25,7 +34,10 @@ def test_settings_popup_preserves_choices_and_cart_and_returns_keyboard_focus(sv
     host = InteractionHost(svc, codex=FakeCodex())
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(service=svc, kiosk_host=host), host="127.0.0.1", port=0, log_level="error"
+            create_app(service=svc, kiosk_host=host, staff_token=STAFF_CODE),
+            host="127.0.0.1",
+            port=0,
+            log_level="error",
         )
     )
     worker = threading.Thread(target=server.run, daemon=True)
@@ -53,6 +65,7 @@ def test_settings_popup_preserves_choices_and_cart_and_returns_keyboard_focus(sv
                 page.locator(".product-add").get_by_role("button", name="Thêm").click()
                 trigger = page.get_by_role("button", name="Cài đặt", exact=True)
                 trigger.click()
+                unlock(page)
                 popup = page.get_by_role("dialog")
                 expect(popup).to_have_accessible_name("Cài đặt")
                 expect(popup).to_be_visible()
@@ -146,6 +159,7 @@ def test_settings_popup_preserves_choices_and_cart_and_returns_keyboard_focus(sv
                 expect(page.locator("html")).to_have_attribute("data-theme", "dark")
                 expect(page.locator("html")).to_have_attribute("lang", "en")
                 page.get_by_role("button", name="Settings", exact=True).click()
+                unlock(page)
                 expect(popup.get_by_role("button", name="Dark", exact=True)).to_have_attribute(
                     "aria-pressed", "true"
                 )
@@ -180,6 +194,7 @@ def test_settings_popup_preserves_choices_and_cart_and_returns_keyboard_focus(sv
                 assert not errors, errors
                 page.reload()
                 page.get_by_role("button", name="Cài đặt", exact=True).click()
+                unlock(page)
                 expect(page.get_by_role("combobox", name="Giọng nói", exact=True)).to_have_text(
                     "Rio"
                 )

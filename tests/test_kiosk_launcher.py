@@ -174,3 +174,31 @@ def test_missing_rest_clip_fails_before_start(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="rest"):
         kiosk.avatar_command(["old-server"], manifest)
+
+
+def test_local_settings_file_supplies_values_the_shell_did_not_export(tmp_path):
+    """2026-11-08: staff should not have to export TREND_STAFF_TOKEN before every start."""
+    from scripts import kiosk
+
+    settings = tmp_path / "kiosk.env"
+    settings.write_text(
+        "# local, never committed\n"
+        "TREND_STAFF_TOKEN='from-file'\n"
+        'TREND_PRINT_QUEUE="Other-Printer"\n'
+        "\n"
+        "not a setting\n"
+    )
+    assert kiosk.local_settings(settings) == {
+        "TREND_STAFF_TOKEN": "from-file",
+        "TREND_PRINT_QUEUE": "Other-Printer",
+    }
+    assert kiosk.local_settings(tmp_path / "missing.env") == {}
+
+    env = kiosk.service_environment({"PATH": "/bin"}, settings)
+    assert env["TREND_STAFF_TOKEN"] == "from-file"
+    assert env["TREND_PRINT_QUEUE"] == "Other-Printer"
+    exported = kiosk.service_environment({"TREND_STAFF_TOKEN": "exported"}, settings)
+    assert exported["TREND_STAFF_TOKEN"] == "exported", "an exported value wins over the file"
+    assert kiosk.service_environment({}, tmp_path / "missing.env")["TREND_PRINT_QUEUE"] == (
+        "GP-C180I"
+    )

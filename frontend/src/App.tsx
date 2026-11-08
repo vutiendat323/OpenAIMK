@@ -19,6 +19,7 @@ import { PaymentQr } from './components/PaymentQr'
 import { AvatarAssistant } from './components/AvatarAssistant'
 import { SettingsDialog } from './components/SettingsDialog'
 import { VirtualKeyboard } from './components/VirtualKeyboard'
+import { StaffUnlock } from './components/StaffUnlock'
 import { matchShortcut, saveShown, storedShown } from './kioskShortcuts'
 import { DEFAULT_IDLE_SECONDS } from './kioskTiming'
 import { usePreferences } from './usePreferences'
@@ -113,9 +114,14 @@ export default function App() {
   }, [navigation.open, navigation.view])
   const [settingsVisible, setSettingsVisible] = useState(() => storedShown('settings'))
   const [keyboardEnabled, setKeyboardEnabled] = useState(() => storedShown('keyboard'))
+  // Staff-only actions (Settings, microphone on/off) need the staff code once per page load.
+  const [staffVerified, setStaffVerified] = useState(false)
+  const [staffAction, setStaffAction] = useState<(() => void) | null>(null)
+  const staffOnly = (action: () => void) =>
+    staffVerified ? action() : setStaffAction(() => action)
   useEffect(() => {
-    // Staff shortcuts: Ctrl+Alt+S hides/shows the Settings button; Ctrl+Alt+K turns the
-    // on-screen keyboard off/on (for example while testing with a physical keyboard).
+    // Staff shortcuts: Ctrl+Alt+S hides/shows the staff buttons (display only); Ctrl+Alt+K
+    // turns the on-screen keyboard off/on (for example while testing with a physical keyboard).
     const onKey = (event: KeyboardEvent) => {
       const shortcut = matchShortcut(event)
       if (!shortcut) return
@@ -576,7 +582,7 @@ export default function App() {
             />
           </a>
           <div className="header-actions">
-            {settingsVisible && <SettingsDialog voice={voice} />}
+            {settingsVisible && <SettingsDialog voice={voice} staffOnly={staffOnly} />}
             <Button
               variant="ghost"
               className="navigation-toggle header-cart"
@@ -607,7 +613,12 @@ export default function App() {
       )}
       <div className="kiosk-layout">
         {voice.enabled && (
-          <AvatarAssistant voice={voice} token={token} controlsVisible={settingsVisible} />
+          <AvatarAssistant
+            voice={voice}
+            token={token}
+            controlsVisible={settingsVisible}
+            staffOnly={staffOnly}
+          />
         )}
         <div
           className="menu-workspace"
@@ -1014,6 +1025,16 @@ export default function App() {
         >
           <ChevronUp aria-hidden="true" />
         </button>
+      )}
+      {staffAction && (
+        <StaffUnlock
+          onUnlock={() => {
+            setStaffVerified(true)
+            setStaffAction(null)
+            staffAction()
+          }}
+          onClose={() => setStaffAction(null)}
+        />
       )}
       {keyboardEnabled && <VirtualKeyboard />}
     </div>
