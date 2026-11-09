@@ -1393,6 +1393,13 @@ The user clarified: preserve the standing avatar’s warm face/color; correct ex
 - Report: pressing Ctrl+Alt+K a second time did not show the keyboard. Chromium reproduction (fixture server): focus a field → keyboard opens → Ctrl+Alt+K hides it and stores `hidden` → Ctrl+Alt+K again stores `shown` but nothing appears, because the field is still focused and a focused field fires no new `focusin`; it appeared only after touching another field.
 - Change, test-first (`tests/test_keyboard_shortcut_browser.py`, red before): `VirtualKeyboard` checks the focused element when it mounts (the shortcut remounts it), so turning the keyboard on shows it for the field that already has focus. With no field focused it stays closed until a field is touched, as before. Frontend 68 tests, lint/format/typecheck clean, built.
 
+## Trend Kiosk Manager: desktop window to start, stop and restart services — 2026-11-05
+
+- User request: a desktop app to start/stop the services and manage their lifecycle, simple for non-technical staff. Defaults chosen by Claude (the user opted out of questions): Python + Tkinter (the project's `.venv` already has Tk 9; no new dependency), Vietnamese text, calls `scripts/kiosk.py` instead of reimplementing it, so ownership rules stay the same.
+- `scripts/kiosk_manager.py` (logic, no window) and `scripts/kiosk_manager_gui.py` (window). Per service: status light (running / starting / stopped / port used by another program), Bật, Tắt, Khởi động lại, Nhật ký; also all-services buttons and Mở kiosk. Stop/restart while a guest is served asks: wait until the kiosk has been free for 30 s, do it now, or cancel. Settings: staff code (env first, else `.runtime/kiosk-manager.json` at 0600) and an optional watchdog (off by default; 3 restarts per 10 min, 30 s apart; only services that were running or started from the window).
+- Tests (`tests/test_kiosk_manager.py`, 16): state, kiosk status, guest warning rule, launcher command and token, failure text, settings, watchdog limits, idle wait, log tail, desktop entry, and the real window when a screen exists (built with fake data). Run live: a no-op `start all` and an API restart while the kiosk was free both succeeded. The window was seen on the user's X display (screenshot of the window only).
+- Not covered: clicking through the dialogs by hand, Avatar/Visual restarts from the window (they load models), and the optional watchdog on a real crash. `docs/workflows/kiosk-manager.md` explains use.
+
 ## Pickup cards (thẻ rung) on every order — 2026-11-06
 
 - User decisions (spec `docs/superpowers/specs/2026-11-06-vibrating-card-design.md`): the shop's 16 vibrating pickup cards are assigned by the kiosk, rotating 1→16→1 over all new orders (takeaway and dine-in), with no busy tracking; staff make the card vibrate by hand. The table is still chosen as before.
@@ -1472,3 +1479,12 @@ The user clarified: preserve the standing avatar’s warm face/color; correct ex
 - Menu snapshot in the Codex developer instructions (`codex_voice.compact_catalog`): every item keeps id, name, category and price; a description that only repeats the name, `availability: unknown`, `stale: false` and the options every item shares (`size: tiêu chuẩn`) are stated once in the legend. 51 items: 9,346 → 5,022 characters (−46%). Sold-out/stale/own-options items stay marked.
 - Measured (real Codex `gpt-6-luna`, text turns only, no realtime voice, temporary database, only `kiosk_menu` executable; `.runtime/qa/menu-filter-probe.py`; old = previous tool schema, snapshot and instructions; 4 questions × 2 runs per variant, interleaved): screen showed exactly the right items for "trà dưới 50 nghìn" new 2/2 vs old 0/2 (old showed all 51) and "các loại bánh" new 2/2 vs old 0/2 (old showed 3 of 10); spoken answers for cheapest item / most expensive smoothie correct in both (4/4 each). One tool call per question in both. Time to final answer median ≈5.6 s new vs ≈5.8 s old with ±1.5 s spread: no measurable latency change at this sample size.
 - Backend: 576 non-browser tests pass; Ruff clean. The browser tests that fail (menu scroll, merchant categories, navigation, reference cart; 34 in the full run) fail the same way on HEAD without this change (compared in a temporary worktree). Needs an API restart (and MCP clients reconnect) to take effect; not tried with the live voice.
+
+## Trend Kiosk Manager merged into main — 2026-11-09
+
+- Report: the desktop shortcut "Trend Kiosk Manager" did nothing. Root cause: the manager was
+  committed only on `feat/kiosk-manager` (a9c23e2, 2026-11-05 16:26); the shortcut was installed from
+  that branch and the checkout returned to `main` at 16:27, so `scripts/kiosk_manager_gui.py` was no
+  longer in the working tree (`Errno 2`; `Terminal=false` hid the error).
+- Merged the branch into `main` (only conflict: this file; both sides kept). `kiosk.py` itself was
+  not at fault.
