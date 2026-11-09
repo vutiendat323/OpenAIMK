@@ -172,3 +172,66 @@ def test_the_prompt_stays_clear_of_the_on_screen_keyboard(svc, width, height):
         keyboard.locator('[data-skbtn="1"]').click()
         page.wait_for_timeout(300)
         assert page.evaluate(COVERED) == []
+
+
+def test_ctrl_alt_s_hides_and_shows_both_buttons_on_the_fullscreen_assistant(svc):
+    """2026-11-09: the idle (fullscreen) assistant's "Tắt micro" and "Bắt đầu nói" follow it too."""
+    import asyncio
+
+    from playwright.sync_api import expect, sync_playwright
+
+    executable = shutil.which("chromium") or shutil.which("chromium-browser")
+    if not executable:
+        pytest.skip("Local Chromium required")
+
+    class ConnectingCodex(FakeCodex):
+        async def create_thread(self, *args):
+            await asyncio.Event().wait()
+
+    host = InteractionHost(svc, codex=ConnectingCodex())
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(service=svc, kiosk_host=host), host="127.0.0.1", port=0, log_level="error"
+        )
+    )
+    worker = threading.Thread(target=server.run, daemon=True)
+    worker.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.02)
+        assert server.started
+        port = server.servers[0].sockets[0].getsockname()[1]
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=executable,
+                args=[
+                    "--no-sandbox",
+                    "--use-fake-ui-for-media-stream",
+                    "--use-fake-device-for-media-stream",
+                ],
+            )
+            try:
+                page = browser.new_page(
+                    viewport={"width": 1224, "height": 946}, permissions=["microphone", "camera"]
+                )
+                page.goto(f"http://127.0.0.1:{port}/")
+                begin = page.get_by_role("button", name="Bắt đầu nói", exact=True)
+                disarm = page.get_by_role("button", name="Tắt micro", exact=True)
+                expect(begin).to_be_visible()
+                expect(page.locator(".assistant-idle")).to_have_count(1)
+                expect(disarm).to_be_visible()
+                page.keyboard.press("Control+Alt+s")
+                expect(begin).to_have_count(0)
+                expect(disarm).to_have_count(0)
+                expect(page.locator(".assistant-idle")).to_have_count(1)  # still fullscreen
+                assert not host.active  # the shortcut does not start a guest session
+                page.keyboard.press("Control+Alt+s")
+                expect(begin).to_be_visible()
+                expect(disarm).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        server.should_exit = True
+        worker.join(timeout=5)

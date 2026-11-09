@@ -1488,3 +1488,20 @@ The user clarified: preserve the standing avatar’s warm face/color; correct ex
   longer in the working tree (`Errno 2`; `Terminal=false` hid the error).
 - Merged the branch into `main` (only conflict: this file; both sides kept). `kiosk.py` itself was
   not at fault.
+
+## On-screen keyboard: tab, caps and shift — 2026-11-09
+
+- Report (screens of the staff code prompt): tab typed a dot, caps and shift closed the keyboard.
+- Causes, reproduced in Chromium (`tests/test_virtual_keyboard_keys_browser.py`, 4 red before):
+  (1) simple-keyboard types a tab character on {tab} by default (`"a\tb"`); (2) caps/shift redraw
+  the keys inside the key's own pointerdown handler, so the pressed key was out of the page before
+  the event bubbled on: React no longer found the wrapper's `onPointerDown` (no `preventDefault`,
+  focus moved to the page, the 120 ms focusout check closed the keyboard) and the document
+  listener's `contains` missed it; (3) shift worked as a second caps lock.
+- `VirtualKeyboard`: `tabCharOnTab={false}`; the focus guard is `onPointerDownCapture`; the outside-
+  press check uses `event.composedPath()`; caps stays on until pressed again, shift applies to the
+  next key only (both reset when a field opens the keyboard).
+- Ctrl+Alt+S on the fullscreen (idle) assistant already hides/shows "Tắt micro" and "Bắt đầu nói"
+  (Avatar 3D and Pet checked in Chromium); regression test added in `tests/test_staff_code_browser.py`.
+- Pre-existing, not changed: `tests/test_assistant_idle_browser.py` fails (5) because "Cài đặt" now
+  asks for the staff code (since 86c4a5a) and on two layout assertions.

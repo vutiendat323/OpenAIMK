@@ -7,6 +7,9 @@ import type { Box, Offset } from '../keyboardDrag'
 export function VirtualKeyboard() {
   const [isOpen, setIsOpen] = useState(false)
   const [layoutName, setLayoutName] = useState('default')
+  // Caps stays on until pressed again; shift applies to the next key only (as on a real keyboard).
+  const capsRef = useRef(false)
+  const shiftOnceRef = useRef(false)
   const [, setInputVal] = useState('')
   const activeInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const keyboardRef = useRef<{ setInput: (input: string) => void } | null>(null)
@@ -40,6 +43,8 @@ export function VirtualKeyboard() {
       activeInputRef.current = target
       setInputVal(target.value || '')
       keyboardRef.current?.setInput(target.value || '')
+      capsRef.current = false
+      shiftOnceRef.current = false
       setLayoutName('default')
       setIsOpen(true)
     }
@@ -78,6 +83,10 @@ export function VirtualKeyboard() {
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null
       if (!target) return
+      // Caps/shift redraw the keys while this event is still bubbling, so by now the pressed key
+      // may no longer be in the page and `contains` misses it; the dispatch path still has it
+      // (2026-11-09: caps and shift closed the keyboard).
+      if (wrapperRef.current && event.composedPath().includes(wrapperRef.current)) return
 
       if (
         isOpen &&
@@ -139,13 +148,23 @@ export function VirtualKeyboard() {
     activeInputRef.current.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
+  const showLayout = () =>
+    setLayoutName(capsRef.current !== shiftOnceRef.current ? 'shift' : 'default')
+
   const onKeyPress = (button: string) => {
-    if (button === '{shift}' || button === '{lock}') {
-      setLayoutName((prev) => (prev === 'default' ? 'shift' : 'default'))
-    }
-    if (button === '{enter}') {
+    if (button === '{lock}') {
+      capsRef.current = !capsRef.current
+      shiftOnceRef.current = false
+      showLayout()
+    } else if (button === '{shift}') {
+      shiftOnceRef.current = !shiftOnceRef.current
+      showLayout()
+    } else if (button === '{enter}') {
       setIsOpen(false)
       activeInputRef.current?.blur()
+    } else if (shiftOnceRef.current) {
+      shiftOnceRef.current = false
+      showLayout()
     }
   }
 
@@ -192,8 +211,10 @@ export function VirtualKeyboard() {
       role="region"
       aria-label="Bàn phím ảo Kiosk"
       style={{ translate: `${offset.x}px ${offset.y}px` }}
-      onPointerDown={(e) => {
-        // Prevent clicking keys from stealing focus from active input
+      onPointerDownCapture={(e) => {
+        // Prevent clicking keys from stealing focus from active input. Capture phase: caps and
+        // shift redraw the keys inside the key's own handler, after which a bubbling React
+        // handler no longer finds this wrapper and focus would move to the page.
         e.preventDefault()
       }}
     >
@@ -213,6 +234,8 @@ export function VirtualKeyboard() {
         }}
         layoutName={layoutName}
         mergeDisplay={true}
+        // Kiosk fields are single-purpose; a tab character would only corrupt a search or code.
+        tabCharOnTab={false}
         display={{ '{space}': 'space' }}
         onChange={onChange}
         onKeyPress={onKeyPress}
