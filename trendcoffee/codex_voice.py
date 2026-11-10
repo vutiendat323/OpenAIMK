@@ -35,6 +35,8 @@ for the requested order/payment, your ENTIRE final reply must be exactly that to
 result's qr_reply, which names the order's pickup card, e.g.
 'Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 7.' Copy it
 character for character, never another card number. No preamble, summary or question.
+When that result also has qr_reply_spoken=true, the kiosk has already said qr_reply aloud to
+the guest: the guest has heard it; still end with exactly qr_reply (it is not said twice).
 Speak like a warm, friendly barista: natural Vietnamese, light emotion (pleased,
 curious, encouraging), never stiff or robotic, and vary your wording between turns.
 For conversation, greetings and drink suggestions use two or three short sentences,
@@ -379,6 +381,16 @@ class CodexVoice:
             timeout=5,
         )
 
+    async def append_speech(self, thread_id, text):
+        """Have the realtime voice say exactly `text` now (experimental app-server method).
+
+        2026-11-10 probe: speech started 0.73-0.79 s after the request, word for word, when
+        the voice was idle; sent during a reply it was blended into that reply.
+        """
+        await self.request(
+            "thread/realtime/appendSpeech", {"threadId": thread_id, "text": text}, timeout=5
+        )
+
     async def _read(self):
         try:
             while raw := await self.process.stdout.readline():
@@ -569,7 +581,9 @@ class CodexVoice:
                 "config": {
                     "web_search": "disabled",
                     "features.skip_host_skill_discovery": True,
-                    "model_reasoning_effort": "medium",
+                    # User decision 2026-11-10: low (lowest level Luna offers) for faster
+                    # guest replies; was medium. See docs/PROGRESS.md for the A/B probe.
+                    "model_reasoning_effort": "low",
                     # Codex would otherwise load the repo's coding AGENTS.md and the
                     # host's whole skill list (~26k chars, measured 2026-11-07) into
                     # every guest turn; neither is for serving guests.

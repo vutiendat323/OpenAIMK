@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import math
+import re
 import secrets
 import struct
 import time
@@ -314,6 +315,14 @@ PROMISE_ALLOWANCE = 3.0
 # Codex's answer not yet said this long after it arrived (and after Trend stops speaking) is
 # asked for again (2026-11-07). Answers that were relayed were spoken within 4.3-6.2 s.
 RELAY_WAIT = 5.0
+# A pending QR's sentence is said by the kiosk through the realtime voice as soon as the tool
+# returns (2026-11-10); it waits at most this long for Trend to finish its acknowledgement,
+# because speech appended mid-reply is blended into that reply.
+QR_SPEECH_WAIT = 3.0
+# After the kiosk said it, a reply that starts the QR sentence again within this long (Codex's
+# identical answer relayed by the voice) is stopped.
+QR_REPEAT_WINDOW = 60.0
+QR_PHRASE = re.compile(r"quét\s+(mã\s+)?qr", re.IGNORECASE)
 
 
 def screen_order(menu, ids):
@@ -904,6 +913,9 @@ class InteractionHost:
         recovered = set()  # guest requests the kiosk already ran itself
         unheard = [None]  # (text, at) of Codex's latest answer Trend has not said yet
         relayed = set()  # guest requests whose unheard answer was already asked for again
+        # The QR sentence the kiosk had the voice say: when, and which reply carried it.
+        qr_said = {"text": "", "at": None, "turn": None}
+        qr_flagged = set()  # replies already stopped for saying the QR sentence again
 
         async def stop_unbacked_result(note=UNBACKED_RESULT_NOTE, *, payment=False):
             reply_stopped[0] = True
@@ -965,6 +977,55 @@ class InteractionHost:
                 )
                 self.cleanup_tasks.add(task)
                 task.add_done_callback(self.cleanup_tasks.discard)
+
+        async def say_qr(text):
+            """Have the realtime voice say a pending QR's exact sentence now (2026-11-10)."""
+            waited = 0.0
+            while (
+                self.playing or any(role == "assistant" for role, _ in transcript_buffers)
+            ) and waited < QR_SPEECH_WAIT:
+                await asyncio.sleep(WARNING_POLL)  # let Trend finish its acknowledgement
+                waited += WARNING_POLL
+            thread = self.thread_id
+            if (
+                not self.active
+                or generation != self.generation
+                or self.voice_connection is not connection
+                or not thread
+            ):
+                return
+            qr_said.update(text=text, at=self.clock(), turn=None)
+            self.audio_metrics["qr_said_by_kiosk"] = (
+                self.audio_metrics.get("qr_said_by_kiosk", 0) + 1
+            )
+            try:
+                await self.codex.append_speech(thread, text)
+            except Exception:
+                logging.getLogger(__name__).exception("Kiosk QR speech failed")
+
+        def repeats_qr(turn_id, text):
+            """A later reply starting the QR sentence the kiosk already had the voice say."""
+            at = qr_said["at"]
+            if at is None or self.clock() - at > QR_REPEAT_WINDOW or not QR_PHRASE.search(text):
+                return False
+            if qr_said["turn"] is None:
+                qr_said["turn"] = turn_id  # the first such reply is the kiosk's own speech
+                return False
+            return turn_id != qr_said["turn"] and turn_id not in qr_flagged
+
+        async def stop_repeated_qr(turn_id):
+            qr_flagged.add(turn_id)
+            reply_stopped[0] = True
+            if self.speaker is not None:
+                self.speaker.interrupt()
+            self.audio_metrics["qr_repeats_stopped"] = (
+                self.audio_metrics.get("qr_repeats_stopped", 0) + 1
+            )
+            logging.getLogger(__name__).warning(
+                "Trend began the QR sentence again at %s; the kiosk already said it, reply stopped",
+                time.strftime("%H:%M:%S"),
+            )
+            await self.emit("voice_turn", role="user")  # the browser stops this reply too
 
         def delegated(request_at):
             turn = codex_turn_at[0]
@@ -1114,6 +1175,19 @@ class InteractionHost:
                     self.screen = {"kind": "menu", "ids": set(shown) or None, "at": self.clock()}
                 elif name in SCREEN_TOOLS:
                     self.screen = {"kind": name, "ids": None, "at": self.clock()}
+                if (
+                    name in PAYMENT_TOOLS
+                    and result.get("qr_reply")
+                    and self.voice_active
+                    and self.greeted
+                    and hasattr(self.codex, "append_speech")
+                ):
+                    # The guest hears the QR sentence ~0.75 s after the tool returns instead of
+                    # after Codex writes it and the voice relays it (~4 s, 2026-11-10 trace).
+                    result = {**result, "qr_reply_spoken": True}
+                    task = asyncio.create_task(say_qr(result["qr_reply"]))
+                    self.cleanup_tasks.add(task)
+                    task.add_done_callback(self.cleanup_tasks.discard)
                 if call:
                     self.calls[call] = result
                     while len(self.calls) > 128:
@@ -1138,6 +1212,8 @@ class InteractionHost:
                     and item.get("phase") in (None, "final_answer")
                     and text
                     and self.greeted
+                    # The kiosk already had the voice say this QR sentence: not unheard.
+                    and not (qr_said["text"] and said(text, qr_said["text"]))
                 ):
                     unheard[0] = answer = (text, self.clock())
                     task = asyncio.create_task(relay_unheard(answer))
@@ -1181,6 +1257,8 @@ class InteractionHost:
                 transcript_buffers[key] = text
                 if role == "assistant" and guard.reply(str(turn_id), text, self.clock()):
                     await stop_unbacked_result()
+                elif role == "assistant" and repeats_qr(str(turn_id), text):
+                    await stop_repeated_qr(str(turn_id))
                 elif (
                     role == "assistant"
                     and not paid_verified[0]

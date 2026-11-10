@@ -65,7 +65,7 @@
   guest apply to the next guest. Maple defaults only when no browser preference exists.
 - Voice assets: `frontend/public/voice/` → build → `trendcoffee/static/voice/`.
   Read the consistency evaluation before preparing clips; context recovery needs no render.
-- Baseline: `gpt-6-luna`, medium reasoning, Fast/priority disabled (user decision 2026-11-03). The user authorized model/
+- Baseline: `gpt-6-luna`, low reasoning (user decision 2026-11-10; was medium), Fast/priority disabled (user decision 2026-11-03). The user authorized model/
   configuration trials for latency on 2026-10-24; see `docs/evals/native-input-latency.md`.
   Preserve AV Fusion speaker ownership and validate a replacement before deploying it.
 - Greeting requires a fresh microphone packet, visual worker readiness and a ready
@@ -82,6 +82,8 @@
   gets a paid answer. Pickup cards: every new order gets card 1–16, rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant
   order description (no card header on the printed invoice, user decision 2026-11-06); see `docs/superpowers/specs/2026-11-06-vibrating-card-design.md`.
   See `docs/evals/qr-checkout-flow.md` for the payment contract and fixture evidence.
+  The kiosk itself has the realtime voice say `qr_reply` (`append_speech`) when the tool returns
+  (2026-11-10); Codex still ends with qr_reply and the voice's repeat is stopped (`QR_REPEAT_WINDOW`).
   Keep QR inline and stable checkout IDs on retries; preserve per-cup and whole-order notes.
 - QR presence does not prove payment. Tests/probes use fixtures without real merchant
   orders, payment actions or printer jobs.
