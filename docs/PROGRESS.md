@@ -1505,3 +1505,115 @@ The user clarified: preserve the standing avatar’s warm face/color; correct ex
   (Avatar 3D and Pet checked in Chromium); regression test added in `tests/test_staff_code_browser.py`.
 - Pre-existing, not changed: `tests/test_assistant_idle_browser.py` fails (5) because "Cài đặt" now
   asks for the staff code (since 86c4a5a) and on two layout assertions.
+
+## Kiosk Manager: "Mở kiosk" opens the browser fullscreen — 2026-11-09
+
+- Request: the "Mở kiosk" button should open the browser in fullscreen (F11). `kiosk_manager.open_kiosk` now starts the first Chromium-family browser found (`chromium-browser`, `chromium`, `google-chrome-stable`, `google-chrome`) with `--start-fullscreen`, in its own session so closing the manager keeps the page; with no Chromium it falls back to the default browser (not fullscreen) and the window says so. My call: `--start-fullscreen`, not `--kiosk`, so staff can leave with F11.
+- Tests (`tests/test_kiosk_manager.py`, +2, red before). Checked live with the same command and a temporary profile: CDP reported `windowState: fullscreen`. Not checked: the button inside the real window, or a new window joining the already running kiosk browser (which uses the default profile).
+
+## "Authentication required" (login keyring) after auto-login — 2026-11-09
+
+- Report: a GNOME dialog "The login keyring did not get unlocked when you logged into your computer" on the kiosk screen. Cause (checked): `/etc/gdm/custom.conf` has `AutomaticLogin=metek`, so no password is typed and PAM cannot unlock `login.keyring`; the autostart (`scripts/kiosk_autostart.py` → `kiosk_manager.open_kiosk`) starts Chromium, which looks up "Chromium Safe Storage" in the Secret Service and so asks for the password (that keyring item exists, `login.keyring` changed at the 18:39 login).
+- Change, test-first: `kiosk_browser_command` adds `--password-store=basic`, so a browser the manager or the autostart starts does not use the keyring. Chromium already running keeps its old setting until it restarts. Side effect: cookies this browser profile saved earlier under the keyring key are not reread (the kiosk page stores no passwords; camera/microphone permissions are not encrypted and stay).
+- Not done (user decision needed): blank login-keyring password in Seahorse, which would also remove the prompt for every other app but stores secrets unencrypted.
+- Checked: 24 manager/autostart tests pass; Chromium started with the new command and a temporary profile made no Safe Storage lookup on the session bus. Not checked: the next real auto-login.
+
+## Voice trace: lost requests, undelegated orders, latency, other voices — 2026-11-10
+
+Read-only investigation, no code changed. Data: Codex rollouts `~/.codex/archived_sessions/` (authoritative;
+`thread_history_1.sqlite` misses items, e.g. this morning's tool calls), `.runtime/kiosk-api.log`,
+`.runtime/av-worker.log`, live `/api/kiosk/status`; 2026-11-09 16:00 → 2026-11-10 09:17 (staff testing plus guests).
+Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` prints guest/Trend/Codex/tool events).
+
+- **Requests lost when the session ends mid-turn (largest "not working" cause):** 16 Codex turns were aborted
+  within 1 s of `realtime_session_closed`, e.g. "Đúng rồi, một cam tươi mang đi" (16:03), "Trà Bắc, ờ, tại quán"
+  (18:55), "Cà phê sữa" (09:02:46, the session closed 0.9 s after it), "Cho tại bàn 2" (08:20). Sessions end on
+  presence "leave": while active, `PresencePolicy` needs the *same face track id* within `presence_distance_m`
+  (0.6 m) and ends after `leave_seconds` (5 s, `.runtime/kiosk-timing.json`) without it; a new track id, stepping
+  back, or a missed face counts as gone. The end reason is not logged. Voice start also failed 14 times at
+  `av_check` with `no_live_face_within_0.8m` ("faces 0"). The C920 runs at ~15 fps in the current low light
+  (gain 255, exposure 66.6 ms), which may worsen tracking (not measured).
+- **Orders the voice only promised:** in rollouts 73/79 clear order sentences were delegated, 1 rescued by the
+  promise takeover, 5 never ("Ok cho 3 latte mang đi nha", "Ờ cho 3 trà bắp tại bàn", "Cho thêm một matcha coco
+  tại bàn số 8", "cho cà-phê", "Cho mình 2 cam tươi"). The voice answered "Dạ, có ngay!" / "Trend nhận rồi, có
+  ngay nha" / "để mình thêm ngay"; `claim_guard.PROMISE` matches none of these (checked), so no takeover ran.
+  The voice also spoke results with no tool ("Đã xong, hai cam tươi…" 17:30:02; "Bạn quét QR… thẻ số 7"
+  08:54:32 before any tool); the claim guard stopped 19 such replies since 11-09.
+- **Latency (175 Codex answers, 11-09 evening):** guest speech end → spoken answer transcript median 14.4 s
+  (p90 23.1). Turn start → first tool 2.7 s (p90 6.7); `kiosk_checkout` 3.3 s (p90 4.6; merchant payment
+  initiate 1.5–3.0 s); last tool → final answer 1.8 s (p90 4.7) even for the fixed QR sentence; Codex answer →
+  end of Trend's spoken transcript 6.8 s (p90 11.7), which includes the speaking time (start of speech not
+  recorded). Turns where the guest spoke again mid-turn (steered, 16) median 14.7 s. First turn per guest:
+  ~10.6k input tokens, 0 cached.
+- **Other voices:** transcripts contain staff/companion talk ("đứng trước mặt nó thì nó nghe…", "Nó không có in
+  ra", "Còn nếu mà em order thất bại…"); Trend answered several, some were delegated. In the four sessions
+  sampled live this morning Fusion was locked and rejected 44–48 packets per session (`silenced_reject`), so
+  leakage of a non-locked face is not shown; Fusion does not judge whether the locked guest speaks *to the
+  kiosk*. The diarizer dropped 29 chunks in 36 sessions since 08:19 (`diarizer behind realtime`); after a
+  lock a dropped chunk is silenced, cutting the guest's own words ("cho CD", "hai trái chốt").
+- **Misleading logs:** "A guest turn cut Trend off; 380 ms dropped" and "reply audio arrived while the speaker
+  was stopped" fire on almost every guest turn: native audio is a continuous WebRTC stream, so the speaker
+  queue always holds ~400 ms (quiet frames included); they do not show a real cut. Fusion counters and the
+  presence reason live only in memory per guest.
+- Open: whether non-locked voices pass Fusion (a read-only sampler of `/api/kiosk/status` with presence was
+  left running this morning, scratchpad only).
+
+## Codex reasoning effort low vs medium (A/B probe) — 2026-11-10
+
+- User request: Luna at "Instant/light/low" for faster replies. Luna advertises only low, medium, high, xhigh,
+  max (`~/.codex/models_cache.json`); low is the lowest.
+- Probe `.runtime/qa/effort-probe.py` (real `gpt-6-luna`, real kiosk instructions/tools/menu snapshot,
+  delegation-shaped text turns, `kiosk_menu` on a temporary database, checkout/payment/cart as recorded fixtures
+  with a 3.3 s merchant delay; no real order). 6 cases × 2 rounds per effort, interleaved; each turn starts a
+  new app-server, so absolute times include that start. Data: `output/voice-trace-2026-11-10/effort-ab.json`.
+- Result: answer median medium 9.8 s vs low 9.9 s (first tool 5.5 vs 4.7 s); no measurable speed-up (spread
+  6.5–25.6 s). Correct medium 11/12, low 10/12: for "Cho mình một latte" (no fulfillment) low guessed takeaway
+  and placed the order 2/2 (medium asked once, ordered without fulfillment once). The "trà dưới 50 nghìn" case
+  was scored wrongly by the probe (both efforts filtered `max_price_vnd` 49999 and answered the same).
+- Code and test changed to low and `CLAUDE.md` updated. The user chose low anyway ("B. Dùng low"); deployed with
+  the API restart at 09:49 (pid 61731), together with the QR speech below.
+
+## The kiosk says a pending QR through the realtime voice at once — 2026-11-10
+
+- User request: the slow part is waiting for the QR sentence; the kiosk should say it (card + QR) as soon as
+  checkout finishes, with the realtime voice itself (no pre-recorded clips), Codex keeping the context.
+- Probe `.runtime/qa/append-speech-probe.py` (real native voice, no tools): `thread/realtime/appendSpeech`
+  (experimental app-server method) made Trend start the exact QR sentence 0.73–0.79 s after the request, 3/3
+  word for word; sent while Trend was answering, it was blended into that answer. Data:
+  `output/voice-trace-2026-11-10/append-speech-probe.json`. Before: Codex wrote the sentence 1.8 s (median)
+  after the tool and the voice started it ~2–3 s later (start not recorded).
+- Change, test-first (`tests/test_qr_speech.py`, 7 tests; 6 red before): when `kiosk_checkout`/`kiosk_payment`
+  returns `qr_reply`, the result given to Codex gains `qr_reply_spoken: true` (instructions say the guest has
+  heard it and the final reply stays exactly qr_reply) and the kiosk calls `CodexVoice.append_speech` after
+  Trend stops speaking (at most `QR_SPEECH_WAIT` 3 s). The first reply with "quét QR" after that is the kiosk's
+  own; a later one within `QR_REPEAT_WINDOW` (60 s), i.e. Codex's identical answer relayed by the voice, is
+  stopped like an unbacked claim (log "Trend began the QR sentence again", `audio_metrics.qr_repeats_stopped`).
+  Codex's identical answer no longer counts as unheard, so no relay turn repeats it.
+- Backend 655 passed, 9 skipped, 13 environment-only collection errors (no cv2). Deployed with the 09:49 API
+  restart. Not yet observed with a real order and guest: whether the relayed repeat is stopped before it is
+  audible, and the measured time from checkout to the QR sentence.
+
+## The kiosk page reconnects by itself after an API restart — 2026-11-10
+
+- Report: after the 09:35 API restart the kiosk page never reconnected; the API saw no request until F5.
+  Cause: the page retried 0.5 s after its socket closed, while the API was still down; arm() loads the audio
+  worklets (`/voice-capture.js`, `/voice-playback.js`) from the API, that failed, and the catch branch turned
+  the microphone off without scheduling another try (only `socket.onclose` retried).
+- Change, test-first (`tests/test_kiosk_restart_browser.py`: page armed, API stopped 2 s, new API on the same
+  port; red "the page never reconnected" before, green after): an automatic reconnect that fails before its
+  socket opens schedules the next try with the same backoff (0.5→8 s); a denied or missing microphone/camera
+  (`NotAllowedError`, `NotFoundError`, `SecurityError`) still stops for a person; turning the microphone off
+  cancels retries. Frontend 76 tests, lint, typecheck; rebuilt. Pages loaded before this build need one F5.
+- Also seen: `detach()` logs "Kiosk controller detached" at shutdown even when no controller is attached.
+- Browser tests failing since the staff code (86c4a5a), not by this change: 12 in `test_pet_browser.py`,
+  `test_microphone_feedback_browser.py`, `test_kiosk_boundaries_browser.py` (they open Settings or press
+  "Bật micro", which now ask for the staff code), besides `test_assistant_idle_browser.py`.
+
+## Merchant payment initiation waits 8 s — 2026-11-10
+
+- 10:02 checkout: `initiate` answered in 4.19 s, over the 4 s client limit, so the guest got
+  `merchant_unreachable` and no QR (same on 2026-11-06, when the merchant had in fact created the payment).
+  Seen initiate times 1.5–3.0 s, up to 4.2 s.
+- Change, test-first (`tests/test_merchant.py::test_payment_initiation_waits_longer_than_other_merchant_calls`,
+  red before): `MerchantClient.initiate` uses `INITIATE_TIMEOUT` = 8 s; every other merchant call keeps 4 s.
+  57 merchant/checkout/voucher/card tests pass. Deployed with an API restart while the kiosk was free.
