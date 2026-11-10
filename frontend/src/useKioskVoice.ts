@@ -127,6 +127,8 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
   const autoArmAttempted = useRef(false)
   const reconnectTimer = useRef(0)
   const reconnectAttempts = useRef(0)
+  // The next arm() is an automatic reconnect, not a staff action.
+  const reconnecting = useRef(false)
   const armRef = useRef(arm)
   useLayoutEffect(() => {
     armRef.current = arm
@@ -350,9 +352,18 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       setVoiceBusy(false)
     }
   }
+  function scheduleReconnect(token: string) {
+    reconnecting.current = true
+    setState('connecting')
+    setStatus('Đang kết nối lại giọng nói…')
+    const delay = Math.min(500 * 2 ** reconnectAttempts.current, 8000)
+    reconnectAttempts.current = Math.min(reconnectAttempts.current + 1, 4)
+    reconnectTimer.current = window.setTimeout(() => void armRef.current(token), delay)
+  }
   function shutdown(notify = true) {
     speakingIndicator.current?.reset()
     clearTimeout(reconnectTimer.current)
+    reconnecting.current = false
     const runtime = rt.current
     runtime.sessionEpoch++
     setAvatarStream(null)
@@ -405,6 +416,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
   }
   async function arm(token: string) {
     if (rt.current.socket || busy) return
+    const retrying = reconnecting.current
     clearTimeout(reconnectTimer.current)
     setBusy(true)
     setStatus('Đang kết nối…')
@@ -532,6 +544,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
         runtime.generation = 0
         runtime.worklet?.port.postMessage({ generation: 0 })
         reconnectAttempts.current = 0
+        reconnecting.current = false
         socket.send(
           JSON.stringify({
             type: 'auth',
@@ -677,11 +690,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
         if (runtime.socket !== socket) return
         shutdown()
         if (code === 1008) return // authorization / another kiosk controller
-        setState('connecting')
-        setStatus('Đang kết nối lại giọng nói…')
-        const delay = Math.min(500 * 2 ** reconnectAttempts.current, 8000)
-        reconnectAttempts.current = Math.min(reconnectAttempts.current + 1, 4)
-        reconnectTimer.current = window.setTimeout(() => void armRef.current(token), delay)
+        scheduleReconnect(token)
       }
       const cameraLive = () =>
         stream.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted)
@@ -745,6 +754,16 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       )
     } catch (error) {
       shutdown()
+      // While the API restarts, an automatic reconnect fails before its socket opens (the audio
+      // worklets load from the API) and must try again (2026-11-10: the page stopped for good).
+      // Only a denied or missing device needs a person.
+      const denied =
+        error instanceof DOMException &&
+        ['NotAllowedError', 'NotFoundError', 'SecurityError'].includes(error.name)
+      if (retrying && !denied) {
+        scheduleReconnect(token)
+        return
+      }
       setStatus(
         error instanceof Error && error.message.startsWith('avatar_')
           ? 'Chưa kết nối được avatar. Kiểm tra dịch vụ LiveTalking rồi bật micro lại.'
