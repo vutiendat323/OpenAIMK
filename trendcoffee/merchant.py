@@ -97,6 +97,9 @@ def table_key(label):
     return str(int(value)) if value.isascii() and value.isdigit() else value
 
 
+INITIATE_TIMEOUT = 8  # seconds; payment initiation is the slow merchant step (1.5-4.2 s seen)
+
+
 class MerchantClient:
     def __init__(self, *, transport=None, voucher_code=None):
         self.transport = transport
@@ -164,10 +167,10 @@ class MerchantClient:
             raise MerchantError("merchant_order_mismatch")
         return subtotal
 
-    def _request(self, method, path, data=None):
+    def _request(self, method, path, data=None, timeout=4):
         try:
             with httpx.Client(
-                timeout=4, transport=self.transport, follow_redirects=False
+                timeout=timeout, transport=self.transport, follow_redirects=False
             ) as client:
                 with client.stream(method, BASE + path, json=data) as response:
                     if not 200 <= response.status_code < 300:
@@ -347,6 +350,9 @@ class MerchantClient:
                 "orderSlug": order["merchant"]["order_slug"],
                 "paymentMethod": "bank-transfer",
             },
+            # 2026-11-06 and 2026-11-10: initiate answered in just over 4 s after creating the
+            # payment, so the 4 s limit left the guest without a QR (merchant_unreachable).
+            timeout=INITIATE_TIMEOUT,
         )
 
     def _image(self, value):

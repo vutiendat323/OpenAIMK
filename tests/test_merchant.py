@@ -405,3 +405,25 @@ def test_read_payment_without_merchant_never_fabricates_a_qr(svc):
     with pytest.raises(ServiceError, match="order_not_found"):
         svc.payment(svc.new_session(), order["id"])
     assert svc.payment(token, order["id"])["status"] == "not_connected"
+
+
+def test_payment_initiation_waits_longer_than_other_merchant_calls(monkeypatch):
+    """2026-11-10 10:02: initiate answered in 4.19 s; the 4 s limit turned it into
+    merchant_unreachable and the guest got no QR (the same happened on 2026-11-06)."""
+    import trendcoffee.merchant as merchant
+
+    seen = []
+    real = merchant.httpx.Client
+
+    def client(*args, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(merchant.httpx, "Client", client)
+    api = merchant.MerchantClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"result": {}}))
+    )
+    order = {"merchant": {"order_slug": "abc123"}}
+    api.initiate(order)
+    api.fetch(order)
+    assert seen == [8, 4], "initiate waits 8 s; other calls keep 4 s"
