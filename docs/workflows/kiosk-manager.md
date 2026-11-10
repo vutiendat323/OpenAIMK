@@ -14,7 +14,9 @@ chỉ dừng các tiến trình mà launcher đã ghi nhận cho thư mục này
 - Thanh trên cùng: **Kiosk đang rảnh** (xanh), **Đang phục vụ khách** (cam), hoặc chưa kết nối được.
 - Ba dịch vụ: Trend (API), Thị giác (Visual), Nhân vật (Avatar). Mỗi dịch vụ có đèn trạng thái
   (xanh đang chạy, cam đang khởi động, đỏ đã tắt, xám = cổng đang do chương trình khác dùng) và các nút
-  Bật, Tắt, Khởi động lại, Nhật ký. Có thêm Bật tất cả, Tắt tất cả, Khởi động lại tất cả, Mở kiosk.
+  Bật, Tắt, Khởi động lại, Nhật ký. Có thêm Bật tất cả, Tắt tất cả, Khởi động lại tất cả, Mở kiosk
+  (mở trang kiosk bằng Chromium toàn màn hình như nhấn F11; nhấn F11 để thoát; chạy với `--password-store=basic` nên không hiện hộp thoại mở khóa keyring; không có Chromium thì dùng
+  trình duyệt mặc định, chưa toàn màn hình).
 - Tắt hoặc khởi động lại khi **đang có khách**: cửa sổ hỏi chọn *Chờ khách xong rồi làm* (tự làm khi kiosk
   rảnh liên tục 30 giây), *làm ngay* (ngắt khách), hoặc Hủy.
 - Cài đặt: mã nhân viên `TREND_STAFF_TOKEN` (lấy từ biến môi trường nếu có, nếu không từ

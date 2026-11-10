@@ -197,3 +197,42 @@ def test_the_window_shows_each_service_and_blocks_a_second_start(monkeypatch):
         )
     finally:
         root.destroy()
+
+
+def test_open_kiosk_uses_a_chromium_browser_in_fullscreen(monkeypatch):
+    """ "Mở kiosk" opens the page like pressing F11: a Chromium-family browser, fullscreen."""
+    installed = {"chromium": "/usr/bin/chromium", "google-chrome": "/usr/bin/google-chrome"}
+    command = manager.kiosk_browser_command("http://127.0.0.1:8080", installed.get)
+    assert command == [
+        "/usr/bin/chromium",
+        "--start-fullscreen",
+        "--password-store=basic",
+        "http://127.0.0.1:8080",
+    ]
+    assert manager.kiosk_browser_command("http://x", {"google-chrome-stable": "/c"}.get) == [
+        "/c",
+        "--start-fullscreen",
+        "--password-store=basic",  # no login-keyring prompt after GNOME auto-login
+        "http://x",
+    ]
+    assert manager.kiosk_browser_command("http://x", lambda name: None) is None
+
+
+def test_open_kiosk_starts_the_browser_apart_from_the_window(monkeypatch):
+    started = []
+
+    class FakeProcess:
+        def __init__(self, command, **options):
+            started.append((command, options))
+
+    monkeypatch.setattr(manager.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(manager, "kiosk_browser_command", lambda url, which=None: ["b", url])
+    assert manager.open_kiosk(8080) is True
+    command, options = started[0]
+    assert command == ["b", "http://127.0.0.1:8080"]
+    assert options["start_new_session"] is True  # closing the manager keeps the kiosk page
+    opened = []
+    monkeypatch.setattr(manager, "kiosk_browser_command", lambda url, which=None: None)
+    monkeypatch.setattr(manager.webbrowser, "open", opened.append)
+    assert manager.open_kiosk(8080) is False  # no Chromium: the default browser, not fullscreen
+    assert opened == ["http://127.0.0.1:8080"]

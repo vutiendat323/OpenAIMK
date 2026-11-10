@@ -7,9 +7,11 @@ The window itself is `kiosk_manager_gui.py`. This module has no window code, so 
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 try:  # run as `scripts.kiosk_manager` (tests) or as a script from this folder (the window)
@@ -29,6 +31,40 @@ LABELS = {
     "avatar": "Nhân vật",
 }
 ACTION_TIMEOUT = 150  # seconds; the API and the avatar load models when they start
+
+
+BROWSERS = ("chromium-browser", "chromium", "google-chrome-stable", "google-chrome")
+
+
+def kiosk_browser_command(url, which=shutil.which):
+    """Chromium-family browser command that opens `url` fullscreen (like pressing F11)."""
+    for name in BROWSERS:
+        path = which(name)
+        if path:
+            # `basic` keeps Chromium away from the GNOME login keyring. After auto-login the
+            # keyring stays locked (no password was typed), so Chromium's "Safe Storage" lookup
+            # raised an "Authentication required" prompt on the kiosk screen. The kiosk page
+            # stores no passwords; only the cookies this browser saved earlier are not reread.
+            return [path, "--start-fullscreen", "--password-store=basic", url]
+    return None
+
+
+def open_kiosk(port=None):
+    """Open the kiosk page fullscreen. Returns False when it fell back to the default browser."""
+    url = f"http://127.0.0.1:{port or API_PORT}"
+    command = kiosk_browser_command(url)
+    if command:
+        # Its own session, so closing the manager keeps the kiosk page open.
+        subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+    webbrowser.open(url)
+    return False
 
 
 def service_state(name):

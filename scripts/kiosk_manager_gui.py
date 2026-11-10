@@ -10,7 +10,6 @@ import queue
 import threading
 import time
 import tkinter as tk
-import webbrowser
 from tkinter import font as tkfont
 from tkinter import ttk
 
@@ -279,7 +278,8 @@ class ManagerApp:
         self.sample()
 
     def open_kiosk(self):
-        webbrowser.open(f"http://127.0.0.1:{core.API_PORT}")
+        if not core.open_kiosk():
+            self.say("Không thấy Chromium, nên mở bằng trình duyệt mặc định (chưa toàn màn hình).")
 
     # ----- dialogs -----
 
