@@ -241,8 +241,10 @@ class VoiceGate:
         th = self.thresholds
         guest_face = s.guest_asd is not None and s.guest_asd >= th.asd_accept
         not_trend = s.trend_voice is None or s.trend_voice < th.trend_match
+        # With a voiceprint the voice must not be another: the guest's own barge-in scores
+        # 0.5-0.6 against Trend's echo (live logs 2026-11-11), so a match is not required.
         guest_voice = not self.voiceprint_ready or (
-            s.guest_voice is not None and s.guest_voice >= th.voice_match
+            s.guest_voice is not None and s.guest_voice > th.voice_reject
         )
         if guest_face and not_trend and guest_voice:
             self._accept(outs, s, "kept_barge_in")
@@ -262,7 +264,9 @@ class VoiceGate:
         when the guest's mouth moves over anybody's voice). Without a score the onset stays held,
         through pauses of up to `PHRASE_GAP_PACKETS`; ASD alone releases it only when the phrase
         ends that short ("dạ", "Kem": `kept_asd_short`), after `SCORE_WAIT_PACKETS` held packets
-        (no score is coming) or while Trend plays (rule 1 is unchanged). An onset dropped on a
+        (no score is coming). While Trend plays the same holds (live lip test, 16:56:57: lips
+        over Trend's voice gave high ASD): a barge-in passes once its score is not a reject, and
+        after the release each packet needs a score above `voice_reject`. An onset dropped on a
         voice reject although the guest's lips moved stops those short releases for
         `ASD_DISTRUST_PACKETS`: the other person's short phrases would pass on the same lips.
         """
@@ -296,24 +300,22 @@ class VoiceGate:
             else:
                 self._release_known(outs, "kept_voice" if s.guest_visible else "kept_voice_hidden")
         elif rejects:
-            if not s.playing and self._onset_confirmations() >= th.confirm_packets:
+            if self._onset_confirmations() >= th.confirm_packets:
                 # The guest's lips moved over another voice: ASD alone misleads for a while.
                 self._distrust = ASD_DISTRUST_PACKETS
             self._drop(outs, "silenced_echo" if s.playing else "silenced_other_voice")
         elif self._onset_confirmations() >= th.confirm_packets and (
-            s.playing
-            or not self._awaits_score()
-            or sum(h.speech for h in self._held) >= SCORE_WAIT_PACKETS
+            not self._awaits_score() or sum(h.speech for h in self._held) >= SCORE_WAIT_PACKETS
         ):
             self._release_known(outs, "kept_barge_in" if s.playing else "kept_asd")
 
     def _awaits_score(self) -> bool:
-        """A held onset under the voiceprint, Trend silent, that has no voice score yet."""
+        """A held onset under the voiceprint that has no voice score yet (Trend playing or not)."""
         return (
             self._known
             and not self._confirmed
             and bool(self._held)
-            and not any(h.speech and (h.playing or h.guest_voice is not None) for h in self._held)
+            and not any(h.speech and h.guest_voice is not None for h in self._held)
         )
 
     def _onset_confirmations(self) -> int:

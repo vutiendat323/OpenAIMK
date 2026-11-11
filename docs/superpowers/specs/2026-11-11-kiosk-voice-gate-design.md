@@ -157,9 +157,15 @@ clearly silent (ASD ≤ reject, Trend not playing). The decision log counts thes
    - No score after 18 held speech packets (embedder failed or slow): ASD decides, as before.
    - `voice_reject` is 0.35 (was 0.45). Live logs: the guest's own 1 s score has p5 0.42 and
      median 0.60; other voices reached 0.32. Small sample (a few staff voices): re-measure.
-   - Rule 1 (Trend playing) is unchanged.
+   - Rule 1 with a voiceprint changed too (second live lip test, session 16:56:57: lips moving
+     over Trend's voice or another voice gave high ASD and 28 packets passed before a score).
+     A barge-in onset waits for the score like any onset and passes when the score is not a
+     reject; after the release each packet needs a score above `voice_reject` (it needed
+     ≥ `voice_match`; the guest's own barge-ins scored 0.52–0.61 against Trend's echo and were
+     silenced). An onset that starts in Trend's playback tail also waits for the score after
+     Trend stops. Without a voiceprint, rule 1 still decides on ASD.
    Cost: the first word of a phrase reaches Trend about 1 s late; a short word 0.32 s after it
-   ends.
+   ends; a barge-in (ngắt lời) starts about 1 s after the guest starts to talk.
 4. **Voiceprint ready, guest hidden or turned away**: accept on voice match alone.
 5. **Overlap** (guest ASD high while another face is talking, or the voice score falls in the
    uncertain band during speech): send the stretch to BSRNN with the guest enrolment and at least

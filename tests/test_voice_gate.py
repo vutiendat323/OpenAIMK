@@ -582,13 +582,16 @@ def test_two_explicit_vetoes_drop_a_held_onset():
     assert [o.reason for o in vetoed] == ["silenced_guest_silent"] * 3
 
 
-def test_with_a_voiceprint_a_barge_in_onset_passes_while_trend_plays():
+def test_with_a_voiceprint_a_barge_in_onset_passes_once_its_voice_is_not_another():
+    # Changed 2026-11-11 (live lip test while Trend spoke): the onset waits for a voice score.
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    outs = run(gate, [sig(i, guest_asd=0.9, trend_voice=0.2, playing=True) for i in range(2)])
-    assert [o.reason for o in outs] == ["kept_barge_in"] * 2
-    assert [o.pcm for o in outs] == [pcm(0), pcm(1)]
+    onset = [sig(i, guest_asd=0.9, playing=True) for i in range(2)]
+    assert run(gate, onset) == []
+    outs = gate.step(sig(2, guest_asd=0.9, guest_voice=0.5, trend_voice=0.2, playing=True))
+    assert [o.reason for o in outs] == ["kept_barge_in"] * 3
+    assert [o.pcm for o in outs] == [pcm(0), pcm(1), pcm(2)]
 
 
 def test_trends_echo_held_at_an_onset_is_not_released():
@@ -596,7 +599,10 @@ def test_trends_echo_held_at_an_onset_is_not_released():
     gate.reset(7)
     ready(gate)
     echo = [sig(i, guest_asd=0.5, trend_voice=0.9, playing=True) for i in range(3)]
-    barge = [sig(3 + i, guest_asd=0.9, trend_voice=0.2, playing=True) for i in range(2)]
+    barge = [
+        sig(3, guest_asd=0.9, playing=True),
+        sig(4, guest_asd=0.9, guest_voice=0.5, trend_voice=0.2, playing=True),
+    ]
     outs = run(gate, echo + barge)
     assert [(o.accepted, o.reason) for o in outs] == [(False, "silenced_echo")] * 3 + [
         (True, "kept_barge_in")
@@ -890,3 +896,62 @@ def test_a_new_guest_starts_with_asd_trusted():
     ready(gate)
     outs = short_phrase(gate, after)
     assert [o.reason for o in outs] == ["kept_asd_short"] * 4
+
+
+# Rule 1 with a voiceprint, changed 2026-11-11 (live lip test while Trend spoke, session
+# 16:56:57): Light-ASD is high when the guest's lips move over Trend's voice or another voice,
+# so a barge-in onset waits for a voice score, like every other onset.
+
+
+def test_while_trend_plays_lip_movement_alone_does_not_release_a_barge_in():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert run(gate, [lips(i, playing=True) for i in range(6)]) == []
+
+
+def test_while_trend_plays_lip_movement_over_another_voice_is_dropped():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [*(lips(i, playing=True) for i in range(12)), lips(12, 0.05, playing=True)])
+    assert [o.reason for o in outs] == ["silenced_echo"] * 13
+
+
+def test_after_a_barge_in_the_guests_uncertain_voice_still_passes_while_trend_plays():
+    # Live 16:54:22: the guest's own barge-in scored 0.52-0.61 and was silenced (needed 0.65).
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [lips(0, 0.7, playing=True)])
+    assert gate.step(lips(1, 0.5, playing=True))[0].reason == "kept_barge_in"
+    assert gate.step(lips(2, 0.2, playing=True))[0].reason == "silenced_echo"
+
+
+def test_an_onset_that_starts_while_trend_plays_still_waits_for_a_score_after_trend_stops():
+    # Live 16:57:59: the onset began in Trend's playback tail and was released on ASD alone.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    onset = [lips(0, playing=True), lips(1, playing=True)]
+    after = [lips(2 + i) for i in range(6)]
+    assert run(gate, [*onset, *after]) == []
+    outs = gate.step(lips(8, 0.2))
+    assert not any(o.accepted for o in outs) and len(outs) == 9
+
+
+def test_lip_movement_over_trends_voice_also_distrusts_asd_for_short_phrases():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [*(lips(i, playing=True) for i in range(12)), lips(12, 0.05, playing=True)])
+    pause = [sig(13 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    run(gate, pause)
+    outs = short_phrase(gate, 13 + PHRASE_GAP_PACKETS + 1)
+    assert [o.reason for o in outs] == ["silenced_asd_distrusted"] * 4
+
+
+def test_without_a_voiceprint_a_barge_in_still_passes_on_asd():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(lips(0, playing=True))[0].reason == "kept_barge_in"
