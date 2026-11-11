@@ -434,6 +434,7 @@ asyncio.run(run())
         "guest_voice",
         "trend_voice",
         "delay_ms",
+        "late",
     }
     assert report["name"].startswith("gate-") and report["name"].endswith("-7.jsonl")
     assert len(report["lines"]) == 6
@@ -542,7 +543,8 @@ async def run():
     await until(lambda: len(decisions) >= 3 and outs)
     await asyncio.sleep(0.05)
     await s.close()
-    lines = [json.loads(x) for f in log_dir.glob('gate-*.jsonl') for x in f.read_text().splitlines()]
+    files = list(log_dir.glob('gate-*.jsonl'))
+    lines = [json.loads(x) for f in files for x in f.read_text().splitlines()]
     report({'outs': [(any(p), a, r) for p, a, r in outs], 'decisions': decisions, 'lines': lines})
 
 asyncio.run(run())

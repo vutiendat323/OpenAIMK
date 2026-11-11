@@ -5,9 +5,11 @@ the returned `Out` list in order; a packet that is not accepted is returned as s
 length. See docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 
 Rules covered: 1 (Trend is playing: only the guest's barge-in passes), 2 (voiceprint not ready:
-hold an utterance until the guest's face confirms it), 3 and 4 (voiceprint ready: guest visible or
-hidden; each utterance's onset is held too, until the first decisive evidence), 5 (overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the
-driver collects `take_tse_requests()` and answers with `separated()`) and 6 (overlap without TSE
+hold an utterance until the guest's face confirms it; the release skips a companion talking before
+the word and keeps at most 0.64 s before the confirmation), 3 and 4 (voiceprint ready: guest
+visible or hidden; each utterance's onset is held too, until the first decisive evidence), 5
+(overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the driver
+collects `take_tse_requests()` and answers with `separated()`) and 6 (overlap without TSE
 enrolment: the unseparated mix is forwarded on high guest ASD, otherwise silence).
 
 Every `Out` leaves in microphone order: once a TSE stretch is open or pending, later packets wait
@@ -177,7 +179,6 @@ class VoiceGate:
             self._hold(outs, s)
             if self._confirmations() >= self.thresholds.confirm_packets:
                 self._release(outs)
-        return
 
     def take_tse_requests(self) -> list[TseRequest]:
         """Closed overlap stretches for the driver to separate, oldest first."""
@@ -353,7 +354,11 @@ class VoiceGate:
         if stretch is None:
             return
         self._open = None
-        if any(isinstance(e, _Stretch) and e.request_id and e.outs is None for e in self._queue):
+        in_flight = (
+            isinstance(e, _Stretch) and e.request_id is not None and e.outs is None
+            for e in self._queue
+        )
+        if any(in_flight):
             # one request at a time: this stretch leaves as if its separation failed
             stretch.outs = self._separated_outs(stretch, None)
             return
