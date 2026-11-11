@@ -1,3 +1,5 @@
+import pytest
+
 from trendcoffee.voice_gate import (
     HOLD_MAX_PACKETS,
     PACKET_BYTES,
@@ -109,8 +111,10 @@ def test_an_uncertain_short_word_is_accepted_on_asd_when_nobody_else_talks():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    assert gate.step(sig(0, guest_asd=0.9, guest_voice=0.55))[0].reason == "kept_asd"
-    assert gate.step(sig(1, guest_asd=0.9, guest_voice=None))[0].reason == "kept_asd"
+    assert gate.step(sig(0, guest_asd=0.9, guest_voice=0.55)) == []  # the onset is held
+    outs = gate.step(sig(1, guest_asd=0.9, guest_voice=None))
+    assert [o.reason for o in outs] == ["kept_asd"] * 2
+    assert gate.step(sig(2, guest_asd=0.9, guest_voice=None))[0].reason == "kept_asd"
 
 
 def test_a_hidden_guest_or_stale_camera_is_judged_on_voice_alone():
@@ -191,8 +195,10 @@ def test_an_uncertain_voice_without_enough_evidence_is_silenced_uncertain():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    assert gate.step(sig(0, guest_asd=0.5, guest_voice=0.55))[0].reason == "silenced_uncertain"
-    assert gate.step(sig(1, guest_asd=None, guest_voice=None))[0].reason == "silenced_uncertain"
+    held = run(gate, [sig(0, guest_asd=0.5, guest_voice=0.55), sig(1, guest_asd=None)])
+    assert held == []  # the onset waits for decisive evidence
+    outs = gate.step(sig(2, speech=False))  # ... which never came
+    assert [o.reason for o in outs] == ["silenced_uncertain"] * 2 + ["silenced_no_voice"]
 
 
 def test_overlap_after_enrolment_goes_to_tse_and_later_speech_waits_in_order():
@@ -506,3 +512,118 @@ def test_a_short_gap_does_not_split_an_overlap_stretch():
     run(gate, script)
     (request,) = gate.take_tse_requests()
     assert request.packets == tuple(pcm(i) for i in range(12))
+
+
+def utterance(gate, asd, **kw):
+    """Steps one utterance (then a pause); returns the Outs of its packets, in order."""
+    voice = kw.pop("voice", None)
+    signals = [
+        sig(i, guest_asd=a, guest_voice=None if voice is None else voice[i], **kw)
+        for i, a in enumerate(asd)
+    ]
+    outs = run(gate, [*signals, sig(len(asd), speech=False)])
+    return [o for o in outs if round(o.t / 0.08) < len(asd)]
+
+
+def test_with_a_voiceprint_the_measured_da_ramp_passes_from_its_first_packet():
+    # Issue 3: the voice score is reset at every pause, so a word onset is judged on lagging ASD.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = utterance(gate, [0.40, 0.55, 0.72, 0.96, 0.9])
+    assert [o.pcm for o in outs] == [pcm(i) for i in range(5)]
+    assert all(o.accepted for o in outs)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="NEEDS_CONTEXT: the ruling's '2 consecutive explicit vetoes drop the held onset' "
+    "drops packets 0-1 (ASD 0.06, 0.2 <= asd_reject) before ASD reaches 0.95; packets 2-5 pass",
+)
+def test_with_a_voiceprint_a_stale_asd_onset_passes_from_its_first_packet():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = utterance(gate, [0.06, 0.2, 0.29, 0.95, 0.96, 0.97])
+    assert [o.pcm for o in outs] == [pcm(i) for i in range(6)]
+
+
+def test_a_hidden_guests_short_word_passes_once_its_voice_matches():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = utterance(
+        gate, [None] * 5, guest_visible=False, voice=[None, None, None, 0.8, 0.8]
+    )  # the first voice score exists ~0.3 s into the word
+    assert [o.pcm for o in outs] == [pcm(i) for i in range(5)]
+    assert {o.reason for o in outs} == {"kept_voice_hidden"}
+
+
+def test_a_companions_utterance_with_a_rejected_voice_is_dropped():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = utterance(gate, [0.5] * 8, voice=[None, None, None, 0.2, 0.2, 0.2, 0.2, 0.2])
+    assert len(outs) == 8 and not any(o.accepted for o in outs)
+    assert {o.reason for o in outs} == {"silenced_other_voice"}
+
+
+def test_two_explicit_vetoes_drop_a_held_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    first = run(gate, [sig(0, guest_asd=0.5)])
+    vetoed = run(gate, [sig(1, guest_asd=0.1), sig(2, guest_asd=0.1)])
+    assert first == []
+    assert [o.reason for o in vetoed] == ["silenced_guest_silent"] * 3
+
+
+def test_with_a_voiceprint_a_barge_in_onset_passes_while_trend_plays():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [sig(i, guest_asd=0.9, trend_voice=0.2, playing=True) for i in range(2)])
+    assert [o.reason for o in outs] == ["kept_barge_in"] * 2
+    assert [o.pcm for o in outs] == [pcm(0), pcm(1)]
+
+
+def test_trends_echo_held_at_an_onset_is_not_released():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    echo = [sig(i, guest_asd=0.5, trend_voice=0.9, playing=True) for i in range(3)]
+    barge = [sig(3 + i, guest_asd=0.9, trend_voice=0.2, playing=True) for i in range(2)]
+    outs = run(gate, echo + barge)
+    assert [(o.accepted, o.reason) for o in outs] == [(False, "silenced_echo")] * 3 + [
+        (True, "kept_barge_in")
+    ] * 2
+
+
+def test_an_overlap_during_a_held_onset_follows_rule_6_without_tse():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [sig(0, guest_asd=0.5), sig(1, guest_asd=0.9, others_talking=True)])
+    assert [(o.accepted, o.reason) for o in outs] == [
+        (False, "silenced_overlap"),
+        (True, "kept_mix_overlap"),
+    ]
+
+
+def test_an_overlap_during_a_held_onset_goes_to_tse_with_the_held_audio():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = [sig(1 + i, guest_asd=0.9, others_talking=True) for i in range(TSE_HOP_PACKETS - 1)]
+    assert run(gate, [sig(0, guest_asd=0.5), *over]) == []
+    (request,) = gate.take_tse_requests()
+    assert request.packets == tuple(pcm(i) for i in range(TSE_HOP_PACKETS))
+
+
+def test_a_held_onset_never_exceeds_the_hold_limit():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [sig(i, guest_asd=0.5) for i in range(HOLD_MAX_PACKETS + 3)])
+    assert [o.reason for o in outs] == ["silenced_hold_limit"] * 3
+    assert not any(o.forward for o in outs)

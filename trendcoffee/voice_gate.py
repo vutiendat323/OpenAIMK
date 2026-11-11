@@ -6,7 +6,7 @@ length. See docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 
 Rules covered: 1 (Trend is playing: only the guest's barge-in passes), 2 (voiceprint not ready:
 hold an utterance until the guest's face confirms it), 3 and 4 (voiceprint ready: guest visible or
-hidden), 5 (overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the
+hidden; each utterance's onset is held too, until the first decisive evidence), 5 (overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the
 driver collects `take_tse_requests()` and answers with `separated()`) and 6 (overlap without TSE
 enrolment: the unseparated mix is forwarded on high guest ASD, otherwise silence).
 
@@ -34,6 +34,7 @@ HOLD_MAX_PACKETS = 24  # at most ~1.9 s of an unconfirmed utterance is held
 TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
 _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next one closes it
+_VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ class VoiceGate:
         self.tse_ready = False
         self._held: deque[Signals] = deque()
         self._confirmed = False  # the open utterance has been released
+        self._known = False  # the open utterance is judged with the guest voiceprint (rules 3/4)
+        self._vetoes = 0  # consecutive explicit vetoes in a held onset
         self._debt = 0  # packets the native input still has queued (one plays per step)
         self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
         self._open: _Stretch | None = None  # the stretch still collecting overlapped packets
@@ -110,7 +113,7 @@ class VoiceGate:
         self.voiceprint_ready = False
         self.tse_ready = False
         self._held.clear()
-        self._confirmed = False
+        self._end_state()
         self._debt = 0
         self._queue.clear()
         self._open = None
@@ -131,7 +134,7 @@ class VoiceGate:
         for held in self._held:
             self._silence(outs, held, "silenced_owner_changed")
         self._held.clear()
-        self._confirmed = False
+        self._end_state()
         self.owner = owner
         return outs
 
@@ -155,24 +158,22 @@ class VoiceGate:
             self._silence(outs, s, "silenced_no_guest")
             return
         if not s.speech:
-            self._drop_held(outs)
+            self._end_utterance(outs)
             self._silence(outs, s, "silenced_no_voice")
             return
-        if s.playing:  # rule 1; an open rule 2 utterance ends unconfirmed first, to keep order
-            self._drop_held(outs)
+        if not self._held and not self._confirmed:  # a new utterance
+            self._known = self.voiceprint_ready
+        if self._known:
+            self._decide_known(outs, s)
+        elif s.playing:  # rule 1; an open rule 2 utterance ends unconfirmed first, to keep order
+            self._end_utterance(outs)
             self._decide_playing(outs, s)
-            return
-        if self.voiceprint_ready and not self._held and not self._confirmed:
-            self._decide_known_voice(outs, s)
-            return
-        if self._confirmed:
+        elif self._confirmed:
             self._accept(outs, s, self._reason(s))
-            return
-        self._held.append(s)
-        if len(self._held) > HOLD_MAX_PACKETS:
-            self._silence(outs, self._held.popleft(), "silenced_hold_limit")
-        if self._confirmations() >= self.thresholds.confirm_packets:
-            self._release(outs)
+        else:
+            self._hold(outs, s)
+            if self._confirmations() >= self.thresholds.confirm_packets:
+                self._release(outs)
         return
 
     def take_tse_requests(self) -> list[TseRequest]:
@@ -219,6 +220,87 @@ class VoiceGate:
             self._accept(outs, s, "kept_barge_in")
         else:
             self._silence(outs, s, "silenced_echo")
+
+    def _decide_known(self, outs: list[Out], s: Signals) -> None:
+        """Voiceprint ready: the onset is held until decisive evidence, then rules 1/3/4 per packet.
+
+        Released on a guest voice match or on `confirm_packets` packets of high guest ASD with
+        nobody else talking (while Trend plays: that are not Trend's voice); dropped on a voice
+        reject, on `_VETO_PACKETS` consecutive explicit vetoes or when the utterance ends
+        undecided. An overlap during the hold sends the held audio and the packet to rule 5/6.
+        """
+        if self._confirmed:
+            if s.playing:
+                self._decide_playing(outs, s)
+            else:
+                self._decide_known_voice(outs, s)
+            return
+        th = self.thresholds
+        voice = s.guest_voice
+        matches = voice is not None and voice >= th.voice_match
+        rejects = voice is not None and voice <= th.voice_reject
+        veto = self._vetoed(s)
+        if (
+            not s.playing
+            and s.guest_visible
+            and not veto
+            and s.others_talking
+            and (self._high_asd(s) or not (matches or rejects))
+        ):
+            self._overlap_held(outs, s)
+            return
+        self._hold(outs, s)
+        self._vetoes = self._vetoes + 1 if veto else 0
+        if self._vetoes >= _VETO_PACKETS:
+            self._drop(outs, "silenced_echo" if s.playing else "silenced_guest_silent")
+        elif matches and not veto and not self._trend(s):
+            if s.playing:
+                self._release_known(outs, "kept_barge_in")
+            else:
+                self._release_known(outs, "kept_voice" if s.guest_visible else "kept_voice_hidden")
+        elif rejects:
+            self._drop(outs, "silenced_echo" if s.playing else "silenced_other_voice")
+        elif self._onset_confirmations() >= th.confirm_packets:
+            self._release_known(outs, "kept_barge_in" if s.playing else "kept_asd")
+
+    def _onset_confirmations(self) -> int:
+        return sum(
+            1
+            for h in self._held
+            if self._high_asd(h) and not (self._trend(h) if h.playing else h.others_talking)
+        )
+
+    def _release_known(self, outs: list[Out], reason: str) -> None:
+        for held in self._held:
+            if self._trend(held):  # rule 1 never passes Trend's own voice
+                self._silence(outs, held, "silenced_echo")
+            else:
+                self._accept(outs, held, reason)
+        self._held.clear()
+        self._confirmed = True
+        self._vetoes = 0
+
+    def _overlap_held(self, outs: list[Out], s: Signals) -> None:
+        """Rule 5/6 for the held onset and this overlapped packet, in order."""
+        held = [*self._held, s]
+        self._held.clear()
+        self._confirmed = True
+        self._vetoes = 0
+        for h in held:
+            self._overlap(outs, h)
+
+    def _vetoed(self, s: Signals) -> bool:
+        """A visible guest whose face clearly is not speaking."""
+        return (
+            s.guest_visible
+            and s.guest_asd is not None
+            and s.guest_asd <= self.thresholds.asd_reject
+        )
+
+    def _trend(self, s: Signals) -> bool:
+        return (
+            s.playing and s.trend_voice is not None and s.trend_voice >= self.thresholds.trend_match
+        )
 
     def _decide_known_voice(self, outs: list[Out], s: Signals) -> None:
         th = self.thresholds
@@ -332,11 +414,25 @@ class VoiceGate:
         self._held.clear()
         self._confirmed = True
 
-    def _drop_held(self, outs: list[Out]) -> None:
+    def _hold(self, outs: list[Out], s: Signals) -> None:
+        self._close_stretch()  # a held packet is not overlap: an open stretch is over
+        self._held.append(s)
+        if len(self._held) > HOLD_MAX_PACKETS:
+            self._silence(outs, self._held.popleft(), "silenced_hold_limit")
+
+    def _drop(self, outs: list[Out], reason: str) -> None:
         for held in self._held:
-            self._silence(outs, held, "silenced_unconfirmed")
+            self._silence(outs, held, reason)
         self._held.clear()
+        self._vetoes = 0
+
+    def _end_utterance(self, outs: list[Out]) -> None:
+        self._drop(outs, "silenced_uncertain" if self._known else "silenced_unconfirmed")
+        self._end_state()
+
+    def _end_state(self) -> None:
         self._confirmed = False
+        self._vetoes = 0
 
     @staticmethod
     def _reason(s: Signals) -> str:
