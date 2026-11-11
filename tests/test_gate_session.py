@@ -561,3 +561,78 @@ def test_the_tse_timeout_fits_inside_the_cores_wait_cap():
     from trendcoffee import gate_session
 
     assert gate_session.TSE_TIMEOUT_S == 1.2
+
+
+def _run_with_stderr(body, *args):
+    python = Path(os.environ.get("TREND_AV_PYTHON", ROOT / "Visual/.venv/bin/python"))
+    if not python.is_file():
+        pytest.skip("Kiosk perception Python environment needed")
+    result = subprocess.run(
+        [str(python), "-B", "-c", PREAMBLE + body, *map(str, args)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": f"{ROOT / 'Audio/src'}{os.pathsep}{ROOT}"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    return json.loads(result.stdout.strip().splitlines()[-1]), result.stderr
+
+
+def test_a_capture_file_is_private_and_only_the_newest_12_are_kept(tmp_path):
+    # Issue 5: raw microphone audio, owner-only (0600); older captures are pruned.
+    report, _ = _run_with_stderr(
+        """
+import os, time
+os.environ['TREND_VOICE_GATE_CAPTURE'] = '1'
+
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for i in range(15):  # captures left behind by earlier runs, oldest first
+        old = log_dir / f'capture-0000{i:02d}.jsonl'
+        old.write_text('')
+        os.utime(old, ns=(1_000_000_000 * (i + 1),) * 2)
+    s, outs, decisions = session(log_dir=log_dir)
+    await s.start()
+    await s.close()
+    files = sorted(log_dir.glob('capture-*.jsonl'), key=lambda p: p.stat().st_mtime_ns)
+    report({
+        'count': len(files),
+        'newest_mode': oct(files[-1].stat().st_mode & 0o777),
+        'kept_old': [f.name for f in files[:-1]],
+    })
+
+asyncio.run(run())
+""",
+        tmp_path,
+    )
+    assert report["newest_mode"] == "0o600"
+    assert report["count"] == 12
+    assert report["kept_old"] == [f"capture-0000{i:02d}.jsonl" for i in range(4, 15)]
+
+
+def test_a_worker_captures_at_most_12_sessions(tmp_path):
+    report, stderr = _run_with_stderr(
+        """
+import os
+os.environ['TREND_VOICE_GATE_CAPTURE'] = '1'
+
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    capturing = []
+    for i in range(14):
+        s, outs, decisions = session(log_dir=log_dir)
+        await s.start()
+        capturing.append(s._capture is not None)
+        await s.close()
+    report({'capturing': capturing, 'files': len(list(log_dir.glob('capture-*.jsonl')))})
+
+asyncio.run(run())
+""",
+        tmp_path,
+    )
+    assert report["capturing"] == [True] * 12 + [False] * 2
+    assert report["files"] == 12
+    notes = [x for x in stderr.splitlines() if "capture" in x.lower() and "limit" in x.lower()]
+    assert len(notes) == 1

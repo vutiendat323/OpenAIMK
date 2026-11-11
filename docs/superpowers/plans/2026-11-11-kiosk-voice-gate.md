@@ -489,16 +489,24 @@ git commit -m "feat: staff capture and offline replay for tuning the voice gate"
 - Create: `docs/evals/kiosk-voice-gate.md`
 - Modify: `docs/PROGRESS.md`
 
+- [ ] **Step 0:** With the user's go-ahead, bring `feat/voice-gate` into the main tree (merge or cherry-pick),
+  mindful of the other session's uncommitted files there; the default `TREND_VOICE_GATE` stays unset.
 - [ ] **Step 1:** With the user present and no guest (`curl -s http://127.0.0.1:8080/api/kiosk/status` →
   `session_active: false`), keep `TREND_VOICE_GATE` unset (fusion) and run the spec's scenarios (a)–(f), about 30 s
   each, with staff. Record per scenario: companion speech passed, Trend echo passed, guest words lost, whether (d)
   needed a repeat, and the delay (`delay_ms` p50/p90 from the gate log in gate mode; for fusion, the 0.7 s hold).
 - [ ] **Step 2:** Set `TREND_VOICE_GATE=gate` in `.runtime/kiosk.env`, restart only the API
-  (`scripts/kiosk.py stop --service api`, `start --service api`), repeat (a)–(f) with capture on.
-- [ ] **Step 3:** Tune thresholds with `scripts/voice_gate_replay.py` on the captures only; delete the captures.
-- [ ] **Step 4:** Write `docs/evals/kiosk-voice-gate.md` (numbers per scenario, both gates, the spec's pass
-  criteria, what passed and what did not) and a dated `docs/PROGRESS.md` entry. Set `TREND_VOICE_GATE` back to
-  unset unless the user approves `gate` after reading the results.
+  (`scripts/kiosk.py stop --service api`, `start --service api`), repeat (a)–(f) with capture on
+  (`TREND_VOICE_GATE_CAPTURE=1`). Capture is on **only for these staff runs**: it records raw microphone audio
+  (owner-only files, at most 12 sessions per worker, the newest 12 files kept).
+- [ ] **Step 3:** Unset `TREND_VOICE_GATE_CAPTURE` in `.runtime/kiosk.env`, restart only the API, then tune
+  thresholds with `scripts/voice_gate_replay.py` on the captures only; delete `.runtime/voice-gate/capture-*.jsonl`.
+- [ ] **Step 4:** Check that `TREND_VOICE_GATE_CAPTURE` is unset in `.runtime/kiosk.env` (restart only the API if
+  it was not) and that no `.runtime/voice-gate/capture-*.jsonl` is left (delete them). Write
+  `docs/evals/kiosk-voice-gate.md` (numbers per scenario, both gates, the spec's pass criteria, what passed and
+  what did not; report `delay_ms` separately for `late` records — released onsets and repaired stretches — and
+  live ones) and a dated `docs/PROGRESS.md` entry. Set `TREND_VOICE_GATE` back to unset unless the user approves
+  `gate` after reading the results.
 - [ ] **Step 5: Commit**
 
 ```bash

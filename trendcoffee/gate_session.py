@@ -46,6 +46,7 @@ MOUTH_ACTIVE = 0.5  # another face's mouth activity that counts as talking
 LOG_KEEP = 30  # decision logs kept (one per phiên phục vụ)
 HISTORY_PACKETS = 64  # raw microphone audio kept for TSE context (≈5 s)
 CAPTURE_ENV = "TREND_VOICE_GATE_CAPTURE"
+CAPTURE_MAX_SESSIONS = 12  # sessions one worker process records; also the capture files kept
 NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
 
 
@@ -61,6 +62,9 @@ class _Pending:
 
 class GateSession:
     """One guest's voice gate. All methods run on the event loop; none of them blocks."""
+
+    _captured_sessions = 0  # per worker process: capture stops after CAPTURE_MAX_SESSIONS
+    _capture_limit_noted = False
 
     def __init__(
         self,
@@ -458,8 +462,20 @@ class GateSession:
         Raw microphone audio plus the numeric face/ASD events, one line per packet, beside the
         decision logs. Needs the guest's consent, stays under git-ignored `.runtime/`, is deleted
         after use and must never run while a real guest is served (design spec, validation 2).
+        Files are owner-only (0600); a worker records at most CAPTURE_MAX_SESSIONS sessions and
+        only the newest CAPTURE_MAX_SESSIONS capture files are kept, in case the setting is left on.
         """
         if os.environ.get(CAPTURE_ENV, "").strip() != "1" or self.log_dir is None:
+            return
+        if GateSession._captured_sessions >= CAPTURE_MAX_SESSIONS:
+            if not GateSession._capture_limit_noted:
+                GateSession._capture_limit_noted = True
+                print(
+                    f"[gate_session] {CAPTURE_ENV}=1 ignored: capture limit of "
+                    f"{CAPTURE_MAX_SESSIONS} sessions reached in this worker; unset it",
+                    file=sys.stderr,
+                    flush=True,
+                )
             return
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -468,10 +484,22 @@ class GateSession:
             while path.exists():
                 n += 1
                 path = self.log_dir / f"{stem}-{n}.jsonl"
-            self._capture = path.open("x", encoding="utf-8", buffering=1)
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            self._capture = os.fdopen(fd, "w", encoding="utf-8", buffering=1)
         except OSError:
             logger.exception("voice gate capture unavailable")
             return
+        GateSession._captured_sessions += 1
+        try:
+            captures = sorted(
+                self.log_dir.glob("capture-*.jsonl"),
+                key=lambda p: (p.stat().st_mtime_ns, p.name),
+            )
+            for old in captures[: max(0, len(captures) - CAPTURE_MAX_SESSIONS)]:
+                if old != path:
+                    old.unlink()
+        except OSError:
+            logger.exception("voice gate capture pruning failed")
         print(
             f"[gate_session] WARNING {CAPTURE_ENV}=1: recording microphone audio to {path}; "
             "staff testing with consent only, delete after use",
