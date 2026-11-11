@@ -553,3 +553,11 @@ asyncio.run(run())
     assert [d["reason"] for d in report["decisions"]] == ["silenced_unconfirmed"] * 3
     assert all(d["late"] is True and d["accepted"] is False for d in report["decisions"])
     assert report["lines"] == report["decisions"]
+
+
+def test_the_tse_timeout_fits_inside_the_cores_wait_cap():
+    # Issue 2: a BSRNN call that runs this long has already been given up by the core
+    # (TSE_MAX_WAIT_PACKETS of 80 ms ≈ 1.12 s); 2.0 s left the single TSE thread busy for nothing.
+    from trendcoffee import gate_session
+
+    assert gate_session.TSE_TIMEOUT_S == 1.2

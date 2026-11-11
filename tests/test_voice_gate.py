@@ -2,6 +2,7 @@ from trendcoffee.voice_gate import (
     HOLD_MAX_PACKETS,
     PACKET_BYTES,
     TSE_HOP_PACKETS,
+    TSE_MAX_WAIT_PACKETS,
     Signals,
     VoiceGate,
 )
@@ -200,16 +201,19 @@ def test_overlap_after_enrolment_goes_to_tse_and_later_speech_waits_in_order():
     ready(gate, tse=True)
     over = [sig(i, guest_asd=0.9, others_talking=True, guest_voice=0.6) for i in range(3)]
     assert run(gate, over) == []
-    assert run(gate, [sig(3, speech=False)]) == []  # the overlap ended: request out, order kept
+    # two pauses join the stretch, the third closes it: request out, order kept
+    assert run(gate, [sig(3 + i, speech=False) for i in range(3)]) == []
     (request,) = gate.take_tse_requests()
-    assert request.packets == tuple(pcm(i) for i in range(3))
-    after = run(gate, [sig(4, guest_asd=0.9, guest_voice=0.8)])
+    assert request.packets == tuple(pcm(i) for i in range(5))
+    after = run(gate, [sig(6, guest_asd=0.9, guest_voice=0.8)])
     assert after == []  # waits behind the repair
-    outs = gate.separated(request.id, b"\x05\x00" * (3 * PACKET_BYTES // 2))
-    # the pause (packet 3) leaves late: logged, not forwarded (Issue 1)
-    assert [o.reason for o in outs] == ["separated"] * 3 + ["silenced_no_voice", "kept_voice"]
-    assert [o.forward for o in outs] == [True, True, True, False, True]
-    assert outs[0].pcm == b"\x05\x00" * (PACKET_BYTES // 2) and outs[-1].pcm == pcm(4)
+    outs = gate.separated(request.id, b"\x05\x00" * (5 * PACKET_BYTES // 2))
+    # the pauses leave late: logged, not forwarded (Issue 1)
+    assert [o.reason for o in outs] == ["separated"] * 3 + ["silenced_no_voice"] * 3 + [
+        "kept_voice"
+    ]
+    assert [o.forward for o in outs] == [True] * 3 + [False] * 3 + [True]
+    assert outs[0].pcm == b"\x05\x00" * (PACKET_BYTES // 2) and outs[-1].pcm == pcm(6)
 
 
 def test_a_long_overlap_is_cut_into_hops():
@@ -234,7 +238,8 @@ def test_a_failed_separation_forwards_the_mix_in_order():
     ready(gate, tse=True)
     run(
         gate,
-        [sig(i, guest_asd=0.9, others_talking=True) for i in range(2)] + [sig(2, speech=False)],
+        [sig(i, guest_asd=0.9, others_talking=True) for i in range(2)]
+        + [sig(2 + i, speech=False) for i in range(3)],
     )
     (request,) = gate.take_tse_requests()
     outs = gate.separated(request.id, None)
@@ -257,29 +262,34 @@ def test_a_failed_separation_silences_packets_without_high_guest_asd():
     gate.reset(7)
     ready(gate, tse=True)
     uncertain = sig(0, guest_asd=0.5, guest_voice=0.55, others_talking=True)
-    run(gate, [uncertain, sig(1, guest_asd=0.9, others_talking=True), sig(2, speech=False)])
+    pauses = [sig(2 + i, speech=False) for i in range(3)]
+    run(gate, [uncertain, sig(1, guest_asd=0.9, others_talking=True), *pauses])
     (request,) = gate.take_tse_requests()
-    assert len(request.packets) == 2
+    assert len(request.packets) == 4  # two overlapped packets and two joined pauses
     outs = gate.separated(request.id, None)
     assert [o.reason for o in outs] == [
         "silenced_overlap",
         "kept_mix_tse_failed",
-        "silenced_no_voice",  # the pause, late: logged, not forwarded
-    ]
+    ] + ["silenced_no_voice"] * 3  # the pauses, late: logged, not forwarded
 
 
-def test_results_arriving_out_of_order_still_leave_in_microphone_order():
+def test_consecutive_requests_leave_in_microphone_order():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate, tse=True)
     over = dict(guest_asd=0.9, others_talking=True)
+    solo = dict(guest_asd=0.9, guest_voice=0.8)
     run(gate, [sig(i, **over) for i in range(TSE_HOP_PACKETS + 2)])
-    run(gate, [sig(TSE_HOP_PACKETS + 2, guest_asd=0.9, guest_voice=0.8)])
-    first, second = gate.take_tse_requests()
-    assert len(second.packets) == 2
-    assert gate.separated(second.id, b"\x00\x00" * PACKET_BYTES) == []  # waits for the first
+    run(gate, [sig(TSE_HOP_PACKETS + 2, **solo)])  # joins the second, still open stretch
+    (first,) = gate.take_tse_requests()
     outs = gate.separated(first.id, b"\x00\x00" * (TSE_HOP_PACKETS * PACKET_BYTES // 2))
-    assert [o.t for o in outs] == [i * 0.08 for i in range(TSE_HOP_PACKETS + 3)]
+    assert [round(o.t / 0.08) for o in outs] == list(range(TSE_HOP_PACKETS))
+    n = TSE_HOP_PACKETS + 3
+    run(gate, [sig(n, **solo), sig(n + 1, **solo)])  # the second non-overlap packet closes it
+    (second,) = gate.take_tse_requests()
+    assert len(second.packets) == 4
+    outs = gate.separated(second.id, b"\x00\x00" * (2 * PACKET_BYTES))
+    assert [round(o.t / 0.08) for o in outs] == list(range(TSE_HOP_PACKETS, n + 2))
     assert [o.reason for o in outs][-1] == "kept_voice"
 
 
@@ -288,15 +298,13 @@ def test_a_changed_owner_silences_a_pending_repair_and_ignores_its_late_result()
     gate.reset(7)
     ready(gate, tse=True)
     run(gate, [sig(i, guest_asd=0.9, others_talking=True) for i in range(2)])
-    run(gate, [sig(2, guest_asd=0.9, guest_voice=0.8)])
+    run(gate, [sig(2 + i, guest_asd=0.9, guest_voice=0.8) for i in range(3)])
     (request,) = gate.take_tse_requests()
     outs = gate.set_owner(9)
-    assert [(o.t, o.reason) for o in outs] == [
-        (0.0, "silenced_owner_changed"),
-        (0.08, "silenced_owner_changed"),
-        (0.16, "silenced_owner_changed"),
+    assert [(round(o.t / 0.08), o.reason) for o in outs] == [
+        (i, "silenced_owner_changed") for i in range(5)
     ]
-    assert not any(any(o.pcm) for o in outs)
+    assert not any(any(o.pcm) for o in outs) and not any(o.forward for o in outs)
     assert gate.separated(request.id, None) == []
     assert gate.take_tse_requests() == []
 
@@ -398,3 +406,103 @@ def test_late_packets_are_marked_and_on_time_packets_are_not():
         (0.08, True, False),
         (0.16, False, True),  # the pause itself is on time
     ]
+
+
+FITS_NATIVE = 26  # FilteredTrack.MAX_PENDING 32 minus a margin
+
+
+def test_a_tse_result_that_never_comes_releases_bounded_bursts_while_the_guest_talks_on():
+    # Issue 2: continuous overlap, BSRNN never answers. Every packet still leaves within a bounded
+    # time, no single release overflows the native input, and nothing is lost there.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    native = NativeInput(started=True)
+    over = dict(guest_asd=0.9, others_talking=True, guest_voice=0.6)
+    returned_at, bursts = {}, []
+    for i in range(120):
+        outs = gate.step(sig(i, **over))
+        gate.take_tse_requests()  # requested, never answered
+        native.push(outs)
+        native.tick()
+        bursts.append(sum(o.forward for o in outs))
+        for o in outs:
+            returned_at[round(o.t / 0.08)] = i
+    assert max(bursts) <= FITS_NATIVE
+    assert native.lost == 0 and native.max_pending <= FITS_NATIVE
+    waited = [returned_at[i] - i for i in range(120 - FITS_NATIVE)]
+    assert max(waited) <= FITS_NATIVE  # bounded wait: nothing is stuck behind a lost request
+
+
+def test_speech_queued_behind_a_slow_separation_never_overflows_the_native_input():
+    # The reviewer's probe: 12 overlapped packets, then the guest talks on alone while BSRNN runs
+    # into the driver's timeout. The core gives up after TSE_MAX_WAIT_PACKETS; the late result
+    # is stale.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    native = NativeInput(started=True)
+    drive(
+        gate,
+        [sig(i, guest_asd=0.9, others_talking=True, guest_voice=0.6) for i in range(12)],
+        native,
+    )
+    (request,) = gate.take_tse_requests()
+    solo = [sig(12 + i, guest_asd=0.9, guest_voice=0.8) for i in range(25)]
+    outs = drive(gate, solo, native)
+    assert native.lost == 0 and native.max_pending <= FITS_NATIVE
+    assert [o.reason for o in outs][:12] == ["kept_mix_tse_failed"] * 12
+    assert [round(o.t / 0.08) for o in outs] == list(range(37))  # microphone order
+    assert gate.separated(request.id, None) == []  # the driver's late answer is stale
+
+
+def test_a_stretch_closing_while_another_request_is_in_flight_goes_out_as_the_mix():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = dict(guest_asd=0.9, others_talking=True)
+    run(gate, [sig(i, **over) for i in range(2 * TSE_HOP_PACKETS)])
+    (first,) = gate.take_tse_requests()
+    assert gate.take_tse_requests() == []  # at most one request in flight
+    outs = gate.separated(first.id, b"\x07\x00" * (TSE_HOP_PACKETS * PACKET_BYTES // 2))
+    assert [o.reason for o in outs] == ["separated"] * TSE_HOP_PACKETS + [
+        "kept_mix_tse_failed"
+    ] * TSE_HOP_PACKETS
+    assert [round(o.t / 0.08) for o in outs] == list(range(2 * TSE_HOP_PACKETS))
+
+
+def test_waiting_behind_an_unanswered_request_is_capped():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(gate, [sig(i, guest_asd=0.9, others_talking=True) for i in range(3)])
+    run(gate, [sig(3 + i, speech=False) for i in range(3)])  # the stretch closes: requested
+    (request,) = gate.take_tse_requests()
+    solo = dict(guest_asd=0.9, guest_voice=0.8)
+    i, outs = 6, []
+    while not outs and i < 40:
+        outs = gate.step(sig(i, **solo))
+        i += 1
+    # the closing pause (packet 5) and the guest's packets 6.. wait behind the request
+    assert 1 + (i - 6) == TSE_MAX_WAIT_PACKETS
+    assert [o.reason for o in outs][:3] == ["kept_mix_tse_failed"] * 3
+    assert gate.separated(request.id, b"\x00\x00" * (5 * PACKET_BYTES // 2)) == []
+
+
+def test_a_short_gap_does_not_split_an_overlap_stretch():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = dict(guest_asd=0.9, others_talking=True, guest_voice=0.6)
+    solo = dict(guest_asd=0.9, guest_voice=0.8)
+    script = (
+        [sig(i, **over) for i in range(3)]
+        + [sig(3, **solo)]  # the companion's mouth paused for one packet
+        + [sig(4 + i, **over) for i in range(3)]
+        + [sig(7, **solo), sig(8, **solo)]
+        + [sig(9 + i, **over) for i in range(2)]
+        + [sig(11 + i, speech=False) for i in range(3)]  # the third pause closes it
+    )
+    run(gate, script)
+    (request,) = gate.take_tse_requests()
+    assert request.packets == tuple(pcm(i) for i in range(12))
