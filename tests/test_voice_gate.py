@@ -1,4 +1,10 @@
-from trendcoffee.voice_gate import HOLD_MAX_PACKETS, PACKET_BYTES, Signals, VoiceGate
+from trendcoffee.voice_gate import (
+    HOLD_MAX_PACKETS,
+    PACKET_BYTES,
+    TSE_HOP_PACKETS,
+    Signals,
+    VoiceGate,
+)
 
 
 def pcm(i):  # distinct audio per packet, to check order
@@ -156,13 +162,17 @@ def test_only_clear_solo_guest_speech_enrolls():
         assert not gate.may_enroll(sig(1, **kw))
 
 
-def test_a_playing_packet_leaves_an_open_held_utterance_untouched():
+def test_a_playing_packet_first_silences_a_held_utterance_in_order():
     gate = VoiceGate()
     gate.reset(7)
-    assert gate.step(sig(0, guest_asd=0.8)) == []  # held under rule 2
-    assert gate.step(sig(1, guest_asd=0.9, playing=True))[0].reason == "kept_barge_in"
-    outs = gate.step(sig(2, guest_asd=0.9))  # 2nd confirmation (the playing one did not count)
-    assert [o.pcm for o in outs] == [pcm(0), pcm(2)]
+    assert run(gate, [sig(0, guest_asd=0.8), sig(1, guest_asd=0.5)]) == []  # held under rule 2
+    outs = gate.step(sig(2, guest_asd=0.9, playing=True))
+    assert [(o.t, o.reason) for o in outs] == [
+        (0.0, "silenced_unconfirmed"),
+        (0.08, "silenced_unconfirmed"),
+        (0.16, "kept_barge_in"),
+    ]
+    assert not any(outs[0].pcm) and not any(outs[1].pcm) and outs[2].pcm == pcm(2)
 
 
 def test_an_utterance_open_when_the_voiceprint_becomes_ready_finishes_under_rule_2():
@@ -176,9 +186,111 @@ def test_an_utterance_open_when_the_voiceprint_becomes_ready_finishes_under_rule
     assert gate.step(sig(3, guest_asd=0.8, guest_voice=0.1))[0].reason == "silenced_other_voice"
 
 
-def test_an_uncertain_voice_while_another_face_talks_is_silence_until_overlap_exists():
+def test_an_uncertain_voice_without_enough_evidence_is_silenced_uncertain():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    out = gate.step(sig(0, guest_asd=0.9, guest_voice=0.55, others_talking=True))[0]
-    assert out.reason == "silenced_other_voice" and not out.accepted
+    assert gate.step(sig(0, guest_asd=0.5, guest_voice=0.55))[0].reason == "silenced_uncertain"
+    assert gate.step(sig(1, guest_asd=None, guest_voice=None))[0].reason == "silenced_uncertain"
+
+
+def test_overlap_after_enrolment_goes_to_tse_and_later_speech_waits_in_order():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = [sig(i, guest_asd=0.9, others_talking=True, guest_voice=0.6) for i in range(3)]
+    assert run(gate, over) == []
+    assert run(gate, [sig(3, speech=False)]) == []  # the overlap ended: request out, order kept
+    (request,) = gate.take_tse_requests()
+    assert request.packets == tuple(pcm(i) for i in range(3))
+    after = run(gate, [sig(4, guest_asd=0.9, guest_voice=0.8)])
+    assert after == []  # waits behind the repair
+    outs = gate.separated(request.id, b"\x05\x00" * (3 * PACKET_BYTES // 2))
+    # the silent packet 3 is dropped to pay back the 3-packet delay (Task 1 debt)
+    assert [o.reason for o in outs] == ["separated"] * 3 + ["kept_voice"]
+    assert outs[0].pcm == b"\x05\x00" * (PACKET_BYTES // 2) and outs[-1].pcm == pcm(4)
+
+
+def test_a_long_overlap_is_cut_into_hops():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(gate, [sig(i, guest_asd=0.9, others_talking=True) for i in range(TSE_HOP_PACKETS + 1)])
+    assert [len(r.packets) for r in gate.take_tse_requests()] == [TSE_HOP_PACKETS]
+
+
+def test_overlap_with_a_voiceprint_but_no_tse_enrolment_forwards_the_mix():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=False)
+    assert gate.step(sig(0, guest_asd=0.9, others_talking=True))[0].reason == "kept_mix_overlap"
+    assert gate.step(sig(1, guest_asd=0.2, others_talking=True))[0].reason == "silenced_overlap"
+
+
+def test_a_failed_separation_forwards_the_mix_in_order():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(
+        gate,
+        [sig(i, guest_asd=0.9, others_talking=True) for i in range(2)] + [sig(2, speech=False)],
+    )
+    (request,) = gate.take_tse_requests()
+    outs = gate.separated(request.id, None)
+    assert [o.reason for o in outs][:2] == ["kept_mix_tse_failed"] * 2
+    assert [o.pcm for o in outs][:2] == [pcm(0), pcm(1)]
+
+
+def test_an_uncertain_voice_in_an_overlap_goes_to_the_mix_or_silence_without_tse():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    high = gate.step(sig(0, guest_asd=0.9, guest_voice=0.55, others_talking=True))[0]
+    assert high.reason == "kept_mix_overlap" and high.accepted
+    mid = gate.step(sig(1, guest_asd=0.5, guest_voice=0.55, others_talking=True))[0]
+    assert mid.reason == "silenced_overlap" and not mid.accepted
+
+
+def test_a_failed_separation_silences_packets_without_high_guest_asd():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    uncertain = sig(0, guest_asd=0.5, guest_voice=0.55, others_talking=True)
+    run(gate, [uncertain, sig(1, guest_asd=0.9, others_talking=True), sig(2, speech=False)])
+    (request,) = gate.take_tse_requests()
+    assert len(request.packets) == 2
+    outs = gate.separated(request.id, None)
+    assert [o.reason for o in outs] == ["silenced_overlap", "kept_mix_tse_failed"]
+
+
+def test_results_arriving_out_of_order_still_leave_in_microphone_order():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = dict(guest_asd=0.9, others_talking=True)
+    run(gate, [sig(i, **over) for i in range(TSE_HOP_PACKETS + 2)])
+    run(gate, [sig(TSE_HOP_PACKETS + 2, guest_asd=0.9, guest_voice=0.8)])
+    first, second = gate.take_tse_requests()
+    assert len(second.packets) == 2
+    assert gate.separated(second.id, b"\x00\x00" * PACKET_BYTES) == []  # waits for the first
+    outs = gate.separated(first.id, b"\x00\x00" * (TSE_HOP_PACKETS * PACKET_BYTES // 2))
+    assert [o.t for o in outs] == [i * 0.08 for i in range(TSE_HOP_PACKETS + 3)]
+    assert [o.reason for o in outs][-1] == "kept_voice"
+
+
+def test_a_changed_owner_silences_a_pending_repair_and_ignores_its_late_result():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(gate, [sig(i, guest_asd=0.9, others_talking=True) for i in range(2)])
+    run(gate, [sig(2, guest_asd=0.9, guest_voice=0.8)])
+    (request,) = gate.take_tse_requests()
+    outs = gate.set_owner(9)
+    assert [(o.t, o.reason) for o in outs] == [
+        (0.0, "silenced_owner_changed"),
+        (0.08, "silenced_owner_changed"),
+        (0.16, "silenced_owner_changed"),
+    ]
+    assert not any(any(o.pcm) for o in outs)
+    assert gate.separated(request.id, None) == []
+    assert gate.take_tse_requests() == []

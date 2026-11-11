@@ -6,8 +6,12 @@ length. See docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 
 Rules covered: 1 (Trend is playing: only the guest's barge-in passes), 2 (voiceprint not ready:
 hold an utterance until the guest's face confirms it), 3 and 4 (voiceprint ready: guest visible or
-hidden) and 6 (the unseparated mix is forwarded while another face talks and the guest ASD is
-high, in the rule 2 path). An uncertain voice while another face talks waits for the overlap path.
+hidden), 5 (overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the
+driver collects `take_tse_requests()` and answers with `separated()`) and 6 (overlap without TSE
+enrolment: the unseparated mix is forwarded on high guest ASD, otherwise silence).
+
+Every `Out` leaves in microphone order: once a TSE stretch is open or pending, later packets wait
+in a queue behind it until its separated audio arrives.
 """
 
 from collections import deque
@@ -16,6 +20,7 @@ from dataclasses import dataclass
 PACKET_BYTES = 2560  # 80 ms of 16 kHz mono 16-bit PCM
 PACKET_S = 0.08
 HOLD_MAX_PACKETS = 24  # at most ~1.9 s of an unconfirmed utterance is held
+TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,21 @@ class Out:
     reason: str
 
 
+@dataclass(frozen=True)
+class TseRequest:
+    id: int
+    packets: tuple[bytes, ...]
+
+
+@dataclass
+class _Stretch:
+    """Overlapped packets in the output queue, waiting for their separated audio."""
+
+    signals: list[Signals]
+    request_id: int | None = None  # set once the stretch is closed and requested
+    outs: list[Out] | None = None  # set once `separated` delivers it
+
+
 DEFAULT_THRESHOLDS = Thresholds()
 
 
@@ -61,6 +81,10 @@ class VoiceGate:
         self._held: deque[Signals] = deque()
         self._confirmed = False  # the open utterance has been released
         self._debt = 0  # accepted packets that left late, still to be paid back by dropped silence
+        self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
+        self._open: _Stretch | None = None  # the stretch still collecting overlapped packets
+        self._requests: list[TseRequest] = []
+        self._next_request_id = 1  # never reset, so a stale result cannot match a new request
 
     def reset(self, owner: int | None) -> None:
         """New guest: clears everything, including enrolment."""
@@ -70,11 +94,22 @@ class VoiceGate:
         self._held.clear()
         self._confirmed = False
         self._debt = 0
+        self._queue.clear()
+        self._open = None
+        self._requests.clear()
 
     def set_owner(self, owner: int | None) -> list[Out]:
         if owner == self.owner:
             return []
         outs: list[Out] = []
+        for entry in self._queue:  # the previous guest's waiting audio leaves as silence
+            for w in entry.signals if isinstance(entry, _Stretch) else [entry]:
+                if isinstance(w, Signals) or w.accepted:
+                    w = Out(w.t, bytes(len(w.pcm)), False, "silenced_owner_changed")
+                self._send(outs, w, late=True)
+        self._queue.clear()
+        self._open = None
+        self._requests.clear()
         for held in self._held:
             self._silence(outs, held, "silenced_owner_changed")
         self._held.clear()
@@ -92,26 +127,52 @@ class VoiceGate:
             self._silence(outs, s, "silenced_no_guest")
             return outs
         if not s.speech:
-            for held in self._held:
-                self._silence(outs, held, "silenced_unconfirmed")
-            self._held.clear()
-            self._confirmed = False
+            self._drop_held(outs)
             self._silence(outs, s, "silenced_no_voice")
             return outs
-        if s.playing:  # rule 1 decides at once and leaves an open rule 2 utterance alone
+        if s.playing:  # rule 1; an open rule 2 utterance ends unconfirmed first, to keep order
+            self._drop_held(outs)
             self._decide_playing(outs, s)
             return outs
         if self.voiceprint_ready and not self._held and not self._confirmed:
             self._decide_known_voice(outs, s)
             return outs
         if self._confirmed:
-            outs.append(Out(s.t, s.pcm, True, self._reason(s)))
+            self._accept(outs, s, self._reason(s))
             return outs
         self._held.append(s)
         if len(self._held) > HOLD_MAX_PACKETS:
             self._silence(outs, self._held.popleft(), "silenced_hold_limit")
         if self._confirmations() >= self.thresholds.confirm_packets:
             self._release(outs)
+        return outs
+
+    def take_tse_requests(self) -> list[TseRequest]:
+        """Closed overlap stretches for the driver to separate, oldest first."""
+        requests, self._requests = self._requests, []
+        return requests
+
+    def separated(self, request_id: int, pcm: bytes | None) -> list[Out]:
+        """Delivers a request's guest audio (`None` = separation failed) and releases what waits.
+
+        Audio of the wrong length counts as a failed separation. An unknown or stale request id
+        (for example from before an owner change) returns nothing.
+        """
+        stretch = next(
+            (e for e in self._queue if isinstance(e, _Stretch) and e.request_id == request_id),
+            None,
+        )
+        if stretch is None or stretch.outs is not None:
+            return []
+        stretch.outs = self._separated_outs(stretch.signals, pcm)
+        outs: list[Out] = []
+        while self._queue:
+            head = self._queue[0]
+            if isinstance(head, _Stretch) and head.outs is None:
+                break
+            self._queue.popleft()
+            for out in head.outs if isinstance(head, _Stretch) else [head]:
+                self._send(outs, out, late=True)
         return outs
 
     def may_enroll(self, s: Signals) -> bool:
@@ -133,7 +194,7 @@ class VoiceGate:
             s.guest_voice is not None and s.guest_voice >= th.voice_match
         )
         if guest_face and not_trend and guest_voice:
-            outs.append(Out(s.t, s.pcm, True, "kept_barge_in"))
+            self._accept(outs, s, "kept_barge_in")
         else:
             self._silence(outs, s, "silenced_echo")
 
@@ -141,45 +202,112 @@ class VoiceGate:
         th = self.thresholds
         voice = s.guest_voice
         matches = voice is not None and voice >= th.voice_match
+        high_asd = s.guest_asd is not None and s.guest_asd >= th.asd_accept
         if not s.guest_visible:
             if matches:
-                outs.append(Out(s.t, s.pcm, True, "kept_voice_hidden"))
+                self._accept(outs, s, "kept_voice_hidden")
             else:
                 self._silence(outs, s, "silenced_hidden_unknown")
         elif s.guest_asd is not None and s.guest_asd <= th.asd_reject:
-            self._silence(outs, s, "silenced_guest_silent")  # a silent face vetoes any voice score
+            # a silent face vetoes any voice score
+            reason = "silenced_overlap" if s.others_talking else "silenced_guest_silent"
+            self._silence(outs, s, reason)
+        elif s.others_talking and high_asd:
+            self._overlap(outs, s)
         elif matches:
-            outs.append(Out(s.t, s.pcm, True, "kept_voice"))
+            self._accept(outs, s, "kept_voice")
         elif voice is not None and voice <= th.voice_reject:
             self._silence(outs, s, "silenced_other_voice")
-        elif s.others_talking:  # uncertain voice in an overlap: TSE path comes later
-            self._silence(outs, s, "silenced_other_voice")
-        elif s.guest_asd is not None and s.guest_asd >= th.asd_accept:
-            outs.append(Out(s.t, s.pcm, True, "kept_asd"))
+        elif s.others_talking:  # uncertain voice in an overlap
+            self._overlap(outs, s)
+        elif high_asd:
+            self._accept(outs, s, "kept_asd")
         else:
-            self._silence(outs, s, "silenced_guest_silent")
+            self._silence(outs, s, "silenced_uncertain")
+
+    def _overlap(self, outs: list[Out], s: Signals) -> None:
+        if not self.tse_ready:  # rule 6: the mix on high guest ASD, otherwise silence
+            if self._high_asd(s):
+                self._accept(outs, s, "kept_mix_overlap")
+            else:
+                self._silence(outs, s, "silenced_overlap")
+            return
+        if self._open is None:
+            self._open = _Stretch([])
+            self._queue.append(self._open)
+        self._open.signals.append(s)
+        if len(self._open.signals) >= TSE_HOP_PACKETS:
+            self._close_stretch()
+
+    def _close_stretch(self) -> None:
+        stretch = self._open
+        if stretch is None:
+            return
+        stretch.request_id = self._next_request_id
+        self._next_request_id += 1
+        self._requests.append(TseRequest(stretch.request_id, tuple(s.pcm for s in stretch.signals)))
+        self._open = None
+
+    def _separated_outs(self, signals: list[Signals], pcm: bytes | None) -> list[Out]:
+        if pcm is not None and len(pcm) == sum(len(s.pcm) for s in signals):
+            outs, start = [], 0
+            for s in signals:
+                outs.append(Out(s.t, pcm[start : start + len(s.pcm)], True, "separated"))
+                start += len(s.pcm)
+            return outs
+        return [  # separation failed: the mix where the guest's face spoke, silence elsewhere
+            Out(s.t, s.pcm, True, "kept_mix_tse_failed")
+            if self._high_asd(s)
+            else Out(s.t, bytes(len(s.pcm)), False, "silenced_overlap")
+            for s in signals
+        ]
+
+    def _high_asd(self, s: Signals) -> bool:
+        return s.guest_asd is not None and s.guest_asd >= self.thresholds.asd_accept
 
     def _confirmations(self) -> int:
-        accept = self.thresholds.asd_accept
-        return sum(1 for h in self._held if h.guest_asd is not None and h.guest_asd >= accept)
+        return sum(1 for h in self._held if self._high_asd(h))
 
     def _release(self, outs: list[Out]) -> None:
         reason = (
             "kept_mix_overlap" if any(h.others_talking for h in self._held) else "kept_confirmed"
         )
-        late = len(self._held) - 1  # the packet that confirmed is on time
-        for held in self._held:
-            outs.append(Out(held.t, held.pcm, True, reason))
-        self._debt += late
+        last = len(self._held) - 1  # the packet that confirmed is on time
+        for i, held in enumerate(self._held):
+            self._emit(outs, Out(held.t, held.pcm, True, reason), late=i < last)
         self._held.clear()
         self._confirmed = True
+
+    def _drop_held(self, outs: list[Out]) -> None:
+        for held in self._held:
+            self._silence(outs, held, "silenced_unconfirmed")
+        self._held.clear()
+        self._confirmed = False
 
     @staticmethod
     def _reason(s: Signals) -> str:
         return "kept_mix_overlap" if s.others_talking else "kept_confirmed"
 
+    def _accept(self, outs: list[Out], s: Signals, reason: str) -> None:
+        self._emit(outs, Out(s.t, s.pcm, True, reason))
+
     def _silence(self, outs: list[Out], s: Signals, reason: str) -> None:
-        if self._debt > 0:  # silence is dropped to pay back the delay of released packets
+        self._emit(outs, Out(s.t, bytes(len(s.pcm)), False, reason))
+
+    def _emit(self, outs: list[Out], out: Out, late: bool = False) -> None:
+        """Every non-overlap packet ends an open TSE stretch and waits behind a pending one."""
+        self._close_stretch()
+        if self._queue:
+            self._queue.append(out)  # leaves late, from `separated`
+        else:
+            self._send(outs, out, late)
+
+    def _send(self, outs: list[Out], out: Out, late: bool) -> None:
+        if out.accepted:
+            if late:
+                self._debt += 1
+            outs.append(out)
+        elif self._debt > 0:  # silence is dropped to pay back the delay of released packets
             self._debt -= 1
-            return
-        outs.append(Out(s.t, bytes(len(s.pcm)), False, reason))
+        else:
+            outs.append(out)
