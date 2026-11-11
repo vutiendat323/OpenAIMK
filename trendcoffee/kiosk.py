@@ -46,7 +46,7 @@ from .session_notices import (
     qr_sentence,
     time_warning_turn,
 )
-from .speaker import SpeakerPeer
+from .speaker import SpeakerPeer, audible
 
 
 class KioskError(ServiceError):
@@ -62,6 +62,10 @@ BOUNDARY_TEXT = {
 
 
 SPEAKER_STOP_DELAY = 0.15
+# Trend's first audible seconds per guest go to Fusion for its voiceprint (it needs 3 s); after
+# that nothing more is sent. 2026-11-11: without it Trend's echo was known only after 2 s.
+BOT_VOICE_SECONDS = 3.5
+BOT_VOICE_BYTES = int(BOT_VOICE_SECONDS * 48000) * 2
 # The browser's own numbers for the device camera's WebRTC sender (outbound-rtp video).
 BROWSER_CAMERA_STATS = (
     "framesSent",
@@ -458,6 +462,7 @@ class InteractionHost:
         self.relay_wait = RELAY_WAIT
         self.playback_lock = asyncio.Lock()
         self.playback_tasks = set()
+        self.bot_voice_bytes = 0
         self._speaker_stop = None
         self.codex = codex or CodexVoice(Path(__file__).resolve().parent.parent)
         self.visual_url = visual_url
@@ -709,10 +714,32 @@ class InteractionHost:
 
     def _announce(self, announcement):
         """Speak a boundary clip through the speaker; the event keeps only its text."""
+        if self._wants_bot_voice():
+            # The greeting is Trend's first speech: its voiceprint is ready before the guest's.
+            task = asyncio.create_task(self._offer_bot_voice(speech_pcm(announcement["audio"])))
+            self.playback_tasks.add(task)
+            task.add_done_callback(self.playback_tasks.discard)
         if not self._speaker_ready():
             return announcement
         self.speaker.push(speech_pcm(announcement["audio"]))
         return {**announcement, "audio": None}
+
+    def _wants_bot_voice(self):
+        return (
+            self.voice_active
+            and self.bot_voice_bytes < BOT_VOICE_BYTES
+            and hasattr(self.fusion, "bot_audio")
+        )
+
+    async def _offer_bot_voice(self, pcm):
+        """Trend's audible 48 kHz speech to Fusion for its voiceprint, up to BOT_VOICE_BYTES."""
+        room = BOT_VOICE_BYTES - self.bot_voice_bytes
+        if not self._wants_bot_voice() or not pcm or not audible(pcm):
+            return
+        chunk = pcm[: room // 2 * 2]
+        self.bot_voice_bytes += len(chunk)
+        with contextlib.suppress(Exception):  # a voiceprint must never cost Trend's speech
+            await self.fusion.bot_audio(chunk, 48000)
 
     async def _assistant_audio(self, audio, thread=None):
         if hasattr(self.codex, "set_output_continuous"):
@@ -738,6 +765,8 @@ class InteractionHost:
             self.audio_metrics["speaker_transport"] = self.speaker.metrics
         else:
             await self.emit("audio", audio=audio)
+        if self._wants_bot_voice():  # after playback, so it never delays Trend's voice
+            await self._offer_bot_voice(speech_pcm(audio))
 
     def _reply_cut(self, dropped_ms):
         """A guest turn began while Trend was speaking: the rest of the reply is not heard.
@@ -821,6 +850,7 @@ class InteractionHost:
         self.last_accepted_audio_at = None
         self.audio_gate = {"locked": False, "source": None, "reason": "not_started"}
         self.audio_metrics = {}
+        self.bot_voice_bytes = 0  # this guest's voice may differ from the last one's
         if self.camera_peer is not None:  # the camera connection outlives a guest
             self.audio_metrics["camera_transport"] = self.camera_peer.metrics
         self._audio_packet_times = {}

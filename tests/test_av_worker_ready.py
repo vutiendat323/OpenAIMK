@@ -119,10 +119,18 @@ def test_a_session_publishes_its_fusion_state_to_the_visual_console(monkeypatch)
         "audio": ModuleType("audio"),
         "audio.application": ModuleType("audio.application"),
         "audio.application.stream": SimpleNamespace(SpeakerStream=Stream),
+        "audio.application.embedding": SimpleNamespace(
+            bot_audio_sink=lambda embedder, bot: lambda *args: None
+        ),
         "audio.domain": ModuleType("audio.domain"),
         "audio.domain.evidence": SimpleNamespace(FaceTrackBuffer=Faces),
+        "audio.domain.identity": SimpleNamespace(
+            BotVoiceprint=lambda: SimpleNamespace(embedding=None)
+        ),
         "audio.domain.fusion": SimpleNamespace(
-            FusionGate=lambda settings, faces, fsm_state: SimpleNamespace(settings=settings)
+            FusionGate=lambda settings, faces, fsm_state, bot_voiceprint: SimpleNamespace(
+                settings=settings, bot_voiceprint=bot_voiceprint
+            )
         ),
         "audio.domain.settings": SimpleNamespace(
             settings_from_mapping=lambda values: SimpleNamespace(**values)
@@ -144,6 +152,7 @@ def test_a_session_publishes_its_fusion_state_to_the_visual_console(monkeypatch)
         assert settings is not None, "without settings the stream has no console"
         assert settings.vision_asd and settings.identity == "fusion"
         assert created["gate"].settings is settings, "the console shows the gate's own settings"
+        assert created["gate"].bot_voiceprint == worker.bot_voiceprint  # Trend's echo by voice
         await worker.end()
 
     asyncio.run(run())

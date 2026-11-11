@@ -118,6 +118,10 @@ class FusionPreroll:
         return result
 
 
+# Bytes of Trend's PCM per IPC line: base64 keeps each line far below the worker's 64 KiB limit.
+BOT_AUDIO_BYTES = 16000
+
+
 class FusionProcess:
     # The worker waits up to 10 s for a face before it answers `error`; this is the API's
     # patience for any answer at all. Silence means the worker or the pipe is broken.
@@ -323,6 +327,23 @@ class FusionProcess:
                 "data": base64.b64encode(pcm).decode("ascii"),
             }
         )
+
+    async def bot_audio(self, pcm, rate):
+        """Trend's own speech for its voiceprint. Dropped, never waited for, while microphone
+        audio is queued for the worker."""
+        if self.generation is None or self.process is None or self.process.returncode is not None:
+            return
+        for start in range(0, len(pcm), BOT_AUDIO_BYTES):
+            if self.process.stdin.transport.get_write_buffer_size() > 65536:
+                return
+            await self._write(
+                {
+                    "type": "bot_audio",
+                    "generation": self.generation,
+                    "sample_rate": rate,
+                    "data": base64.b64encode(pcm[start : start + BOT_AUDIO_BYTES]).decode("ascii"),
+                }
+            )
 
     async def playback(self, playing):
         if self.generation is not None:

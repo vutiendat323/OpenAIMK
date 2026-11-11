@@ -8,6 +8,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import os
 import sys
 import time
@@ -18,6 +19,22 @@ from .av_transport import FusionPreroll
 WIRE = sys.stdout
 sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def configure_logging():
+    """The Audio library's INFO evidence (speaker_lock, speaker_identity, separated) to stderr.
+
+    Until 2026-11-11 nothing configured logging here, so only WARNINGs reached av-worker.log and
+    no lock or voice-identity line existed to explain an accepted row. Model libraries stay quiet.
+    """
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S")
+    )
+    library = logging.getLogger("audio")
+    library.setLevel(logging.INFO)
+    library.addHandler(handler)
+    library.propagate = False
 
 
 def write(event):
@@ -34,6 +51,20 @@ class Worker:
         self.last_level = 0.0
         self.bridge = None
         self.preroll = FusionPreroll()
+        self.bot = self.bot_sink = None
+
+    def new_bot_voice(self):
+        """Trend's voiceprint for this guest, from its first 3 s of speech (the voice may
+        change between guests). Without it Trend's echo was known only after a slot had been
+        heard for 2 s, mostly during playback."""
+        from audio.application.embedding import bot_audio_sink
+        from audio.domain.identity import BotVoiceprint
+
+        self.bot = BotVoiceprint()
+        self.bot_sink = bot_audio_sink(self.embedder, self.bot)
+
+    def bot_voiceprint(self):
+        return self.bot.embedding if self.bot is not None else None
 
     def load(self):
         import audio
@@ -63,6 +94,7 @@ class Worker:
         self.generation = message["generation"]
         generation = self.generation
         self.track_id = message.get("track_id")
+        self.new_bot_voice()
         self.faces = FaceTrackBuffer()
         url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
         bridge = VisionAudioBridge(url, message["session_id"], self.faces)
@@ -86,6 +118,7 @@ class Worker:
             settings,
             self.faces,
             fsm_state=lambda: "active" if self.generation == generation else "idle",
+            bot_voiceprint=self.bot_voiceprint,
         )
 
         async def audio(item):
@@ -324,6 +357,10 @@ class Worker:
                     "request_id": message["request_id"],
                 },
             )
+        elif kind == "bot_audio" and self.bot_sink is not None:
+            rate = message.get("sample_rate")
+            if type(rate) is int and 8000 <= rate <= 96000:
+                self.bot_sink(base64.b64decode(message["data"], validate=True), rate, 1)
         elif kind == "playback" and self.stream:
             (self.stream.bot_started if message.get("playing") else self.stream.bot_stopped)()
         elif kind == "audio" and self.stream:
@@ -346,6 +383,7 @@ class Worker:
         self.generation = None
         self.preroll.clear()
         self.bridge = None
+        self.bot = self.bot_sink = None
         if self.faces_task:
             self.faces_task.cancel()
             await asyncio.gather(self.faces_task, return_exceptions=True)
@@ -359,6 +397,7 @@ class Worker:
 
 
 async def main():
+    configure_logging()
     worker = Worker()
     await asyncio.to_thread(worker.load)
     write({"type": "ready"})
