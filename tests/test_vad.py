@@ -28,16 +28,29 @@ vad = SileroVad(model)
 speech = [vad.packet(packet) for packet in packets]
 probability = vad.last_probability
 
+# Cut the clip mid-sentence so the last packet is real speech, then go silent
+# without reset: the 3-packet hangover must hold, then the gate must close.
 vad.reset()
+for packet in packets[:20]:
+    vad.packet(packet)
+last_was_speech = vad.last_probability >= vad.threshold
 silence = bytes(2560)
 quiet = [vad.packet(silence) for _ in range(25)]
+
+# Reset in the middle of a hangover: nothing of the old speech may remain.
+vad.reset()
+for packet in packets[:20]:
+    vad.packet(packet)
+in_hangover = vad.packet(silence)
 vad.reset()
 after_reset = vad.packet(silence)
 print(json.dumps({
     'packets': len(packets),
     'speech_ratio': sum(speech) / len(speech),
     'probability_is_float': isinstance(probability, float),
-    'quiet_tail': quiet[3:],
+    'last_was_speech': last_was_speech,
+    'quiet': quiet,
+    'in_hangover': in_hangover,
     'after_reset': after_reset,
 }))
 """
@@ -66,5 +79,7 @@ def test_silero_vad_hears_trends_greeting_and_ignores_silence():
     assert report["packets"] >= 35
     assert report["speech_ratio"] >= 0.6
     assert report["probability_is_float"] is True
-    assert report["quiet_tail"] == [False] * 22
+    assert report["last_was_speech"] is True
+    assert report["quiet"] == [True] * 3 + [False] * 22
+    assert report["in_hangover"] is True
     assert report["after_reset"] is False
