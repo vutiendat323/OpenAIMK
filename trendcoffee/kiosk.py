@@ -467,6 +467,7 @@ class InteractionHost:
         self.codex = codex or CodexVoice(Path(__file__).resolve().parent.parent)
         self.visual_url = visual_url
         self.fusion = fusion
+        self.fusion_owner = None  # the guest track the Fusion worker was last told about
         self.voice_active = False
         self.voice_ready = False
         self.voice_connection = None
@@ -1478,7 +1479,8 @@ class InteractionHost:
                         self.recovery_task = asyncio.create_task(self._connect_voice(generation))
 
             stage = "av_fusion"
-            await self.fusion.begin(generation, secrets.token_hex(16), fused, self.policy.track_id)
+            self.fusion_owner = self.policy.track_id
+            await self.fusion.begin(generation, secrets.token_hex(16), fused, self.fusion_owner)
             self._check(generation)
             # Initialize Fusion and native voice before allowing guest audio through.
             self.voice_active = True
@@ -2024,6 +2026,23 @@ class InteractionHost:
                 self.start_task = asyncio.create_task(self.begin())
         elif result == "leave" and self.active:
             await self.end("customer_left")
+        await self._follow_owner()
+
+    async def _follow_owner(self):
+        """Tell the voice worker the guest's track when presence finds or re-acquires them.
+
+        A touch start begins voice before presence has a track; the voice gate fails closed
+        until it hears of one (voice gate spec, "Who the guest is")."""
+        track = self.policy.track_id
+        if (
+            not (self.active and self.voice_active)
+            or track == self.fusion_owner
+            or not hasattr(self.fusion, "owner")
+        ):
+            return
+        self.fusion_owner = track
+        with contextlib.suppress(Exception):
+            await self.fusion.owner(track)
 
     async def camera(self, jpeg):
         """A JPEG from the kiosk socket: the fallback while WebRTC video is not arriving."""

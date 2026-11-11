@@ -156,3 +156,244 @@ def test_a_session_publishes_its_fusion_state_to_the_visual_console(monkeypatch)
         await worker.end()
 
     asyncio.run(run())
+
+
+def _worker_module():
+    stdout = sys.stdout
+    try:
+        return importlib.import_module("trendcoffee.av_worker")
+    finally:
+        sys.stdout = stdout
+
+
+def test_voice_gate_mode_defaults_to_fusion_and_rejects_unknown_values(monkeypatch, capsys):
+    worker_module = _worker_module()
+    monkeypatch.delenv("TREND_VOICE_GATE", raising=False)
+    assert worker_module.voice_gate_mode() == "fusion"
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    assert worker_module.voice_gate_mode() == "gate"
+    monkeypatch.setenv("TREND_VOICE_GATE", "fusion")
+    assert worker_module.voice_gate_mode() == "fusion"
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("TREND_VOICE_GATE", "abc")
+    assert worker_module.voice_gate_mode() == "fusion"
+    warning = capsys.readouterr().err
+    assert "TREND_VOICE_GATE" in warning and warning.count("\n") == 1
+
+
+def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypatch, tmp_path):
+    """TREND_VOICE_GATE=gate: the worker drives a GateSession; Fusion's SpeakerStream is unused."""
+    import base64
+    from types import ModuleType
+
+    from trendcoffee.gate_session import GateSession
+
+    worker_module = _worker_module()
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    monkeypatch.setattr(worker_module, "GATE_LOG_DIR", tmp_path / "voice-gate")
+
+    class Stream:
+        def __init__(self, **kwargs):
+            raise AssertionError("gate mode must not build the SpeakerStream")
+
+    class Faces:
+        def fresh(self, now, max_age=1.0):
+            return True
+
+        def anchor(self, now, max_m):
+            return {"track_id": 4}
+
+        def present(self, track, t0, t1):
+            return True
+
+        def tracks_at(self, t):
+            return []
+
+        def active_speaker(self, *args, **kwargs):
+            return None
+
+    bridges = []
+
+    class Bridge:
+        ready = True
+        stream_id = "mic"
+
+        def __init__(self, url, session_id, faces):
+            self.pins, self.offered, self.closed = [], [], False
+            bridges.append(self)
+
+        async def start(self):
+            pass
+
+        def pin(self, track_id):
+            self.pins.append(track_id)
+
+        def offer(self, pcm, rate, channels):
+            self.offered.append(pcm)
+            t = len(self.offered) * 0.08
+            return SimpleNamespace(start=t, end=t + 0.08, stream_id=self.stream_id)
+
+        async def close(self):
+            self.closed = True
+
+    class Vad:
+        last_probability = 0.0
+
+        def reset(self):
+            pass
+
+        def packet(self, pcm):
+            return False
+
+    fakes = {
+        "audio": ModuleType("audio"),
+        "audio.application": ModuleType("audio.application"),
+        "audio.application.stream": SimpleNamespace(SpeakerStream=Stream),
+        "audio.application.embedding": SimpleNamespace(
+            bot_audio_sink=lambda embedder, bot: lambda *args: None
+        ),
+        "audio.domain": ModuleType("audio.domain"),
+        "audio.domain.evidence": SimpleNamespace(FaceTrackBuffer=Faces, VISION_WINDOW_SECS=0.2),
+        "audio.domain.identity": SimpleNamespace(
+            BotVoiceprint=lambda: SimpleNamespace(embedding=None)
+        ),
+        "audio.infrastructure": ModuleType("audio.infrastructure"),
+        "audio.infrastructure.vision": ModuleType("audio.infrastructure.vision"),
+        "audio.infrastructure.vision.asd_bridge": SimpleNamespace(VisionAudioBridge=Bridge),
+    }
+    for name, module in fakes.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    async def run():
+        worker = worker_module.Worker()
+        worker.diarizer, worker.vad = None, Vad()  # models from load()
+        worker.embedder = worker.separator = None
+        worker.media_ready = lambda: True
+        worker.listen_faces = lambda url, generation: asyncio.sleep(0)
+        await worker.begin({"generation": 1, "session_id": "s1", "track_id": 4})
+        session = worker.session
+        assert isinstance(session, GateSession) and worker.stream is None
+        assert session.trend_voiceprint == worker.bot_voiceprint  # Trend's echo by voice
+        bridge = bridges[0]
+        assert bridge.pins == [4] and session.owner == 4
+
+        pcm = bytes(range(256)) * 10
+        await worker.command(
+            {"type": "audio", "generation": 1, "data": base64.b64encode(pcm).decode("ascii")}
+        )
+        assert bridge.offered == [pcm]
+        event = await asyncio.wait_for(worker.output.get(), 1)
+        assert event["type"] == "pcm" and event["generation"] == 1
+        assert base64.b64decode(event["data"]) == bytes(2560)  # no speech: silence
+        assert event["accepted"] is False and worker.last_level > 0
+
+        played = []
+        session.playback = played.append
+        await worker.command({"type": "playback", "generation": 1, "playing": True})
+        assert played == [True]
+        await worker.command({"type": "owner", "generation": 0, "track_id": 8})  # a past guest
+        await worker.command({"type": "owner", "generation": 1, "track_id": 9})
+        assert session.owner == 9 and bridge.pins == [4, 9]
+
+        # One decided packet becomes the host's existing "fusion" event (numbers only).
+        session.on_decision({"reason": "guest_asd", "accepted": True, "guest_asd": 0.9, "owner": 9})
+        fusion = worker.output.get_nowait()
+        assert fusion["type"] == "fusion" and fusion["generation"] == 1
+        assert fusion["locked"] is True and fusion["verdict"] == "ACCEPT"
+        assert fusion["source"] == "guest_asd" and fusion["tse_ready"] is False
+        assert fusion["diagnostics"]["asd_probability"] == 0.9
+
+        now = time.time()
+        assert worker.media_missing(now) == session.media_missing(now) == []
+        bridge.ready = False
+        assert worker.media_missing(now) == ["asd_bridge_not_ready"]
+        bridge.ready = True
+        session._runner.cancel()
+        await asyncio.gather(session._runner, return_exceptions=True)
+        assert "gate_tasks_stopped" in worker.media_missing(now)
+        try:
+            await worker.command(
+                {"type": "audio", "generation": 1, "data": base64.b64encode(pcm).decode("ascii")}
+            )
+        except RuntimeError as error:
+            assert str(error) == "fusion_processing_stopped"
+        else:
+            raise AssertionError("a stopped gate must fail the audio path")
+
+        await worker.end()
+        assert worker.session is None and bridge.closed  # nothing survives the guest
+
+    asyncio.run(run())
+
+
+def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+    from types import ModuleType
+
+    worker_module = _worker_module()
+    built = []
+
+    def model(name):
+        def build(*args, **kwargs):
+            built.append(name)
+            return SimpleNamespace(name=name, args=args)
+
+        return build
+
+    audio = ModuleType("audio")
+    audio.__file__ = str(worker_module.ROOT / "Audio/src/audio/__init__.py")
+    fakes = {
+        "audio": audio,
+        "torch": SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)),
+        "audio.infrastructure": ModuleType("audio.infrastructure"),
+        "audio.infrastructure.nemo": ModuleType("audio.infrastructure.nemo"),
+        "audio.infrastructure.nemo.sortformer": SimpleNamespace(
+            SortformerDiarizer=model("sortformer")
+        ),
+        "audio.infrastructure.nemo.titanet": SimpleNamespace(TitaNetEmbedder=model("titanet")),
+        "audio.infrastructure.tse": ModuleType("audio.infrastructure.tse"),
+        "audio.infrastructure.tse.bsrnn": SimpleNamespace(TseSeparator=model("bsrnn")),
+        "trendcoffee.vad": SimpleNamespace(SileroVad=model("silero")),
+    }
+    for name, module in fakes.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    worker = worker_module.Worker()
+    worker.load()
+    assert sorted(built) == ["bsrnn", "silero", "titanet"]
+    assert worker.vad.args == (worker_module.ROOT / ".runtime/models/silero_vad.onnx",)
+
+    built.clear()
+    monkeypatch.delenv("TREND_VOICE_GATE")
+    worker = worker_module.Worker()
+    worker.load()
+    assert sorted(built) == ["bsrnn", "sortformer", "titanet"]  # today's Fusion is unchanged
+
+
+def test_fusion_process_sends_owner_only_during_a_session():
+    from trendcoffee.av_transport import FusionProcess
+
+    async def run():
+        fusion = FusionProcess(Path(__file__).resolve().parents[1], None)
+        sent = []
+
+        async def write(message):
+            sent.append(message)
+
+        fusion._write = write
+        fusion.process = SimpleNamespace(returncode=None)
+        await fusion.owner(7)
+        assert sent == []  # no session
+        fusion.generation = 5
+        await fusion.owner(7)
+        await fusion.owner(None)
+        assert sent == [
+            {"type": "owner", "generation": 5, "track_id": 7},
+            {"type": "owner", "generation": 5, "track_id": None},
+        ]
+        sent.clear()
+        fusion.process.returncode = 1  # the worker is gone
+        await fusion.owner(7)
+        assert sent == []
+
+    asyncio.run(run())

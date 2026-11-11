@@ -351,6 +351,13 @@ class FusionProcess:
                 {"type": "playback", "generation": self.generation, "playing": playing}
             )
 
+    async def owner(self, track_id):
+        """The guest's camera track (voice gate): presence found the guest after a touch start,
+        or re-acquired them under a new track id. Fusion mode ignores it."""
+        if self.generation is None or self.process is None or self.process.returncode is not None:
+            return
+        await self._write({"type": "owner", "generation": self.generation, "track_id": track_id})
+
     async def end(self):
         if self.session_ready and not self.session_ready.done():
             self.session_ready.cancel()

@@ -1052,3 +1052,54 @@ def test_recent_fusion_log_times_the_guests_transcript_and_native_backlog(svc):
         await host.close()
 
     asyncio.run(run())
+
+
+def test_kiosk_tells_fusion_when_presence_finds_the_guest_after_a_touch_start(svc):
+    """A touch start begins the voice session before presence has a track; the worker hears of
+    the guest's track as soon as presence finds it (voice gate spec, "Who the guest is")."""
+
+    async def run():
+        class Native(FakeCodex):
+            async def start_filtered_voice(self, thread):
+                pass
+
+        class Fusion:
+            def __init__(self):
+                self.begun, self.owners = [], []
+
+            async def begin(self, generation, session_id, callback, track_id):
+                self.begun.append(track_id)
+
+            async def owner(self, track_id):
+                self.owners.append(track_id)
+
+            async def playback(self, playing):
+                pass
+
+            async def end(self):
+                pass
+
+            async def close(self):
+                pass
+
+        async def send(event):
+            pass
+
+        clock = Clock()
+        fusion = Fusion()
+        host = InteractionHost(svc, codex=Native(), fusion=fusion, clock=clock, wall=clock)
+        await host.attach(svc.new_session(), send)
+        try:
+            await host.begin(manual=True)
+            assert host.voice_ready and host.policy.track_id is None
+            assert fusion.begun == [None] and host.fusion_owner is None
+            await host.observe(observation(1, clock.value))
+            assert host.policy.track_id == 7
+            assert fusion.owners == [7] and host.fusion_owner == 7
+            clock.value += 0.2
+            await host.observe(observation(2, clock.value))
+            assert fusion.owners == [7]  # the same guest: nothing to tell
+        finally:
+            await host.close()
+
+    asyncio.run(run())

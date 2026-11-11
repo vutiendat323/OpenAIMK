@@ -9,6 +9,7 @@ import base64
 import contextlib
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -19,6 +20,24 @@ from .av_transport import FusionPreroll
 WIRE = sys.stdout
 sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
+GATE_LOG_DIR = ROOT / ".runtime/voice-gate"
+SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
+
+
+def voice_gate_mode():
+    """`TREND_VOICE_GATE`: "fusion" (today's gate, the default) or "gate" (the kiosk voice gate).
+
+    Rollback is setting it back and restarting the API; any other value keeps Fusion and says so.
+    """
+    value = os.environ.get("TREND_VOICE_GATE", "").strip()
+    if value in ("", "fusion", "gate"):
+        return value or "fusion"
+    print(
+        f"[av_worker] TREND_VOICE_GATE={value[:32]!r} is neither 'fusion' nor 'gate'; using fusion",
+        file=sys.stderr,
+        flush=True,
+    )
+    return "fusion"
 
 
 def configure_logging():
@@ -52,6 +71,9 @@ class Worker:
         self.bridge = None
         self.preroll = FusionPreroll()
         self.bot = self.bot_sink = None
+        # Read once per worker process: the API restarts the worker to change it.
+        self.mode = voice_gate_mode()
+        self.session = self.vad = None  # gate mode: one GateSession per guest, Silero VAD
 
     def new_bot_voice(self):
         """Trend's voiceprint for this guest, from its first 3 s of speech (the voice may
@@ -69,14 +91,23 @@ class Worker:
     def load(self):
         import audio
         import torch
-        from audio.infrastructure.nemo.sortformer import SortformerDiarizer
+
+        if self.mode == "fusion":
+            from audio.infrastructure.nemo.sortformer import SortformerDiarizer
         from audio.infrastructure.nemo.titanet import TitaNetEmbedder
         from audio.infrastructure.tse.bsrnn import TseSeparator
 
         if not Path(audio.__file__).resolve().is_relative_to(ROOT / "Audio/src"):
             raise RuntimeError("audio_import_outside_workspace")
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.diarizer = SortformerDiarizer(device=device)
+        if self.mode == "gate":
+            from .vad import SileroVad
+
+            # The gate decides from VAD, ASD and voice scores; it has no use for diarization.
+            self.diarizer = None
+            self.vad = SileroVad(SILERO_VAD)
+        else:
+            self.diarizer = SortformerDiarizer(device=device)
         self.embedder = TitaNetEmbedder(device=device)
         checkpoint = os.environ.get(
             "TREND_TSE_MODEL", str(ROOT / ".runtime/models/bsrnn_spk_emb_100.ts")
@@ -84,6 +115,9 @@ class Worker:
         self.separator = TseSeparator(checkpoint, device=device)
 
     async def begin(self, message):
+        if self.mode == "gate":
+            await self.begin_gate(message)
+            return
         from audio.application.stream import SpeakerStream
         from audio.domain.evidence import FaceTrackBuffer
         from audio.domain.fusion import FusionGate
@@ -198,8 +232,91 @@ class Worker:
             print(self.media_report(time.time(), "begin"), file=sys.stderr, flush=True)
             raise
 
+    async def begin_gate(self, message):
+        """The kiosk voice gate for one guest instead of Fusion's SpeakerStream.
+
+        Same faces, ASD link and Trend voiceprint as Fusion; the host gets the same `pcm` events
+        and one `fusion` event per decided speech packet (docs/superpowers/specs/
+        2026-11-11-kiosk-voice-gate-design.md).
+        """
+        from audio.domain.evidence import FaceTrackBuffer
+        from audio.infrastructure.vision.asd_bridge import VisionAudioBridge
+
+        from .gate_session import GateSession
+
+        await self.end()
+        self.generation = message["generation"]
+        generation = self.generation
+        self.track_id = message.get("track_id")
+        self.new_bot_voice()
+        self.faces = FaceTrackBuffer()
+        url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
+        bridge = VisionAudioBridge(url, message["session_id"], self.faces)
+        self.bridge = bridge
+
+        async def on_pcm(pcm, accepted, reason):
+            if self.generation != generation:
+                return
+            await self.offer_pcm(
+                {
+                    "type": "pcm",
+                    "generation": generation,
+                    "data": base64.b64encode(pcm).decode("ascii"),
+                    "accepted": accepted,
+                    "reason": reason,
+                }
+            )
+
+        def on_decision(record):
+            if self.generation != generation:
+                return
+            # The host's existing Fusion telemetry: numbers and labels only, never PCM.
+            self.offer(
+                {
+                    "type": "fusion",
+                    "generation": generation,
+                    "locked": record.get("owner") is not None,
+                    "verdict": "ACCEPT" if record.get("accepted") else "REJECT",
+                    "source": record.get("reason"),
+                    "tse_ready": bool(record.get("tse_ready")),
+                    "diagnostics": {
+                        "input_rms": round(self.last_level, 1),
+                        "asd_probability": record.get("guest_asd"),
+                        "mouth": None,
+                        "labels": [],
+                        "echo_rejects": 0,
+                        "asd_late": 0,
+                        "asd_wait_timed_out": False,
+                    },
+                }
+            )
+
+        self.session = GateSession(
+            owner=self.track_id,
+            bridge=bridge,
+            faces=self.faces,
+            vad=self.vad,
+            embedder=self.embedder,
+            separator=self.separator,
+            trend_voiceprint=self.bot_voiceprint,
+            on_pcm=on_pcm,
+            on_decision=on_decision,
+            log_dir=GATE_LOG_DIR,
+        )
+        self.faces_task = asyncio.create_task(self.listen_faces(url, generation))
+        await self.session.start()
+        try:
+            async with asyncio.timeout(10):
+                while not self.media_ready():
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            print(self.media_report(time.time(), "begin"), file=sys.stderr, flush=True)
+            raise
+
     def media_missing(self, now):
         """The conditions that keep the voice session from starting (empty when ready)."""
+        if self.mode == "gate":
+            return self.session.media_missing(now) if self.session else ["no_session"]
         missing = []
         if not self.stream:
             missing.append("no_stream")
@@ -363,6 +480,24 @@ class Worker:
                 self.bot_sink(base64.b64decode(message["data"], validate=True), rate, 1)
         elif kind == "playback" and self.stream:
             (self.stream.bot_started if message.get("playing") else self.stream.bot_stopped)()
+        elif kind == "playback" and self.session:
+            self.session.playback(bool(message.get("playing")))
+        elif kind == "owner" and self.session:
+            # Presence found the guest after a touch start, or re-acquired them under a new track.
+            track = message.get("track_id")
+            if track is None or type(track) is int:
+                self.track_id = track
+                self.session.set_owner(track)
+        elif kind == "audio" and self.session:
+            pcm = base64.b64decode(message["data"], validate=True)
+            if len(pcm) != 2560:
+                return
+            # Bookkeeping only (diagnostics), as in Fusion mode; it never authorizes a tool.
+            samples = memoryview(pcm).cast("h")
+            self.last_level = math.sqrt(sum(s * s for s in samples) / len(samples))
+            if "gate_tasks_stopped" in self.session.media_missing(time.time()):
+                raise RuntimeError("fusion_processing_stopped")
+            self.session.push_audio(pcm)
         elif kind == "audio" and self.stream:
             import numpy as np
             from audio.application.stream import AudioChunk
@@ -392,6 +527,10 @@ class Worker:
             # Privacy boundary: drop delayed/TSE audio; do not call finish().
             await self.stream.close()
             self.stream = None
+        if self.session:
+            # Privacy boundary: queued and separating audio and the guest voiceprint go with it.
+            await self.session.close()
+            self.session = None
         while not self.output.empty():
             self.output.get_nowait()
 
