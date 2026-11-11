@@ -1,0 +1,474 @@
+"""Drives the kiosk voice gate for one phiên phục vụ from the existing perception adapters.
+
+Per 80 ms microphone packet it builds the gate's `Signals` (VAD, the guest's pinned ASD, guest
+visible, other faces talking, Trend playing, guest and Trend voice scores), steps `VoiceGate`,
+enrols the guest's voiceprint and TSE enrolment from clear solo guest speech, answers every TSE
+request (BSRNN in a worker thread, the mix on failure or timeout) and hands each `Out` to
+`on_pcm` in microphone order. Each decided speech packet becomes one numbers-only decision record.
+
+Runs in the Fusion worker (perception environment). numpy and `audio.*` are imported lazily so
+modules that only name this one still import without them. See
+docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import math
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .voice_gate import PACKET_BYTES, Out, Signals, TseRequest, VoiceGate
+
+logger = logging.getLogger(__name__)
+
+SAMPLE_RATE = 16000
+PLAYBACK_TAIL_S = 0.3  # Trend's echo still counts as playing this long after playback stops
+ASD_WAIT_S = 0.12  # one bounded chance for the guest's ASD window to cover a speech packet
+EMBED_WINDOW_S = 1.0  # voice scores use TitaNet on the newest second of the utterance
+EMBED_EVERY_PACKETS = 4  # ≈0.32 s between voice-score embeddings
+TSE_CONTEXT_S = 1.5  # earlier raw audio given to BSRNN before an overlapped stretch
+TSE_TIMEOUT_S = 2.0  # ≈10× the measured 217 ms call; past it the stretch leaves as the mix
+VOICEPRINT_S = 1.5  # enrolled audio that makes the guest voiceprint usable
+ENROL_S = 3.0  # enrolled audio that makes the TSE enrolment (and ends enrolment)
+MOUTH_ACTIVE = 0.5  # another face's mouth activity that counts as talking
+LOG_KEEP = 30  # decision logs kept (one per phiên phục vụ)
+HISTORY_PACKETS = 64  # raw microphone audio kept for TSE context (≈5 s)
+NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
+
+
+@dataclass
+class _Pending:
+    """A stepped packet whose `Out` has not been handed to `on_pcm` yet."""
+
+    signals: Signals
+    arrival: float  # time.monotonic() in push_audio
+    vad: float
+    owner: int | None
+
+
+class GateSession:
+    """One guest's voice gate. All methods run on the event loop; none of them blocks."""
+
+    def __init__(
+        self,
+        *,
+        owner: int | None,
+        bridge: Any,
+        faces: Any,
+        vad: Any,
+        embedder: Any,
+        separator: Any,
+        trend_voiceprint: Callable[[], Any],
+        on_pcm: Callable[[bytes, bool, str], Awaitable[None]],
+        on_decision: Callable[[dict], None],
+        log_dir: Path | None,
+    ) -> None:
+        self.owner = owner
+        self.bridge = bridge
+        self.faces = faces
+        self.vad = vad
+        self.embedder = embedder
+        self.separator = separator
+        self.trend_voiceprint = trend_voiceprint
+        self.on_pcm = on_pcm
+        self.on_decision = on_decision
+        self.log_dir = log_dir
+        self.gate = VoiceGate()
+        self.dropped = 0  # silent packets dropped to pay back released packets' delay
+        self._inbox: asyncio.Queue[tuple[bytes, Any, float, bool]] = asyncio.Queue()
+        self._outbox: asyncio.Queue[Out] = asyncio.Queue()
+        self._pending: deque[_Pending] = deque()
+        self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
+        self._last_t = -math.inf
+        self._playing = False
+        self._playing_until = -math.inf
+        # Voice scores: the current utterance's newest second and its newest embedding.
+        self._window: deque[bytes] = deque(
+            maxlen=math.ceil(EMBED_WINDOW_S * SAMPLE_RATE * 2 / PACKET_BYTES)
+        )
+        self._utterance = 0
+        self._speech_packets = 0
+        self._recent: Any = None
+        self._embedding = False
+        # Enrolment: clear solo guest speech, embedded in VOICEPRINT_S chunks up to ENROL_S.
+        self._enrolled: list[bytes] = []
+        self._enrolled_bytes = 0
+        self._unembedded: list[bytes] = []
+        self._voice_sum: Any = None
+        self._voice_count = 0
+        self._voiceprint: Any = None
+        self._tse_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-tse")
+        self._tasks: set[asyncio.Task] = set()
+        self._runner: asyncio.Task | None = None
+        self._forwarder: asyncio.Task | None = None
+        self._log = None
+
+    @property
+    def enrolled_s(self) -> float:
+        return self._enrolled_bytes / (2 * SAMPLE_RATE)
+
+    async def start(self) -> None:
+        self.gate.reset(self.owner)
+        self.vad.reset()
+        self._open_log()
+        await self.bridge.start()
+        self.bridge.pin(self.owner)
+        self._runner = self._spawn(self._run(), "gate_session_run")
+        self._forwarder = self._spawn(self._forward(), "gate_session_forward")
+
+    def push_audio(self, pcm: bytes) -> None:
+        """Offers the packet to the ASD link at once (its sample clock), then queues it."""
+        if len(pcm) != PACKET_BYTES:
+            return
+        span = self.bridge.offer(pcm, SAMPLE_RATE, 1)
+        arrival = time.monotonic()
+        playing = self._playing or arrival <= self._playing_until
+        self._inbox.put_nowait((pcm, span, arrival, playing))
+
+    def playback(self, playing: bool) -> None:
+        if not playing and self._playing:
+            self._playing_until = time.monotonic() + PLAYBACK_TAIL_S
+        self._playing = playing
+
+    def set_owner(self, track_id: int | None) -> None:
+        """The guest has a new track: ASD follows it, held audio is silenced, enrolment stays."""
+        self.owner = track_id
+        self.bridge.pin(track_id)
+        self._emit(self.gate.set_owner(track_id))
+
+    def media_missing(self, now: float) -> list[str]:
+        """The conditions that keep the voice session from starting (empty when ready)."""
+        missing = []
+        if not self.bridge.ready:
+            missing.append("asd_bridge_not_ready")
+        if not self.faces.fresh(now, max_age=1.0):
+            missing.append("faces_stale")
+        elif self.faces.anchor(now, NEAR_FACE_M) is None:
+            missing.append("no_live_face_within_0.8m")
+        if not all(t is not None and not t.done() for t in (self._runner, self._forwarder)):
+            missing.append("gate_tasks_stopped")
+        return missing
+
+    async def close(self) -> None:
+        """Privacy boundary: queued and separating audio is dropped, not forwarded."""
+        tasks = [t for t in (self._runner, self._forwarder, *self._tasks) if t is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._runner = self._forwarder = None
+        self._tasks.clear()
+        self._tse_pool.shutdown(wait=False, cancel_futures=True)
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+        await self.bridge.close()
+
+    # Packet processing -------------------------------------------------------------------------
+
+    async def _run(self) -> None:
+        while True:
+            pcm, span, arrival, playing = await self._inbox.get()
+            await self._step(pcm, span, arrival, playing)
+
+    async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
+        speech = bool(self.vad.packet(pcm))
+        probability = float(getattr(self.vad, "last_probability", 0.0) or 0.0)
+        owner = self.gate.owner
+        if speech and owner is not None and self._inbox.empty():
+            # Waiting is worth it only while nothing queues behind this packet.
+            await self.bridge.wait_for_evidence(
+                self.faces, span.start, span.end, timeout=ASD_WAIT_S, track_id=owner
+            )
+            owner = self.gate.owner
+        guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
+        guest_voice, trend_voice = self._voice_scores(pcm, speech)
+        t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
+        self._last_t = t
+        signals = Signals(
+            t=t,
+            pcm=pcm,
+            speech=speech,
+            guest_asd=guest_asd,
+            guest_visible=guest_visible,
+            others_talking=others_talking,
+            playing=playing,
+            guest_voice=guest_voice,
+            trend_voice=trend_voice,
+        )
+        self._history.append(pcm)
+        self._pending.append(_Pending(signals, arrival, probability, owner))
+        self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
+        if self.gate.may_enroll(signals):
+            self._enrol(pcm)
+        for request in self.gate.take_tse_requests():
+            self._request_tse(request)
+
+    def _face_signals(self, owner: int | None, span: Any) -> tuple[float | None, bool, bool]:
+        from audio.domain.evidence import VISION_WINDOW_SECS
+
+        now = time.time()
+        t0, t1 = span.start - VISION_WINDOW_SECS, span.end + VISION_WINDOW_SECS
+        stream_id = self.bridge.stream_id
+        guest_asd = None
+        if owner is not None and stream_id is not None and span.stream_id == stream_id:
+            guest_asd = self.faces.active_speaker(
+                owner, span.start, span.end, stream_id=stream_id, now=now
+            )
+        fresh = self.faces.fresh(now)
+        guest_visible = owner is not None and fresh and self.faces.present(owner, t0, t1)
+        others_talking = False
+        if fresh:
+            for track in self.faces.tracks_at(span.start):
+                other = track.get("track_id")
+                if other is None or other == owner:
+                    continue
+                mouth = self.faces.mouth(other, t0, t1)
+                if mouth is not None and mouth >= MOUTH_ACTIVE:
+                    others_talking = True
+                    break
+        return guest_asd, bool(guest_visible), others_talking
+
+    # Voice scores ------------------------------------------------------------------------------
+
+    def _voice_scores(self, pcm: bytes, speech: bool) -> tuple[float | None, float | None]:
+        if not speech:  # a new utterance may be another person: forget the old voice
+            if self._speech_packets:
+                self._utterance += 1
+            self._window.clear()
+            self._speech_packets = 0
+            self._recent = None
+            return None, None
+        self._window.append(pcm)
+        self._speech_packets += 1
+        if self._speech_packets % EMBED_EVERY_PACKETS == 0 and not self._embedding:
+            self._embedding = True
+            recent = b"".join(self._window)[-int(EMBED_WINDOW_S * SAMPLE_RATE) * 2 :]
+            self._spawn(self._embed_recent(recent, self._utterance), "gate_embed")
+        if self._recent is None:
+            return None, None
+        return _cosine(self._recent, self._voiceprint), _cosine(
+            self._recent, self.trend_voiceprint()
+        )
+
+    async def _embed_recent(self, audio: bytes, utterance: int) -> None:
+        try:
+            vector = await self._embed(audio)
+            if vector is not None and utterance == self._utterance:
+                self._recent = vector
+        finally:
+            self._embedding = False
+
+    async def _embed(self, audio: bytes) -> Any:
+        """A unit TitaNet embedding of int16 audio in the shared embedding thread (None: failed)."""
+        import numpy as np
+        from audio.application.embedding import EMBEDDING_EXECUTOR
+
+        pcm = np.frombuffer(audio, dtype="<i2").astype(np.int16)
+        try:
+            vector = await asyncio.get_running_loop().run_in_executor(
+                EMBEDDING_EXECUTOR, self.embedder.embed, pcm
+            )
+            return _unit(vector)
+        except Exception:  # noqa: BLE001 - the gate runs on with ASD only
+            logger.exception("voice gate embedding failed")
+            return None
+
+    # Enrolment ---------------------------------------------------------------------------------
+
+    def _enrol(self, pcm: bytes) -> None:
+        limit = ENROL_S * SAMPLE_RATE * 2
+        if self._enrolled_bytes >= limit:
+            return
+        self._enrolled.append(pcm)
+        self._unembedded.append(pcm)
+        self._enrolled_bytes += len(pcm)
+        chunk = sum(map(len, self._unembedded))
+        if chunk >= VOICEPRINT_S * SAMPLE_RATE * 2 or self._enrolled_bytes >= limit:
+            audio, self._unembedded = b"".join(self._unembedded), []
+            self._spawn(self._learn(audio), "gate_enrol")
+        self._update_enrolment()
+
+    async def _learn(self, audio: bytes) -> None:
+        vector = await self._embed(audio)
+        if vector is None:
+            return
+        self._voice_sum = vector if self._voice_sum is None else self._voice_sum + vector
+        self._voice_count += 1
+        self._voiceprint = _unit(self._voice_sum / self._voice_count)
+        self._update_enrolment()
+
+    def _update_enrolment(self) -> None:
+        voiceprint_ready = self._voiceprint is not None
+        tse_ready = self.separator is not None and self._enrolled_bytes >= ENROL_S * SAMPLE_RATE * 2
+        if (voiceprint_ready, tse_ready) != (self.gate.voiceprint_ready, self.gate.tse_ready):
+            self.gate.set_enrolment(voiceprint_ready, tse_ready)
+
+    # Target speaker extraction -----------------------------------------------------------------
+
+    def _request_tse(self, request: TseRequest) -> None:
+        """Builds the BSRNN input now (the history moves on) and separates it off the loop."""
+        import numpy as np
+
+        try:
+            history = list(self._history)
+            n = len(request.packets)
+            end = next(
+                i
+                for i in range(len(history), n - 1, -1)
+                if all(a is b for a, b in zip(history[i - n : i], request.packets, strict=True))
+            )
+            context = b"".join(history[: end - n])[-int(TSE_CONTEXT_S * SAMPLE_RATE) * 2 :]
+            stretch = b"".join(request.packets)
+            mix = np.frombuffer(context + stretch, dtype="<i2").astype(np.float32) / 32768.0
+            enrolment = b"".join(self._enrolled)[-int(ENROL_S * SAMPLE_RATE) * 2 :]
+            enroll = np.frombuffer(enrolment, dtype="<i2").astype(np.float32) / 32768.0
+        except Exception:  # noqa: BLE001 - never leave a request unanswered
+            logger.exception("voice gate TSE input failed")
+            self._emit(self.gate.separated(request.id, None))
+            return
+        self._spawn(
+            self._separate(request.id, mix, enroll, len(context) // 2, len(stretch) // 2),
+            "gate_tse",
+        )
+
+    async def _separate(self, request_id: int, mix: Any, enroll: Any, skip: int, n: int) -> None:
+        import numpy as np
+
+        pcm = None
+        started = time.monotonic()
+        try:
+            future = asyncio.get_running_loop().run_in_executor(
+                self._tse_pool, self.separator.separate, mix, enroll
+            )
+            out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
+            part = np.asarray(out, dtype=np.float32)[skip : skip + n]
+            pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the stretch leaves as the mix instead
+            logger.warning(
+                "voice gate TSE failed after %.0f ms: %s",
+                (time.monotonic() - started) * 1000.0,
+                type(error).__name__,
+            )
+        self._emit(self.gate.separated(request_id, pcm))
+
+    # Output ------------------------------------------------------------------------------------
+
+    def _emit(self, outs: list[Out]) -> None:
+        for out in outs:
+            self._outbox.put_nowait(out)
+
+    async def _forward(self) -> None:
+        """Hands Outs to on_pcm one at a time, in the order the gate returned them."""
+        while True:
+            out = await self._outbox.get()
+            pending = None
+            while self._pending and self._pending[0].signals.t <= out.t:
+                entry = self._pending.popleft()
+                if entry.signals.t == out.t:
+                    pending = entry
+                    break
+                self.dropped += 1
+            handed = time.monotonic()
+            await self.on_pcm(out.pcm, out.accepted, out.reason)
+            if pending is not None and pending.signals.speech:
+                self._decided(out, pending, handed)
+
+    def _decided(self, out: Out, pending: _Pending, handed: float) -> None:
+        s = pending.signals
+        record = {
+            "t": round(out.t, 3),
+            "owner": pending.owner,
+            "reason": out.reason,
+            "accepted": out.accepted,
+            "vad": round(pending.vad, 3),
+            "guest_asd": _round(s.guest_asd),
+            "guest_visible": s.guest_visible,
+            "others_talking": s.others_talking,
+            "playing": s.playing,
+            "guest_voice": _round(s.guest_voice),
+            "trend_voice": _round(s.trend_voice),
+            "voiceprint_ready": self.gate.voiceprint_ready,
+            "tse_ready": self.gate.tse_ready,
+            "delay_ms": round(max(0.0, handed - pending.arrival) * 1000.0, 1),
+            "dropped": self.dropped,
+        }
+        if self._log is not None:
+            try:
+                self._log.write(json.dumps(record) + "\n")
+            except OSError:
+                logger.exception("voice gate log write failed")
+        try:
+            self.on_decision(record)
+        except Exception:  # noqa: BLE001 - telemetry must not stop the audio
+            logger.exception("voice gate decision consumer failed")
+
+    # Housekeeping ------------------------------------------------------------------------------
+
+    def _open_log(self) -> None:
+        if self.log_dir is None:
+            return
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            stem = f"gate-{time.strftime('%H%M%S')}-{'none' if self.owner is None else self.owner}"
+            path, n = self.log_dir / f"{stem}.jsonl", 1
+            while path.exists():
+                n += 1
+                path = self.log_dir / f"{stem}-{n}.jsonl"
+            self._log = path.open("x", encoding="utf-8", buffering=1)
+            logs = sorted(
+                self.log_dir.glob("gate-*.jsonl"), key=lambda p: (p.stat().st_mtime_ns, p.name)
+            )
+            for old in logs[: max(0, len(logs) - LOG_KEEP)]:
+                if old != path:
+                    with contextlib.suppress(OSError):
+                        old.unlink()
+        except OSError:
+            logger.exception("voice gate log unavailable")
+
+    def _spawn(self, coroutine: Awaitable[None], name: str) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(coroutine, name=name)
+        self._tasks.add(task)
+        task.add_done_callback(self._finished)
+        return task
+
+    def _finished(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("voice gate task %s failed", task.get_name(), exc_info=task.exception())
+
+
+def _unit(vector: Any) -> Any:
+    import numpy as np
+
+    array = np.asarray(vector, dtype=np.float32).reshape(-1)
+    norm = float(np.linalg.norm(array))
+    if not math.isfinite(norm) or norm == 0.0:
+        raise ValueError("embedding_must_be_finite_and_nonzero")
+    return array / norm
+
+
+def _cosine(a: Any, b: Any) -> float | None:
+    if a is None or b is None:
+        return None
+    import numpy as np
+
+    b = np.asarray(b, dtype=np.float32).reshape(-1)
+    norm = float(np.linalg.norm(b))
+    if b.shape != a.shape or not math.isfinite(norm) or norm == 0.0:
+        return None
+    return float(np.dot(a, b) / norm)
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)

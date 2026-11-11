@@ -1,0 +1,445 @@
+"""GateSession drives the voice gate from the perception adapters (fakes here: no models, no GPU).
+
+The assertions run in the kiosk perception environment (numpy and the Audio adapters), through a
+subprocess, as in tests/test_fusion_bot_voice.py.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PREAMBLE = """
+import asyncio, json, sys, threading
+import numpy as np
+from audio.domain.evidence import AudioSpan
+from trendcoffee import gate_session as module
+from trendcoffee.gate_session import GateSession
+
+LOOP_THREAD = threading.current_thread()
+
+
+def packet(value):
+    return np.full(1280, value, dtype='<i2').tobytes()
+
+
+class Bridge:
+    def __init__(self):
+        self.pins = []
+        self.waits = 0
+        self.ready = True
+        self.stream_id = 's1'
+        self.clock = 1000.0
+        self.started = self.closed = False
+
+    def offer(self, audio, rate, channels):
+        start = self.clock
+        self.clock += len(audio) / (rate * 2)
+        return AudioSpan(start, self.clock, self.stream_id)
+
+    def pin(self, track):
+        self.pins.append(track)
+
+    async def wait_for_evidence(self, faces, t0, t1, *, timeout, track_id=None):
+        self.waits += 1
+        await asyncio.sleep(0)
+
+    async def start(self):
+        self.started = True
+
+    async def close(self):
+        self.closed = True
+
+
+class Faces:
+    def __init__(self, asd=0.9, others_mouth=None, visible=True):
+        self.asd, self.others_mouth, self.visible = asd, others_mouth, visible
+
+    def fresh(self, now, max_age=1.0):
+        return True
+
+    def present(self, track, t0, t1):
+        return self.visible and track == 7
+
+    def tracks_at(self, t):
+        return [{'track_id': 7}, {'track_id': 3}]
+
+    def mouth(self, track, t0, t1):
+        return self.others_mouth if track == 3 else 0.2
+
+    def active_speaker(self, track, t0, t1, *, stream_id, now):
+        return self.asd if track == 7 and stream_id == 's1' else None
+
+    def anchor(self, t, max_m):
+        return 7
+
+
+class Vad:
+    last_probability = 0.0
+
+    def packet(self, pcm):
+        self.last_probability = 0.9 if any(pcm) else 0.1
+        return any(pcm)
+
+    def reset(self):
+        self.last_probability = 0.0
+
+
+class Embedder:
+    def __init__(self):
+        self.calls = []
+
+    def embed(self, pcm):
+        self.calls.append((pcm.dtype.name, len(pcm)))
+        return np.ones(4, dtype=np.float32)
+
+
+class Separator:
+    def __init__(self):
+        self.calls = []
+
+    def separate(self, mix, enroll):
+        self.calls.append({
+            'off_loop': threading.current_thread() is not LOOP_THREAD,
+            'mix': mix.copy(),
+            'enroll': enroll.copy(),
+        })
+        return mix * 0.5
+
+
+def session(faces=None, log_dir=None, owner=7):
+    outs, decisions = [], []
+
+    async def on_pcm(pcm, accepted, reason):
+        outs.append((pcm, accepted, reason))
+
+    s = GateSession(
+        owner=owner,
+        bridge=Bridge(),
+        faces=faces or Faces(),
+        vad=Vad(),
+        embedder=Embedder(),
+        separator=Separator(),
+        trend_voiceprint=lambda: None,
+        on_pcm=on_pcm,
+        on_decision=decisions.append,
+        log_dir=log_dir,
+    )
+    return s, outs, decisions
+
+
+async def until(condition, timeout=3.0):
+    for _ in range(int(timeout / 0.01)):
+        if condition():
+            return True
+        await asyncio.sleep(0.01)
+    return condition()
+
+
+def report(value):
+    print(json.dumps(value), file=sys.__stdout__)
+"""
+
+
+def _run(body, *args):
+    python = Path(os.environ.get("TREND_AV_PYTHON", ROOT / "Visual/.venv/bin/python"))
+    if not python.is_file():
+        pytest.skip("Kiosk perception Python environment needed")
+    result = subprocess.run(
+        [str(python), "-B", "-c", PREAMBLE + body, *map(str, args)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": f"{ROOT / 'Audio/src'}{os.pathsep}{ROOT}"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_gate_session_imports_without_numpy():
+    # The root environment has no numpy; av_worker must still import modules that name it.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; sys.modules['numpy'] = None; import trendcoffee.gate_session",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_asd_is_pinned_to_the_owner_and_follows_a_new_owner():
+    report = _run(
+        """
+async def run():
+    s, outs, _ = session()
+    await s.start()
+    after_start = list(s.bridge.pins)
+    s.push_audio(packet(5))  # held: the guest's face has not confirmed it yet
+    await until(lambda: s._inbox.empty() and s._pending)
+    s.set_owner(9)
+    after_change = list(s.bridge.pins)
+    await until(lambda: outs)
+    await s.close()
+    report({'start': after_start, 'change': after_change, 'started': s.bridge.started,
+            'closed': s.bridge.closed, 'outs': [(any(p), a, r) for p, a, r in outs]})
+
+asyncio.run(run())
+"""
+    )
+    assert report["start"][-1] == 7
+    assert report["change"][-1] == 9
+    assert report["started"] is True and report["closed"] is True
+    # The previous owner's held audio leaves as silence through on_pcm.
+    assert report["outs"] == [[False, False, "silenced_owner_changed"]]
+
+
+def test_signals_come_from_the_adapters():
+    report = _run(
+        """
+async def run():
+    s, outs, decisions = session(Faces(asd=0.9, others_mouth=0.8))
+    await s.start()
+    s.push_audio(packet(100))
+    s.push_audio(packet(0))  # the utterance ends, so the held packet is decided
+    await until(lambda: len(outs) >= 2 and decisions)
+    await s.close()
+    report({'decisions': decisions, 'outs': len(outs)})
+
+asyncio.run(run())
+"""
+    )
+    assert len(report["decisions"]) == 1  # only speech packets are decision records
+    record = report["decisions"][0]
+    assert record["guest_asd"] == 0.9
+    assert record["guest_visible"] is True
+    assert record["others_talking"] is True
+    assert record["playing"] is False
+    assert record["vad"] == 0.9
+
+
+def test_asd_wait_is_skipped_when_packets_queue_up():
+    report = _run(
+        """
+async def run():
+    s, outs, _ = session()
+    await s.start()
+    for value in (1, 2, 3):
+        s.push_audio(packet(value))  # all three are queued before the loop runs
+    await until(lambda: len(outs) >= 3)
+    await s.close()
+    report({'waits': s.bridge.waits, 'outs': len(outs)})
+
+asyncio.run(run())
+"""
+    )
+    assert report["outs"] == 3
+    assert report["waits"] <= 1
+
+
+def test_enrolment_sets_voiceprint_then_tse_ready():
+    report = _run(
+        """
+async def run():
+    s, outs, _ = session()
+    await s.start()
+    for i in range(19):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s.gate.voiceprint_ready)
+    first = [s.gate.voiceprint_ready, s.gate.tse_ready]
+    for i in range(19):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s.gate.tse_ready)
+    second = [s.gate.voiceprint_ready, s.gate.tse_ready]
+    embeds = list(s.embedder.calls)
+    await s.close()
+
+    playing, playing_outs, _ = session()
+    await playing.start()
+    playing.playback(True)
+    for i in range(40):
+        playing.push_audio(packet(i + 1))
+    await until(lambda: len(playing_outs) >= 40)
+    await playing.close()
+
+    overlap, overlap_outs, _ = session(Faces(others_mouth=0.8))
+    await overlap.start()
+    for i in range(40):
+        overlap.push_audio(packet(i + 1))
+    await until(lambda: len(overlap_outs) >= 40)
+    await overlap.close()
+    report({
+        'first': first,
+        'second': second,
+        'embeds': embeds,
+        'playing': [playing.enrolled_s, playing.gate.voiceprint_ready, playing_outs.__len__()],
+        'overlap': [overlap.enrolled_s, overlap.gate.voiceprint_ready, overlap_outs.__len__()],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["first"] == [True, False]
+    assert report["second"] == [True, True]
+    # The voiceprint learns from the enrolled audio as TitaNet's int16 input.
+    assert ["int16", 19 * 1280] in report["embeds"]
+    assert report["playing"] == [0, False, 40]
+    assert report["overlap"] == [0, False, 40]
+
+
+def test_tse_runs_off_the_event_loop_and_its_result_is_forwarded():
+    report = _run(
+        """
+async def run():
+    faces = Faces()
+    s, outs, _ = session(faces)
+    await s.start()
+    raw = []
+    for i in range(38):  # enrolment: 3.04 s of clear solo guest speech
+        raw.append(packet(i + 1))
+        s.push_audio(raw[-1])
+    await until(lambda: s.gate.voiceprint_ready and s.gate.tse_ready and len(outs) >= 38)
+    faces.others_mouth = 0.8  # a companion starts talking over the guest
+    raw.append(packet(0))  # a pause: the next utterance is judged with the voiceprint
+    s.push_audio(raw[-1])  # (its silence pays back the released onset's delay: no out)
+    stretch = []
+    for i in range(12):
+        stretch.append(packet(1000 + 2 * i))  # even: halving is exact
+        s.push_audio(stretch[-1])
+    await until(lambda: len(outs) >= 50)
+    await s.close()
+    call = s.separator.calls[0]
+    context = np.frombuffer(b''.join(raw), dtype='<i2')[-int(module.TSE_CONTEXT_S * 16000):]
+    expected = np.frombuffer(b''.join(stretch), dtype='<i2') // 2
+    tail = outs[38:]
+    report({
+        'calls': len(s.separator.calls),
+        'off_loop': call['off_loop'],
+        'mix_len': len(call['mix']),
+        'mix_dtype': call['mix'].dtype.name,
+        'context_matches': bool(np.allclose(call['mix'][:len(context)] * 32768, context)),
+        'stretch_matches': bool(np.allclose(call['mix'][len(context):] * 32768,
+                                            np.frombuffer(b''.join(stretch), dtype='<i2'))),
+        'enroll_len': len(call['enroll']),
+        'enroll_dtype': call['enroll'].dtype.name,
+        'reasons': [reason for _, _, reason in tail],
+        'separated_audio': bool(np.array_equal(
+            np.frombuffer(b''.join(pcm for pcm, _, _ in tail), dtype='<i2'), expected)),
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["calls"] == 1
+    assert report["off_loop"] is True
+    assert report["mix_dtype"] == "float32"
+    assert report["mix_len"] == 24000 + 12 * 1280
+    assert report["context_matches"] is True
+    assert report["stretch_matches"] is True
+    assert report["enroll_len"] == 48000
+    assert report["enroll_dtype"] == "float32"
+    assert report["reasons"] == ["separated"] * 12
+    assert report["separated_audio"] is True
+
+
+@pytest.mark.parametrize("failure", ["raises", "slow"])
+def test_a_failed_or_late_separation_releases_the_stretch_as_the_mix(failure):
+    report = _run(
+        """
+import time
+
+class Broken(Separator):
+    def separate(self, mix, enroll):
+        raise RuntimeError('cuda')
+
+class Slow(Separator):
+    def separate(self, mix, enroll):
+        time.sleep(0.3)
+        return mix
+
+async def run():
+    faces = Faces()
+    s, outs, _ = session(faces)
+    s.separator = Slow() if sys.argv[1] == 'slow' else Broken()
+    module.TSE_TIMEOUT_S = 0.05
+    await s.start()
+    for i in range(38):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s.gate.voiceprint_ready and s.gate.tse_ready and len(outs) >= 38)
+    faces.others_mouth = 0.8
+    s.push_audio(packet(0))
+    for i in range(12):
+        s.push_audio(packet(1000 + i))
+    await until(lambda: len(outs) >= 50)
+    await s.close()
+    report({'reasons': [reason for _, _, reason in outs[38:]]})
+
+asyncio.run(run())
+""",
+        failure,
+    )
+    assert report["reasons"] == ["kept_mix_tse_failed"] * 12
+
+
+def test_decision_log_has_numbers_only_and_keeps_30_files(tmp_path):
+    report = _run(
+        """
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    s, outs, decisions = session(Faces(asd=0.9, others_mouth=0.8), log_dir=log_dir)
+    await s.start()
+    for i in range(6):
+        s.push_audio(packet(i + 1))
+    s.push_audio(packet(0))
+    await until(lambda: len(decisions) >= 6)
+    await s.close()
+    files = sorted(log_dir.glob('gate-*.jsonl'))
+    lines = [json.loads(line) for line in files[0].read_text().splitlines()]
+    for _ in range(31):
+        other, _, _ = session(log_dir=log_dir)
+        await other.start()
+        await other.close()
+    report({
+        'name': files[0].name,
+        'lines': lines,
+        'decisions': decisions,
+        'files': len(list(log_dir.glob('gate-*.jsonl'))),
+    })
+
+asyncio.run(run())
+""",
+        tmp_path,
+    )
+    keys = {
+        "t",
+        "reason",
+        "accepted",
+        "vad",
+        "guest_asd",
+        "guest_visible",
+        "others_talking",
+        "playing",
+        "guest_voice",
+        "trend_voice",
+        "delay_ms",
+    }
+    assert report["name"].startswith("gate-") and report["name"].endswith("-7.jsonl")
+    assert len(report["lines"]) == 6
+    for line in report["lines"]:
+        assert keys <= set(line)
+        for value in line.values():
+            assert value is None or isinstance(value, (bool, int, float, str))
+            assert not isinstance(value, str) or len(value) <= 40
+        assert line["delay_ms"] >= 0
+    assert report["decisions"] == report["lines"]
+    assert report["files"] == 30
