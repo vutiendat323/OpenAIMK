@@ -627,3 +627,55 @@ def test_a_held_onset_never_exceeds_the_hold_limit():
     outs = run(gate, [sig(i, guest_asd=0.5) for i in range(HOLD_MAX_PACKETS + 3)])
     assert [o.reason for o in outs] == ["silenced_hold_limit"] * 3
     assert not any(o.forward for o in outs)
+
+
+def test_before_the_voiceprint_a_companion_around_the_guests_word_is_silenced():
+    # Issue 4, the reviewer's probe: in one VAD span the companion talks 1.5 s, the guest
+    # answers "dạ", the companion goes on 2 s. Only the guest's word may pass.
+    gate = VoiceGate()
+    gate.reset(7)
+    who, script = [], []
+
+    def add(name, n, **kw):
+        for _ in range(n):
+            who.append(name)
+            script.append(sig(len(script), **kw))
+
+    add("companion", 19, guest_asd=0.1, others_talking=True)
+    for a in (0.4, 0.55, 0.72, 0.96, 0.9):
+        add("guest", 1, guest_asd=a)
+    add("companion", 25, guest_asd=0.1, others_talking=True)
+    outs = run(gate, [*script, sig(len(script), speech=False)])
+    kept = [who[round(o.t / 0.08)] for o in outs if o.accepted]
+    assert kept.count("guest") == 5
+    assert kept.count("companion") <= 0.1 * 44
+
+
+def test_a_rule_2_release_caps_the_audio_before_the_confirmation():
+    gate = VoiceGate()
+    gate.reset(7)
+    held = [sig(i, guest_asd=0.5) for i in range(12)]
+    outs = run(gate, [*held, sig(12, guest_asd=0.9), sig(13, guest_asd=0.9)])
+    # the confirming packet (13) and the 8 packets before it (0.64 s) pass
+    assert [o.accepted for o in outs] == [False] * 5 + [True] * 9
+    assert {o.reason for o in outs[:5]} == {"silenced_preroll_limit"}
+
+
+def test_after_a_rule_2_release_a_companion_with_a_silent_guest_face_is_silenced():
+    gate = VoiceGate()
+    gate.reset(7)
+    run(gate, [sig(0, guest_asd=0.9), sig(1, guest_asd=0.9)])
+    outs = run(gate, [sig(2 + i, guest_asd=0.1, others_talking=True) for i in range(3)])
+    # (the first one's silence is not sent while the released onset is still queued natively)
+    assert [(o.accepted, o.reason) for o in outs] == [(False, "silenced_overlap")] * 2
+
+
+def test_four_silent_face_packets_end_a_rule_2_release_and_hold_a_new_utterance():
+    gate = VoiceGate()
+    gate.reset(7)
+    run(gate, [sig(0, guest_asd=0.9), sig(1, guest_asd=0.9)])
+    low = run(gate, [sig(2 + i, guest_asd=0.1) for i in range(3)])
+    assert [o.accepted for o in low] == [True] * 3  # nobody else talks: still the guest's turn
+    assert gate.step(sig(5, guest_asd=0.1)) == []  # the fourth: held as a new utterance
+    outs = gate.step(sig(6, speech=False))
+    assert [o.reason for o in outs] == ["silenced_unconfirmed", "silenced_no_voice"]

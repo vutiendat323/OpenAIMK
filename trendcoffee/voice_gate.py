@@ -35,6 +35,8 @@ TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
 _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next one closes it
 _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
+_PREROLL_PACKETS = 8  # rule 2: held audio released from before the confirming packet (0.64 s)
+_SILENT_FACE_END_PACKETS = 4  # rule 2: consecutive silent-face packets that end a release
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,7 @@ class VoiceGate:
         self._confirmed = False  # the open utterance has been released
         self._known = False  # the open utterance is judged with the guest voiceprint (rules 3/4)
         self._vetoes = 0  # consecutive explicit vetoes in a held onset
+        self._silent_face = 0  # rule 2: consecutive explicit vetoes since the release
         self._debt = 0  # packets the native input still has queued (one plays per step)
         self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
         self._open: _Stretch | None = None  # the stretch still collecting overlapped packets
@@ -169,7 +172,7 @@ class VoiceGate:
             self._end_utterance(outs)
             self._decide_playing(outs, s)
         elif self._confirmed:
-            self._accept(outs, s, self._reason(s))
+            self._decide_released(outs, s)
         else:
             self._hold(outs, s)
             if self._confirmations() >= self.thresholds.confirm_packets:
@@ -406,13 +409,42 @@ class VoiceGate:
         return sum(1 for h in self._held if self._high_asd(h))
 
     def _release(self, outs: list[Out]) -> None:
-        reason = (
-            "kept_mix_overlap" if any(h.others_talking for h in self._held) else "kept_confirmed"
-        )
-        for held in self._held:
-            self._accept(outs, held, reason)
+        """Rule 2 release: the guest's word from its onset, not the companion talking before it.
+
+        Leading held packets where another face talks and the guest's face is silent are rule 6
+        silence; at most `_PREROLL_PACKETS` before the confirming packet are released.
+        """
+        held = list(self._held)
         self._held.clear()
+        last = len(held) - 1
+        lead = 0
+        while lead < last and held[lead].others_talking and self._low_asd(held[lead]):
+            lead += 1
+        first = max(lead, last - _PREROLL_PACKETS)
+        for i, h in enumerate(held):
+            if i < lead:
+                self._silence(outs, h, "silenced_overlap")
+            elif i < first:
+                self._silence(outs, h, "silenced_preroll_limit")
+            else:
+                self._accept(outs, h, self._reason(h))
         self._confirmed = True
+        self._silent_face = 0
+
+    def _decide_released(self, outs: list[Out], s: Signals) -> None:
+        """Rule 2 after a release: live, except a companion over a silent guest face (rule 6); a
+        silent guest face for `_SILENT_FACE_END_PACKETS` starts a new held utterance."""
+        self._silent_face = self._silent_face + 1 if self._vetoed(s) else 0
+        if self._silent_face >= _SILENT_FACE_END_PACKETS:
+            self._end_state()
+            self._decide(outs, s)
+        elif s.others_talking and self._low_asd(s):
+            self._silence(outs, s, "silenced_overlap")
+        else:
+            self._accept(outs, s, self._reason(s))
+
+    def _low_asd(self, s: Signals) -> bool:
+        return s.guest_asd is not None and s.guest_asd <= self.thresholds.asd_reject
 
     def _hold(self, outs: list[Out], s: Signals) -> None:
         self._close_stretch()  # a held packet is not overlap: an open stretch is over
@@ -433,6 +465,7 @@ class VoiceGate:
     def _end_state(self) -> None:
         self._confirmed = False
         self._vetoes = 0
+        self._silent_face = 0
 
     @staticmethod
     def _reason(s: Signals) -> str:
