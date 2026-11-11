@@ -43,6 +43,7 @@ _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next o
 _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
 _PREROLL_PACKETS = 8  # rule 2: held audio released from before the confirming packet (0.64 s)
 _SILENT_FACE_END_PACKETS = 4  # rule 2: consecutive silent-face packets that end a release
+_ASD_ONLY = ("kept_asd", "kept_asd_short", "kept_barge_in")  # releases a low lip sync vetoes
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,11 @@ class Thresholds:
     voice_reject: float = 0.35  # live logs 2026-11-11: guest p5 0.42, other voices ≤ 0.32
     trend_match: float = 0.70
     confirm_packets: int = 2
+    # Lip-sync confidence (SyncNet) under which the guest's face is not the voice heard. Kiosk
+    # capture 2026-11-11: keeps 95 % of guest speech, rejects 95 % of silent mouthing over other
+    # speech; live logs: 0 % of silent-face windows reach it, 4 % of voice-confirmed guest
+    # acceptances fall under it.
+    sync_accept: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -67,7 +73,7 @@ class Signals:
     guest_voice: float | None = None
     trend_voice: float | None = None
     # Lip-sync confidence of the guest's face for the last 1.52 s (Vision's SyncNet), when that
-    # window is mostly speech. Logged only for now: no rule reads it yet.
+    # window is mostly speech; None when there is no such score (short phrase, model off).
     guest_sync: float | None = None
 
 
@@ -218,8 +224,16 @@ class VoiceGate:
         self._flush(outs)
         return outs
 
-    def may_enroll(self, s: Signals) -> bool:
-        """True for clear solo guest speech: the only audio the voiceprint may learn from."""
+    def may_enroll(self, s: Signals, *, lip_sync_running: bool = False) -> bool:
+        """True for clear solo guest speech: the only audio the voiceprint may learn from.
+
+        While lip sync is running the packet also needs a lip-sync score of at least
+        `sync_accept`: ASD alone is high when the guest's lips move over somebody else's voice.
+        """
+        if lip_sync_running and (
+            s.guest_sync is None or s.guest_sync < self.thresholds.sync_accept
+        ):
+            return False
         return (
             s.speech
             and s.guest_visible
@@ -249,7 +263,7 @@ class VoiceGate:
         guest_voice = not self.voiceprint_ready or (
             s.guest_voice is not None and s.guest_voice > th.voice_reject
         )
-        if guest_face and not_trend and guest_voice:
+        if guest_face and not_trend and guest_voice and not self._lip_vetoed(s):
             self._accept(outs, s, "kept_barge_in")
         else:
             self._silence(outs, s, "silenced_echo")
@@ -327,6 +341,7 @@ class VoiceGate:
             for h in self._held
             if h.speech
             and self._high_asd(h)
+            and not self._lip_vetoed(h)
             and not (self._trend(h) if h.playing else h.others_talking)
         )
 
@@ -336,6 +351,8 @@ class VoiceGate:
                 self._silence(outs, held, "silenced_no_voice")
             elif self._trend(held):  # rule 1 never passes Trend's own voice
                 self._silence(outs, held, "silenced_echo")
+            elif reason in _ASD_ONLY and self._lip_vetoed(held):
+                self._silence(outs, held, "silenced_lip_sync")
             else:
                 self._accept(outs, held, reason)
         self._held.clear()
@@ -386,6 +403,8 @@ class VoiceGate:
             self._silence(outs, s, "silenced_other_voice")
         elif s.others_talking:  # uncertain voice in an overlap
             self._overlap(outs, s)
+        elif high_asd and self._lip_vetoed(s):
+            self._silence(outs, s, "silenced_lip_sync")
         elif high_asd:
             self._accept(outs, s, "kept_asd")
         else:
@@ -393,7 +412,7 @@ class VoiceGate:
 
     def _overlap(self, outs: list[Out], s: Signals) -> None:
         if not self.tse_ready:  # rule 6: the mix on high guest ASD, otherwise silence
-            if self._high_asd(s):
+            if self._high_asd(s) and not self._lip_vetoed(s):
                 self._accept(outs, s, "kept_mix_overlap")
             else:
                 self._silence(outs, s, "silenced_overlap")
@@ -459,7 +478,7 @@ class VoiceGate:
                 outs.append(Out(s.t, part, True, "separated"))
             elif own is not None:
                 outs.append(own)
-            elif self._high_asd(s):
+            elif self._high_asd(s) and not self._lip_vetoed(s):
                 outs.append(Out(s.t, s.pcm, True, "kept_mix_tse_failed"))
             else:
                 outs.append(Out(s.t, bytes(len(s.pcm)), False, "silenced_overlap"))
@@ -469,7 +488,11 @@ class VoiceGate:
         return s.guest_asd is not None and s.guest_asd >= self.thresholds.asd_accept
 
     def _confirmations(self) -> int:
-        return sum(1 for h in self._held if self._high_asd(h))
+        return sum(1 for h in self._held if self._high_asd(h) and not self._lip_vetoed(h))
+
+    def _lip_vetoed(self, s: Signals) -> bool:
+        """The guest's lips do not move with the voice heard (ASD alone cannot tell)."""
+        return s.guest_sync is not None and s.guest_sync < self.thresholds.sync_accept
 
     def _release(self, outs: list[Out]) -> None:
         """Rule 2 release: the guest's word from its onset, not the companion talking before it.
@@ -489,6 +512,8 @@ class VoiceGate:
                 self._silence(outs, h, "silenced_overlap")
             elif i < first:
                 self._silence(outs, h, "silenced_preroll_limit")
+            elif self._lip_vetoed(h):
+                self._silence(outs, h, "silenced_lip_sync")
             else:
                 self._accept(outs, h, self._reason(h))
         self._confirmed = True
@@ -503,6 +528,8 @@ class VoiceGate:
             self._decide(outs, s)
         elif s.others_talking and self._low_asd(s):
             self._silence(outs, s, "silenced_overlap")
+        elif self._lip_vetoed(s):
+            self._silence(outs, s, "silenced_lip_sync")
         else:
             self._accept(outs, s, self._reason(s))
 
@@ -522,7 +549,11 @@ class VoiceGate:
         self._vetoes = 0
 
     def _end_utterance(self, outs: list[Out]) -> None:
-        if self._awaits_score() and self._onset_confirmations() >= self.thresholds.confirm_packets:
+        if self._awaits_score() and any(self._lip_vetoed(h) for h in self._held):
+            self._drop(outs, "silenced_lip_sync")
+        elif (
+            self._awaits_score() and self._onset_confirmations() >= self.thresholds.confirm_packets
+        ):
             if self._distrust:
                 self._drop(outs, "silenced_asd_distrusted")
             else:

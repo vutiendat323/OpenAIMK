@@ -955,3 +955,97 @@ def test_without_a_voiceprint_a_barge_in_still_passes_on_asd():
     gate = VoiceGate()
     gate.reset(7)
     assert gate.step(lips(0, playing=True))[0].reason == "kept_barge_in"
+
+
+# Lip sync (SyncNet), enabled 2026-11-11 after the kiosk capture and live logs: a low lip-sync
+# confidence vetoes audio that ASD alone would let through. Voice-score decisions are unchanged.
+
+
+def by_packet(outs):
+    """Packet index -> Out (on-time silence may be dropped to pay back late audio)."""
+    return {round(o.t / 0.08): o for o in outs}
+
+
+def test_before_the_voiceprint_a_released_utterance_stops_on_low_lip_sync():
+    gate = VoiceGate()
+    gate.reset(7)
+    outs = by_packet(
+        run(gate, [lips(0), lips(1), lips(2, guest_sync=1.2), lips(3, guest_sync=4.0)])
+    )
+    assert outs[0].accepted and outs[1].accepted and outs[3].accepted
+    assert 2 not in outs or (not outs[2].accepted and outs[2].reason == "silenced_lip_sync")
+    assert outs[3].reason == "kept_confirmed"
+
+
+def test_before_the_voiceprint_low_lip_sync_does_not_confirm_a_held_utterance():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert run(gate, [lips(0, guest_sync=1.0), lips(1, guest_sync=1.0)]) == []
+    outs = gate.step(lips(2, guest_sync=3.5))
+    assert len(outs) == 0  # one packet with good lip sync is not yet 2 confirmations
+    outs = gate.step(lips(3, guest_sync=3.5))
+    assert [o.reason for o in outs][-2:] == ["kept_confirmed", "kept_confirmed"]
+    assert all(o.reason in ("kept_confirmed", "silenced_lip_sync") for o in outs)
+    assert [o.reason for o in outs][:2] == ["silenced_lip_sync"] * 2
+
+
+def test_with_a_voiceprint_asd_alone_is_vetoed_by_low_lip_sync():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [lips(0, 0.5), lips(1, 0.5)])  # released on an uncertain voice and ASD
+    vetoed = gate.step(lips(2, 0.5, guest_sync=1.0))
+    assert not any(o.accepted for o in vetoed)
+    assert all(o.reason == "silenced_lip_sync" for o in vetoed)
+    assert gate.step(lips(3, 0.5, guest_sync=3.0))[0].reason == "kept_asd"
+
+
+def test_a_matching_voice_is_not_vetoed_by_lip_sync():
+    # Live 19:42:09: the guest's own words (voice 0.69) had lip sync 2.4.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [lips(0, 0.8)])
+    assert gate.step(lips(1, 0.8, guest_sync=1.0))[0].reason == "kept_voice"
+
+
+def test_a_short_phrase_with_low_lip_sync_is_not_released_on_asd():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    word = [lips(0), lips(1), lips(2, guest_sync=1.0), lips(3)]
+    pause = [sig(4 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    outs = [o for o in run(gate, [*word, *pause]) if o.reason != "silenced_no_voice"]
+    assert [o.reason for o in outs] == ["silenced_lip_sync"] * 4
+
+
+def test_without_a_voiceprint_a_barge_in_with_low_lip_sync_is_echo():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(lips(0, playing=True, guest_sync=0.5))[0].reason == "silenced_echo"
+    assert gate.step(lips(1, playing=True, guest_sync=4.0))[0].reason == "kept_barge_in"
+
+
+def test_rule_6_does_not_forward_the_mix_on_low_lip_sync():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(lips(0, others_talking=True, guest_sync=1.0)) == []  # held (rule 2)
+    outs = run(gate, [lips(1, others_talking=True, guest_sync=1.0), sig(2, speech=False)])
+    assert not any(o.accepted for o in outs)
+
+
+def test_no_lip_sync_score_changes_nothing():
+    # Short phrases and the first 1.5 s have no score: ASD decides as before (user decision).
+    gate = VoiceGate()
+    gate.reset(7)
+    outs = run(gate, [lips(0), lips(1)])
+    assert [o.reason for o in outs] == ["kept_confirmed"] * 2
+
+
+def test_enrolment_needs_good_lip_sync_once_lip_sync_is_running():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.may_enroll(lips(0)) is True  # lip sync not running (or not yet scored)
+    assert gate.may_enroll(lips(0), lip_sync_running=True) is False
+    assert gate.may_enroll(lips(0, guest_sync=2.9), lip_sync_running=True) is False
+    assert gate.may_enroll(lips(0, guest_sync=3.0), lip_sync_running=True) is True

@@ -111,6 +111,7 @@ class GateSession:
         self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
         self._speech_log: deque[tuple[float, bool]] = deque(maxlen=HISTORY_PACKETS)
         self._lip_sync_failed = False
+        self._lip_sync_seen = False  # Vision scored lip sync in this session
         self._last_t = -math.inf
         self._playing = False
         self._playing_until = -math.inf
@@ -245,7 +246,9 @@ class GateSession:
         self._history.append(pcm)
         self._pending.append(_Pending(signals, arrival, probability, owner, sync_raw))
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
-        if self.gate.may_enroll(signals):
+        if sync_raw is not None:
+            self._lip_sync_seen = True
+        if self.gate.may_enroll(signals, lip_sync_running=self._lip_sync_seen):
             self._enrol(pcm)
         if self.gate.contradicts_voiceprint(signals):
             self._contradictions += 1

@@ -824,3 +824,29 @@ asyncio.run(run())
     assert report["spoken"]["last"] == [4.2, 4.2]
     assert report["spoken"]["first"] == [None, 4.2]  # not usable: the window ends after this packet
     assert report["mostly_quiet"]["last"] == [None, 4.2]
+
+
+def test_once_lip_sync_runs_the_voiceprint_learns_only_from_good_lip_sync():
+    report = _run(
+        """
+async def run():
+    out = {}
+    for name, sync in (('no_lip_sync', None), ('low', 1.0), ('good', 4.0)):
+        s, outs, decisions = session()
+        s.faces.lip_sync = lambda track, *, stream_id, now: (
+            None if sync is None else (s._last_t + 0.08, sync))
+        await s.start()
+        for i in range(40):
+            s.push_audio(packet(5))
+        await until(lambda: s._inbox.empty())
+        await asyncio.sleep(0.2)
+        out[name] = [s.gate.voiceprint_ready, round(s.enrolled_s, 2)]
+        await s.close()
+    report(out)
+
+asyncio.run(run())
+"""
+    )
+    assert report["no_lip_sync"][0] is True  # lip sync off: enrolment as before
+    assert report["low"] == [False, 0]
+    assert report["good"][0] is True
