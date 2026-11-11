@@ -96,3 +96,16 @@ def test_replay_counts_an_utterance_still_held_at_the_end(tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert sum(summary["reasons"].values()) == summary["packets"] == 3
     assert summary["accepted"] == 0
+
+
+def test_summary_and_help_state_the_replay_limit(tmp_path, capsys):
+    import pytest
+
+    module = _module()
+    module.main([str(_capture(tmp_path))], vad=FakeVad())
+    assert json.loads(capsys.readouterr().out)["limits"] == "asd_vad_only"
+    with pytest.raises(SystemExit):
+        module.main(["--help"], vad=FakeVad())
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "not recomputed" in help_text and "TSE" in help_text
+    assert "NO EFFECT offline" in help_text

@@ -32,6 +32,12 @@ from trendcoffee.voice_gate import DEFAULT_THRESHOLDS, Signals, Thresholds, Voic
 
 SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
 SAMPLE_RATE = 16000
+LIMITS = "asd_vad_only"
+LIMITS_TEXT = (
+    "Limits: the replay reproduces only the VAD and face/ASD rules of the gate (guest voiceprint "
+    "not ready, no target speaker extraction). Voice scores (TitaNet) and TSE are not "
+    "recomputed, so rules that need them are not exercised offline."
+)
 GUEST = 1  # a capture holds one guest's session; the track number is irrelevant offline
 
 
@@ -87,6 +93,7 @@ def replay(
         "packets": len(packets),
         "reasons": dict(sorted(reasons.items())),
         "accepted": accepted,
+        "limits": LIMITS,
     }
     return summary, bytes(approved)
 
@@ -100,10 +107,25 @@ def write_wav(path: Path, pcm: bytes) -> None:
 
 
 def main(argv: list[str] | None = None, *, vad: Any = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        epilog=LIMITS_TEXT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("capture", type=Path)
-    parser.add_argument("--asd-accept", type=float, default=DEFAULT_THRESHOLDS.asd_accept)
-    parser.add_argument("--voice-match", type=float, default=DEFAULT_THRESHOLDS.voice_match)
+    parser.add_argument(
+        "--asd-accept",
+        type=float,
+        default=DEFAULT_THRESHOLDS.asd_accept,
+        help="guest ASD score that counts as the guest speaking (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--voice-match",
+        type=float,
+        default=DEFAULT_THRESHOLDS.voice_match,
+        help="guest voice-match threshold; NO EFFECT offline because voice scores are not "
+        "recomputed (kept for the live gate's tuning vocabulary)",
+    )
     parser.add_argument("--out", type=Path, help="write the accepted audio as a 16 kHz mono WAV")
     args = parser.parse_args(argv)
     if vad is None:
