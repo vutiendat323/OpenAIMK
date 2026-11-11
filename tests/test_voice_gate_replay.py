@@ -1,0 +1,98 @@
+"""Offline replay of a staff capture through the voice gate (no models, no network)."""
+
+import base64
+import importlib.util
+import json
+import sys
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "voice_gate_replay.py"
+
+PACKET = 1280  # samples per 80 ms
+
+
+class FakeVad:
+    """Speech whenever the packet is not silent."""
+
+    def packet(self, pcm):
+        return any(pcm)
+
+    def reset(self):
+        pass
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("voice_gate_replay", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _capture(tmp_path, asd=(0.9, 0.9, 0.9)):
+    path = tmp_path / "capture-120000.jsonl"
+    lines = []
+    for i, value in enumerate(asd):
+        pcm = (1000 + i).to_bytes(2, "little", signed=True) * PACKET
+        lines.append(
+            json.dumps(
+                {
+                    "t": 100.0 + 0.08 * i,
+                    "pcm": base64.b64encode(pcm).decode(),
+                    "guest_asd": value,
+                    "guest_visible": True,
+                    "others_talking": False,
+                    "playing": False,
+                }
+            )
+        )
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_replay_counts_one_reason_per_packet(tmp_path, capsys):
+    module = _module()
+    capture = _capture(tmp_path)
+    assert module.main([str(capture)], vad=FakeVad()) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["packets"] == 3
+    assert sum(summary["reasons"].values()) == 3
+    assert summary["accepted"] == 3  # high ASD confirms the utterance; the held packet leaves too
+
+
+def test_replay_threshold_flag_changes_the_decision(tmp_path, capsys):
+    module = _module()
+    capture = _capture(tmp_path, asd=(0.5, 0.5, 0.5))
+    module.main([str(capture)], vad=FakeVad())
+    assert json.loads(capsys.readouterr().out)["accepted"] == 0
+    module.main([str(capture), "--asd-accept", "0.4"], vad=FakeVad())
+    assert json.loads(capsys.readouterr().out)["accepted"] == 3
+
+
+def test_replay_writes_the_approved_audio_as_16k_mono_wav(tmp_path, capsys):
+    module = _module()
+    capture = _capture(tmp_path)
+    out = tmp_path / "approved.wav"
+    module.main([str(capture), "--out", str(out)], vad=FakeVad())
+    capsys.readouterr()
+    with wave.open(str(out), "rb") as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
+        assert wav.getnframes() == 3 * PACKET
+
+
+def test_replay_does_not_import_numpy_or_network_modules():
+    source = SCRIPT.read_text()
+    assert "import numpy" not in source.split("def ")[0]
+    for name in ("socket", "http", "urllib", "requests", "aiohttp", "websockets"):
+        assert f"import {name}" not in source
+
+
+def test_replay_counts_an_utterance_still_held_at_the_end(tmp_path, capsys):
+    module = _module()
+    capture = _capture(tmp_path, asd=(None, None, None))  # never confirmed: held, then dropped
+    module.main([str(capture)], vad=FakeVad())
+    summary = json.loads(capsys.readouterr().out)
+    assert sum(summary["reasons"].values()) == summary["packets"] == 3
+    assert summary["accepted"] == 0

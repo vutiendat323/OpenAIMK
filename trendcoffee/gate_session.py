@@ -14,10 +14,13 @@ docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import math
+import os
+import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -42,6 +45,7 @@ ENROL_S = 3.0  # enrolled audio that makes the TSE enrolment (and ends enrolment
 MOUTH_ACTIVE = 0.5  # another face's mouth activity that counts as talking
 LOG_KEEP = 30  # decision logs kept (one per phiên phục vụ)
 HISTORY_PACKETS = 64  # raw microphone audio kept for TSE context (≈5 s)
+CAPTURE_ENV = "TREND_VOICE_GATE_CAPTURE"
 NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
 
 
@@ -111,6 +115,7 @@ class GateSession:
         self._runner: asyncio.Task | None = None
         self._forwarder: asyncio.Task | None = None
         self._log = None
+        self._capture = None
 
     @property
     def enrolled_s(self) -> float:
@@ -120,6 +125,7 @@ class GateSession:
         self.gate.reset(self.owner)
         self.vad.reset()
         self._open_log()
+        self._open_capture()
         await self.bridge.start()
         self.bridge.pin(self.owner)
         self._runner = self._spawn(self._run(), "gate_session_run")
@@ -170,6 +176,9 @@ class GateSession:
         if self._log is not None:
             self._log.close()
             self._log = None
+        if self._capture is not None:
+            self._capture.close()
+            self._capture = None
         await self.bridge.close()
 
     # Packet processing -------------------------------------------------------------------------
@@ -204,6 +213,7 @@ class GateSession:
             guest_voice=guest_voice,
             trend_voice=trend_voice,
         )
+        self._record(signals)
         self._history.append(pcm)
         self._pending.append(_Pending(signals, arrival, probability, owner))
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
@@ -435,6 +445,52 @@ class GateSession:
                         old.unlink()
         except OSError:
             logger.exception("voice gate log unavailable")
+
+    def _open_capture(self) -> None:
+        """Staff-only capture for offline tuning (`TREND_VOICE_GATE_CAPTURE=1`; off by default).
+
+        Raw microphone audio plus the numeric face/ASD events, one line per packet, beside the
+        decision logs. Needs the guest's consent, stays under git-ignored `.runtime/`, is deleted
+        after use and must never run while a real guest is served (design spec, validation 2).
+        """
+        if os.environ.get(CAPTURE_ENV, "").strip() != "1" or self.log_dir is None:
+            return
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            stem = f"capture-{time.strftime('%H%M%S')}"
+            path, n = self.log_dir / f"{stem}.jsonl", 1
+            while path.exists():
+                n += 1
+                path = self.log_dir / f"{stem}-{n}.jsonl"
+            self._capture = path.open("x", encoding="utf-8", buffering=1)
+        except OSError:
+            logger.exception("voice gate capture unavailable")
+            return
+        print(
+            f"[gate_session] WARNING {CAPTURE_ENV}=1: recording microphone audio to {path}; "
+            "staff testing with consent only, delete after use",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _record(self, s: Signals) -> None:
+        if self._capture is None:
+            return
+        line = {
+            "t": s.t,
+            "pcm": base64.b64encode(s.pcm).decode("ascii"),
+            "guest_asd": s.guest_asd,
+            "guest_visible": s.guest_visible,
+            "others_talking": s.others_talking,
+            "playing": s.playing,
+        }
+        try:
+            self._capture.write(json.dumps(line) + "\n")
+        except OSError:
+            logger.exception("voice gate capture write failed")
+            with contextlib.suppress(OSError):
+                self._capture.close()
+            self._capture = None
 
     def _spawn(self, coroutine: Awaitable[None], name: str) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(coroutine, name=name)

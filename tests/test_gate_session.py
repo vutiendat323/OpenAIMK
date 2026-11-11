@@ -443,3 +443,83 @@ asyncio.run(run())
         assert line["delay_ms"] >= 0
     assert report["decisions"] == report["lines"]
     assert report["files"] == 30
+
+
+CAPTURE_KEYS = {"t", "pcm", "guest_asd", "guest_visible", "others_talking", "playing"}
+
+
+def test_capture_is_off_by_default_and_writes_nothing(tmp_path):
+    report = _run(
+        """
+import os
+os.environ.pop('TREND_VOICE_GATE_CAPTURE', None)
+
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    s, outs, decisions = session(log_dir=log_dir)
+    await s.start()
+    for i in range(3):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s._inbox.empty())
+    await s.close()
+    report({'capture': [p.name for p in log_dir.glob('capture-*')]})
+
+asyncio.run(run())
+""",
+        tmp_path,
+    )
+    assert report["capture"] == []
+
+
+def test_capture_on_writes_one_numeric_line_per_packet_and_warns(tmp_path):
+    python = Path(os.environ.get("TREND_AV_PYTHON", ROOT / "Visual/.venv/bin/python"))
+    if not python.is_file():
+        pytest.skip("Kiosk perception Python environment needed")
+    body = (
+        PREAMBLE
+        + """
+import os
+os.environ['TREND_VOICE_GATE_CAPTURE'] = '1'
+
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    s, outs, decisions = session(Faces(asd=0.9, others_mouth=0.8), log_dir=log_dir)
+    await s.start()
+    for i in range(3):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s._inbox.empty() and not s._pending)
+    await s.close()
+    files = sorted(log_dir.glob('capture-*.jsonl'))
+    report({
+        'names': [f.name for f in files],
+        'lines': [json.loads(line) for line in files[0].read_text().splitlines()],
+    })
+
+asyncio.run(run())
+"""
+    )
+    result = subprocess.run(
+        [str(python), "-B", "-c", body, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": f"{ROOT / 'Audio/src'}{os.pathsep}{ROOT}"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+    assert len(report["names"]) == 1
+    assert report["names"][0].startswith("capture-") and report["names"][0].endswith(".jsonl")
+    assert len(report["lines"]) == 3
+    import base64
+
+    for i, line in enumerate(report["lines"]):
+        assert set(line) == CAPTURE_KEYS
+        assert isinstance(line["t"], float)
+        assert base64.b64decode(line["pcm"]) == (i + 1).to_bytes(2, "little") * 1280
+        assert line["guest_asd"] == 0.9
+        assert line["guest_visible"] is True
+        assert line["others_talking"] is True
+        assert line["playing"] is False
+    warnings = [x for x in result.stderr.splitlines() if "capture" in x.lower()]
+    assert len(warnings) == 1
