@@ -242,3 +242,71 @@ def test_the_colour_face_view_is_the_224_crop_the_grey_one_is_cut_from():
     grey = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)[56:168, 56:168]
     assert np.array_equal(grey, prepare_face_crop(frame, box))
     assert prepare_face_view(frame, (50.0, 50.0, 50.0, 90.0)) is None
+
+
+# ---------------------------------------------------------------------------
+# Lip sync in the ASD worker: a confidence beside the ASD result; its failure costs only itself.
+# ---------------------------------------------------------------------------
+
+
+class _LipSync:
+    def __init__(self, value=4.2, error=None):
+        self.value, self.error, self.calls = value, error, []
+
+    def confidence(self, pcm16, views):
+        self.calls.append((pcm16.shape, views.shape))
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+def _feed_sync(asd, track_id=7, t0=100.0):
+    asd.wants_colour = True
+    asd.select_track(track_id)
+    for i in range(19):
+        asd.push_audio("s1", i, t0 + i * 0.08, np.full(1280, i, dtype=np.int16))
+    for k in range(60):  # crops beyond the audio, so later packets still complete a window
+        asd.push_crop(track_id, t0 + 0.02 + 0.04 * k, np.full((112, 112), k, np.uint8))
+        asd.push_colour(track_id, t0 + 0.02 + 0.04 * k, np.full((224, 224, 3), k, np.uint8))
+
+
+def _run_with_sync(state, detector, lip_sync):
+    state.asd_status = "ready"
+    cfg = SimpleNamespace(asd_audio_offset_secs=0.0)
+    t = threading.Thread(target=_asd_loop, args=(state, cfg, detector, lip_sync), daemon=True)
+    t.start()
+    return t
+
+
+def test_the_worker_publishes_a_lip_sync_confidence_beside_the_asd_result():
+    state = SharedState()
+    state.asd.start_stream("s1")
+    _feed_sync(state.asd)
+    lip_sync = _LipSync(4.2)
+    thread = _run_with_sync(state, _Detector(), lip_sync)
+    try:
+        assert _wait(lambda: state.asd.latest_sync(101.6) is not None)
+        sync = state.asd.latest_sync(101.6)
+        assert sync.confidence == 4.2 and sync.track_id == 7
+        assert lip_sync.calls[0] == ((19 * 1280,), (38, 224, 224, 3))
+        assert state.asd.latest_result(101.6) is not None  # ASD itself still publishes
+    finally:
+        _stop(state, thread)
+
+
+def test_a_failing_lip_sync_model_stops_only_lip_sync():
+    state = SharedState()
+    state.asd.start_stream("s1")
+    _feed_sync(state.asd)
+    lip_sync = _LipSync(error=RuntimeError("cuda gone"))
+    detector = _Detector()
+    thread = _run_with_sync(state, detector, lip_sync)
+    try:
+        assert _wait(lambda: len(lip_sync.calls) == 1)
+        for i in range(19, 26):  # more audio: ASD goes on, lip sync is not called again
+            state.asd.push_audio("s1", i, 100.0 + i * 0.08, np.zeros(1280, np.int16))
+        assert _wait(lambda: detector.calls >= 2)
+        assert len(lip_sync.calls) == 1
+        assert state.asd_status == "ready" and state.asd.latest_sync(102.0) is None
+    finally:
+        _stop(state, thread)

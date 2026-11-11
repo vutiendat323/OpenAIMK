@@ -201,6 +201,15 @@ class Config:
     ))  # weights stay outside Git; the <path>.json manifest sits beside them
     asd_audio_offset_secs: float = 0.0     # video time = audio time + offset; -1.0..+1.0
 
+    # Lip sync (SyncNet) — is the audio the speech of the ASD face? Runs in the ASD worker.
+    sync_provider: str = "none"            # none | syncnet
+    sync_model_path: str = field(default_factory=lambda: os.path.expanduser(
+        "~/.cache/openjarvis/syncnet/syncnet_v2.model"
+    ))  # weights stay outside Git; the <path>.json manifest (sha256) sits beside them
+    # Audio-to-video lag of this camera and microphone in 40 ms frames, as SyncNet reports it.
+    # Kiosk C920 + browser microphone measured -1 (2026-11-11); allowed -8..+8.
+    sync_offset_frames: int = -1
+
     # ------------------------------------------------------------------
     # YOLO – Person Detection (presence when no face is visible)
     # ------------------------------------------------------------------
@@ -341,6 +350,14 @@ class Config:
         if self.asd_provider not in ("none", "light_asd"):
             raise ValueError(
                 f"asd_provider must be 'none' or 'light_asd', got {self.asd_provider!r}"
+            )
+        if self.sync_provider not in ("none", "syncnet"):
+            raise ValueError(
+                f"sync_provider must be 'none' or 'syncnet', got {self.sync_provider!r}"
+            )
+        if not -8 <= self.sync_offset_frames <= 8:
+            raise ValueError(
+                f"sync_offset_frames must be within [-8, 8], got {self.sync_offset_frames!r}"
             )
         if not -1.0 <= self.asd_audio_offset_secs <= 1.0:  # also rejects NaN
             raise ValueError(

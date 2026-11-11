@@ -85,6 +85,7 @@ class RecordingAVBuffer(AVBuffer):
     def push_colour(self, track_id: int, ts: float, view: np.ndarray) -> None:
         import cv2
 
+        super().push_colour(track_id, ts, view)
         if view is None or track_id != self._track_id:
             return
         ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 95])

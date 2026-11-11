@@ -17,7 +17,7 @@ import time
 import cv2
 import numpy as np
 
-from Visual.application.ports import ActiveSpeakerDetector
+from Visual.application.ports import ActiveSpeakerDetector, LipSyncScorer
 from Visual.application.state import SharedState
 from Visual.config import Config
 from Visual.domain.active_speaker import NUM_BINS, PACKET_SECS, AsdResult
@@ -67,7 +67,8 @@ def prepare_face_view(frame_bgr: np.ndarray, box: tuple) -> np.ndarray | None:
     return cv2.resize(crop, (_RESIZE, _RESIZE))
 
 
-def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector) -> None:
+def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector,
+              lip_sync: LipSyncScorer | None = None) -> None:
     """Score the newest complete window of the selected track as soon as input arrives.
 
     Single worker: take one window, infer outside every lock, publish, then
@@ -75,6 +76,9 @@ def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector) 
     only accepts the result of the window it issued last, and a reset while
     inferring makes it refuse this one).  A model failure disables ASD for
     the process; face tracking and mouth activity carry on without it.
+
+    With a lip-sync model, a confidence for the newest 1.52 s is published beside the ASD
+    results (at most every 0.24 s); its failure stops only lip sync.
     """
     while state.running:
         # Woken by new audio or a crop; the timeout keeps a stalled input
@@ -93,3 +97,17 @@ def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector) 
             state.asd.stop_stream(window.stream_id)
             return
         state.asd.publish(AsdResult(window.stream_id, window.track_id, window.audio_t0, probs))
+        if lip_sync is None:
+            continue
+        span = state.asd.sync_window(offset_secs=cfg.asd_audio_offset_secs, now=time.time())
+        if span is None:
+            continue
+        try:
+            value = float(lip_sync.confidence(span.pcm16, span.views))
+            if not np.isfinite(value):
+                raise ValueError("confidence is not finite")
+        except Exception as e:
+            print(f"[sync] inference failed, lip sync disabled until restart: {e}")
+            lip_sync = None
+            continue
+        state.asd.publish_sync(span, value)

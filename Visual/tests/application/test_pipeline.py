@@ -392,3 +392,29 @@ def test_the_tracker_offers_colour_face_views_only_when_the_buffer_asks(running_
     frames_until(lambda: len(offered) >= 2)
     assert {shape for _, _, shape in offered} == {(224, 224, 3)}
     assert all(track == state.asd._track_id for track, _, _ in offered)
+
+
+def test_a_lip_sync_model_makes_the_buffer_ask_for_colour_views():
+    class _Sync:
+        def confidence(self, pcm16, views):
+            return 4.0
+
+    def run(lip_sync):
+        state = SharedState()
+        state.put_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+        models = {"face_detector": _Faces(), "tracker": ByteTrack(15, 0.5, 0.3, 0.5, 0.7),
+                  "embedder": None, "spoof_detector": None, "depth_estimator": None,
+                  "person_detector": None, "lip_reader": _Lips(),
+                  "active_speaker": _Asd(), "lip_sync": lip_sync}
+        threads = start_workers(state, _cfg(), models)
+        state.running = False
+        for t in threads:
+            t.join(timeout=2.0)
+        return state.asd.wants_colour
+
+    class _Asd:
+        def predict(self, pcm16, crops):
+            return np.full(25, 0.5, np.float32)
+
+    assert run(_Sync()) is True
+    assert run(None) is False

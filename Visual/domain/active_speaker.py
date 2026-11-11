@@ -27,6 +27,11 @@ NEAREST_TOLERANCE_SECS = 0.08
 CONTINUITY_TOLERANCE_SECS = 0.020
 HISTORY_SECS = 3.0
 RESULT_VALID_SECS = 2.0  # window support end (audio_t0 + 1.0) + 1.0 grace
+SYNC_PACKETS = 19  # one lip-sync window: 1.52 s of audio ...
+SYNC_SAMPLES = SYNC_PACKETS * PACKET_SAMPLES
+SYNC_FRAMES = 38  # ... and its 25 Hz colour face views
+SYNC_EVERY_PACKETS = 3  # a new lip-sync window at most every 0.24 s
+SYNC_VALID_SECS = 2.0  # a confidence older than this past its window end is stale
 
 _log = logging.getLogger(__name__)
 
@@ -48,6 +53,23 @@ class AsdResult:
     probabilities: np.ndarray
 
 
+@dataclass(frozen=True)
+class SyncWindow:
+    stream_id: str
+    track_id: int
+    end: float  # audio time the window ends at
+    pcm16: np.ndarray  # (SYNC_SAMPLES,) int16
+    views: np.ndarray  # (SYNC_FRAMES, 224, 224, 3) uint8 colour face views
+
+
+@dataclass(frozen=True)
+class LipSync:
+    stream_id: str
+    track_id: int
+    end: float
+    confidence: float
+
+
 class AVBuffer:
     """Bounded audio/video state for one active stream's selected track.
 
@@ -64,6 +86,10 @@ class AVBuffer:
         self._next_seq: int | None = None
         self._next_t0: float | None = None
         self._crops: list[tuple[float, np.ndarray]] = []  # (ts, crop)
+        self._views: list[tuple[float, np.ndarray]] = []  # (ts, colour face view)
+        self._sync_issued: float | None = None  # end of the lip-sync window in flight
+        self._sync_end: float | None = None  # end of the newest lip-sync window issued
+        self._sync: LipSync | None = None
         self._last_window_end: float | None = None
         self._result: AsdResult | None = None
         # The audio_t0 of the one window currently issued -- single-worker
@@ -112,6 +138,11 @@ class AVBuffer:
         self._result = None
         self._issued_t0 = None
         self._pinned = None
+        self._reset_sync_locked()
+
+    def _reset_sync_locked(self) -> None:
+        self._views.clear()
+        self._sync_issued = self._sync_end = self._sync = None
 
     def select_track(self, track_id: int | None) -> None:
         with self._lock:
@@ -119,6 +150,7 @@ class AVBuffer:
                 return
             self._track_id = track_id
             self._crops.clear()
+            self._reset_sync_locked()
             self._result = None
             self._issued_t0 = None  # a reset: any window in flight for the
             # track we're leaving must not land as this one's result.
@@ -164,6 +196,7 @@ class AVBuffer:
             )
             if not contiguous:
                 self._audio.clear()
+                self._sync_issued = self._sync_end = self._sync = None
                 self._result = None
                 self._last_window_end = None
                 self._issued_t0 = None  # a reset: discard any in-flight window
@@ -181,12 +214,66 @@ class AVBuffer:
         while len(self._audio) > 1 and self._audio[0][1] + PACKET_SECS <= cutoff:
             self._audio.pop(0)
 
-    # True on a buffer that also takes the 224x224 colour face view of each crop (the
-    # operator's capture); the tracker then offers it through push_colour.
+    # True on a buffer that also takes the 224x224 colour face view of each crop (a lip-sync
+    # model is loaded, or the operator's capture); the tracker then offers it through push_colour.
     wants_colour = False
 
     def push_colour(self, track_id: int, ts: float, view: np.ndarray) -> None:
-        """The runtime buffer has no use for colour views."""
+        """Keeps the selected track's colour face views for the lip-sync window."""
+        if view is None or not self.wants_colour:
+            return
+        with self._lock:
+            if self._track_id is None or track_id != self._track_id:
+                return
+            if self._views and ts <= self._views[-1][0]:
+                self._views.clear()  # a backward camera-clock step, as in push_crop
+            self._views.append((ts, np.array(view, dtype=np.uint8, copy=True)))
+            cutoff = ts - HISTORY_SECS
+            while len(self._views) > 1 and self._views[0][0] <= cutoff:
+                self._views.pop(0)
+
+    def sync_window(self, *, offset_secs: float, now: float) -> SyncWindow | None:
+        """The newest 1.52 s of audio with its 38 colour views, or None.
+
+        Same view rule as `next_window`: each 40 ms bin takes the nearest view, within 80 ms.
+        A new window is issued at most every `SYNC_EVERY_PACKETS` packets.
+        """
+        with self._lock:
+            if self._stream_id is None or self._track_id is None or not self._views:
+                return None
+            if len(self._audio) < SYNC_PACKETS:
+                return None
+            end = self._audio[-1][1] + PACKET_SECS
+            if (self._sync_end is not None
+                    and end < self._sync_end + SYNC_EVERY_PACKETS * PACKET_SECS - 1e-3):
+                return None
+            start = end - SYNC_PACKETS * PACKET_SECS
+            stamps = [ts for ts, _ in self._views]
+            views = []
+            for k in range(SYNC_FRAMES):
+                center = start + offset_secs + BIN_OFFSET_SECS + BIN_STEP_SECS * k
+                idx = min(range(len(stamps)), key=lambda i: abs(stamps[i] - center))
+                if abs(stamps[idx] - center) > NEAREST_TOLERANCE_SECS:
+                    return None
+                views.append(self._views[idx][1])
+            pcm = np.concatenate([p for _, _, p in self._audio[-SYNC_PACKETS:]])
+            self._sync_end = self._sync_issued = end
+            return SyncWindow(self._stream_id, self._track_id, end, pcm, np.stack(views))
+
+    def publish_sync(self, window: SyncWindow, confidence: float) -> bool:
+        """Stores the confidence of the window issued last; a reset since then drops it."""
+        with self._lock:
+            if (window.stream_id != self._stream_id or window.track_id != self._track_id
+                    or window.end != self._sync_issued):
+                return False
+            self._sync = LipSync(window.stream_id, window.track_id, window.end, float(confidence))
+            return True
+
+    def latest_sync(self, now: float) -> LipSync | None:
+        with self._lock:
+            if self._sync is None or now > self._sync.end + SYNC_VALID_SECS:
+                return None
+            return self._sync
 
     def push_crop(self, track_id: int, ts: float, crop: np.ndarray) -> None:
         with self._lock:

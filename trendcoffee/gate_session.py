@@ -57,6 +57,9 @@ HISTORY_PACKETS = 64  # raw microphone audio kept for TSE context (≈5 s)
 CAPTURE_ENV = "TREND_VOICE_GATE_CAPTURE"
 CAPTURE_MAX_SESSIONS = 12  # sessions one worker process records; also the capture files kept
 NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
+SYNC_WINDOW_S = 1.52  # the lip-sync window Vision scores (19 packets)
+SYNC_FRESH_S = 0.6  # a lip-sync result may end this long before the packet it is used for
+SYNC_MIN_SPEECH = 0.7  # speech share of its window below which a confidence is not a score
 
 
 @dataclass
@@ -67,6 +70,7 @@ class _Pending:
     arrival: float  # time.monotonic() in push_audio
     vad: float
     owner: int | None
+    sync_raw: float | None = None  # Vision's newest lip-sync confidence, unfiltered
 
 
 class GateSession:
@@ -105,6 +109,8 @@ class GateSession:
         self._outbox: asyncio.Queue[Out] = asyncio.Queue()
         self._pending: deque[_Pending] = deque()
         self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
+        self._speech_log: deque[tuple[float, bool]] = deque(maxlen=HISTORY_PACKETS)
+        self._lip_sync_failed = False
         self._last_t = -math.inf
         self._playing = False
         self._playing_until = -math.inf
@@ -219,6 +225,8 @@ class GateSession:
             owner = self.gate.owner
         guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
         guest_voice, trend_voice = self._voice_scores(pcm, speech)
+        self._speech_log.append((span.start, speech))
+        guest_sync, sync_raw = self._lip_sync(owner, span)
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         self._last_t = t
         signals = Signals(
@@ -231,10 +239,11 @@ class GateSession:
             playing=playing,
             guest_voice=guest_voice,
             trend_voice=trend_voice,
+            guest_sync=guest_sync,
         )
         self._record(signals)
         self._history.append(pcm)
-        self._pending.append(_Pending(signals, arrival, probability, owner))
+        self._pending.append(_Pending(signals, arrival, probability, owner, sync_raw))
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
         if self.gate.may_enroll(signals):
             self._enrol(pcm)
@@ -269,6 +278,37 @@ class GateSession:
                     others_talking = True
                     break
         return guest_asd, bool(guest_visible), others_talking
+
+    def _lip_sync(self, owner: int | None, span: Any) -> tuple[float | None, float | None]:
+        """(confidence usable for this packet, Vision's newest confidence) for the guest's face.
+
+        Usable: the scored window ends at or shortly before this packet and at least
+        `SYNC_MIN_SPEECH` of it is speech (a window of mostly pause says little about the voice).
+        """
+        stream_id = self.bridge.stream_id
+        if (
+            self._lip_sync_failed
+            or owner is None
+            or stream_id is None
+            or span.stream_id != stream_id
+        ):
+            return None, None
+        try:
+            result = self.faces.lip_sync(owner, stream_id=stream_id, now=time.time())
+        except Exception:  # noqa: BLE001 - a logged-only signal must never stop the audio
+            if not self._lip_sync_failed:
+                self._lip_sync_failed = True
+                logger.exception("voice gate lip-sync read failed; logging it stops")
+            return None, None
+        if result is None:
+            return None, None
+        end, confidence = result
+        if not span.end - SYNC_FRESH_S <= end <= span.end + 1e-3:
+            return None, confidence
+        inside = [s for t, s in self._speech_log if end - SYNC_WINDOW_S - 1e-3 <= t < end - 1e-3]
+        if not inside or sum(inside) / len(inside) < SYNC_MIN_SPEECH:
+            return None, confidence
+        return confidence, confidence
 
     # Voice scores ------------------------------------------------------------------------------
 
@@ -461,6 +501,8 @@ class GateSession:
             "playing": s.playing,
             "guest_voice": _round(s.guest_voice),
             "trend_voice": _round(s.trend_voice),
+            "guest_sync": _round(s.guest_sync),
+            "sync_raw": _round(pending.sync_raw),
             "voiceprint_ready": self.gate.voiceprint_ready,
             "tse_ready": self.gate.tse_ready,
             "enrol_resets": self.enrol_resets,

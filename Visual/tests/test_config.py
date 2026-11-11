@@ -282,3 +282,19 @@ class TestActiveSpeakerConfig:
         cfg = Config.from_yaml(str(yaml_file))
         assert (cfg.asd_provider, cfg.asd_model_path, cfg.asd_audio_offset_secs) == (
             "light_asd", "/tmp/m.onnx", -0.12)
+
+
+class TestLipSync:
+    def test_lip_sync_is_off_by_default_with_the_kiosk_offset(self):
+        cfg = Config()
+        assert cfg.sync_provider == "none" and cfg.sync_offset_frames == -1
+
+    def test_syncnet_is_the_only_provider(self):
+        assert Config(sync_provider="syncnet").sync_provider == "syncnet"
+        with pytest.raises(ValueError):
+            Config(sync_provider="SyncNet")
+
+    @pytest.mark.parametrize("offset", [-9, 9, 100])
+    def test_an_offset_outside_the_compared_range_is_refused(self, offset):
+        with pytest.raises(ValueError):
+            Config(sync_offset_frames=offset)

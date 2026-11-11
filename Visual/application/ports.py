@@ -57,6 +57,12 @@ class LipReader(Protocol):
     def opening(self, frame_bgr: np.ndarray, box: Box) -> float | None: ...  # inner-lip gap / width
 
 
+class LipSyncScorer(Protocol):
+    def confidence(self, pcm16: np.ndarray, views: np.ndarray) -> float: ...
+    # pcm16: (24320,) int16 mono; views: (38,224,224,3) uint8 colour face views
+    # -> how much the audio is the speech of this face (higher = in sync)
+
+
 class ActiveSpeakerDetector(Protocol):
     def predict(self, pcm16: np.ndarray, crops: np.ndarray) -> np.ndarray: ...
     # pcm16: (16000,) int16 mono; crops: (25,112,112) uint8 grayscale face crops

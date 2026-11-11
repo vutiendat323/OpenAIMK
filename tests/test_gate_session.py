@@ -78,6 +78,11 @@ class Faces:
     def anchor(self, t, max_m):
         return 7
 
+    sync = None  # (window end, confidence) of Vision's lip-sync model
+
+    def lip_sync(self, track, *, stream_id, now):
+        return self.sync if track == 7 and stream_id == 's1' else None
+
 
 class Vad:
     last_probability = 0.0
@@ -788,3 +793,34 @@ asyncio.run(run())
     assert report["ready"] is False
     assert report["enrolled_s"] == 0
     assert report["resets"] == 1
+
+
+def test_the_decision_log_carries_the_lip_sync_confidence_of_mostly_spoken_windows():
+    # Shadow step (2026-11-11): the confidence is logged, it does not decide yet. A 1.52 s window
+    # with speech in less than 70 % of it says little about the speech, so it is not a score.
+    report = _run(
+        """
+async def run():
+    out = {}
+    for name, quiet in (('spoken', 0), ('mostly_quiet', 10)):
+        s, outs, decisions = session()
+        await s.start()
+        s.faces.sync = (1000.0 + (quiet + 19 - quiet) * 0.08, 4.2) if not quiet else (1000.0 + 19 * 0.08, 4.2)
+        for i in range(19):
+            s.push_audio(packet(0 if i < quiet else 5))
+        await until(lambda: s._inbox.empty())
+        await s.close()  # held packets leave as decisions
+        await asyncio.sleep(0)
+        last = [d for d in decisions if d['t'] >= 1000.0 + 18 * 0.08 - 1e-6][-1] if decisions else None
+        first = decisions[0] if decisions else None
+        out[name] = {'last': None if last is None else [last['guest_sync'], last['sync_raw']],
+                     'first': None if first is None else [first['guest_sync'], first['sync_raw']],
+                     'n': len(decisions)}
+    report(out)
+
+asyncio.run(run())
+"""
+    )
+    assert report["spoken"]["last"] == [4.2, 4.2]
+    assert report["spoken"]["first"] == [None, 4.2]  # not usable: the window ends after this packet
+    assert report["mostly_quiet"]["last"] == [None, 4.2]

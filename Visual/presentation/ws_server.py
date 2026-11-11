@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from Visual.domain.active_speaker import BIN_STEP_SECS
+from Visual.domain.active_speaker import BIN_STEP_SECS, PACKET_SECS, SYNC_PACKETS
 from Visual.presentation.console_settings import save_live_values
 
 _log = logging.getLogger(__name__)
@@ -509,9 +509,16 @@ class VisionWSServer:
                 or result.audio_t0 == self._asd_sent_t0):
             return None
         self._asd_sent_t0 = result.audio_t0
-        return {"event": "asd", "stream_id": result.stream_id, "track_id": result.track_id,
-                "t0": result.audio_t0, "frame_secs": BIN_STEP_SECS,
-                "probabilities": [float(v) for v in result.probabilities]}
+        event = {"event": "asd", "stream_id": result.stream_id, "track_id": result.track_id,
+                 "t0": result.audio_t0, "frame_secs": BIN_STEP_SECS,
+                 "probabilities": [float(v) for v in result.probabilities]}
+        sync = self._state.asd.latest_sync(time.time())
+        if (sync is not None and sync.stream_id == result.stream_id
+                and sync.track_id == result.track_id):
+            # Lip-sync confidence of the 1.52 s ending at `end` (optional; newest known).
+            event["sync"] = {"end": sync.end, "secs": SYNC_PACKETS * PACKET_SECS,
+                             "confidence": sync.confidence}
+        return event
 
     def _publish_listener(self, loop):
         """Runs on the ASD worker thread: wake the push loop on the WS loop."""

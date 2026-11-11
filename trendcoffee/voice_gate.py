@@ -66,6 +66,9 @@ class Signals:
     playing: bool
     guest_voice: float | None = None
     trend_voice: float | None = None
+    # Lip-sync confidence of the guest's face for the last 1.52 s (Vision's SyncNet), when that
+    # window is mostly speech. Logged only for now: no rule reads it yet.
+    guest_sync: float | None = None
 
 
 @dataclass(frozen=True)

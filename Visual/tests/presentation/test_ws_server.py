@@ -555,6 +555,25 @@ class TestAsdPush:
         assert event["frame_secs"] == 0.04 and len(event["probabilities"]) == 25
         assert server._asd_event() is None  # never the same t0 twice
 
+    def test_event_carries_the_lip_sync_confidence_when_there_is_one(self):
+        state, server, owner = _v2_owner()
+        state.asd.wants_colour = True
+        window = _publish(state)  # 13 packets, seq 0..12, and an ASD result not sent yet
+        first = window.audio_t0 + 1.0 - 13 * 0.08
+        for i in range(13, 19):
+            state.asd.push_audio("s1", i, first + i * 0.08, np.zeros(1280, np.int16))
+        for k in range(40):
+            state.asd.push_colour(3, first + k * 0.04, np.zeros((224, 224, 3), np.uint8))
+        sync = state.asd.sync_window(offset_secs=0.0, now=time.time())
+        assert state.asd.publish_sync(sync, 4.25)
+        event = server._asd_event()
+        assert event["sync"] == {"end": sync.end, "secs": 1.52, "confidence": 4.25}
+
+    def test_event_has_no_lip_sync_field_without_a_confidence(self):
+        state, server, owner = _v2_owner()
+        _publish(state)
+        assert "sync" not in server._asd_event()
+
     def test_a_v1_owner_gets_no_push(self):
         state, server = _ready_server()
         owner = _Sock()

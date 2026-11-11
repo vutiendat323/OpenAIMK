@@ -841,3 +841,44 @@ def test_tracker_counts_sources_per_span():
     tracker.begin_span()
     assert tracker.source_counts() == {}
     assert tracker.bargein_blocked == 0
+
+
+# Lip sync (Vision's SyncNet): an optional field on the pushed ASD window.
+
+
+def _synced(track=7, end=None, confidence=4.2, **kw):
+    window = dict(_window(**kw), track_id=track)
+    window["sync"] = {"end": window["t0"] + 1.0 if end is None else end, "secs": 1.52,
+                      "confidence": confidence}
+    return window
+
+
+def test_lip_sync_is_the_newest_confidence_of_the_track():
+    now = _time.time()
+    faces = FaceTrackBuffer()
+    faces.set_asd_stream("s")
+    faces.use_pushed_asd(True)
+    assert faces.lip_sync(7, stream_id="s", now=now) is None
+    faces.add_asd(_window())  # no lip-sync model, or no window yet
+    assert faces.lip_sync(7, stream_id="s", now=now) is None
+    faces.add_asd(_synced(end=now - 0.5, confidence=1.0))
+    faces.add_asd(_synced(end=now - 0.2, confidence=4.2))
+    assert faces.lip_sync(7, stream_id="s", now=now) == (pytest.approx(now - 0.2), 4.2)
+    assert faces.lip_sync(9, stream_id="s", now=now) is None  # another track
+    assert faces.lip_sync(7, stream_id="other", now=now) is None
+
+
+def test_stale_or_malformed_lip_sync_is_no_answer():
+    now = _time.time()
+    faces = FaceTrackBuffer()
+    faces.set_asd_stream("s")
+    faces.use_pushed_asd(True)
+    faces.add_asd(_synced(end=now - 2.5))
+    assert faces.lip_sync(7, stream_id="s", now=now) is None
+    for bad in ({"end": now, "confidence": float("nan")}, {"end": "x", "confidence": 1.0},
+                {"end": now, "confidence": True}, "4.2"):
+        faces = FaceTrackBuffer()
+        faces.set_asd_stream("s")
+        faces.use_pushed_asd(True)
+        faces.add_asd(dict(_window(), track_id=7, sync=bad))
+        assert faces.lip_sync(7, stream_id="s", now=now) is None

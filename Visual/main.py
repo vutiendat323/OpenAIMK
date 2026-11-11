@@ -67,6 +67,19 @@ def _build_active_speaker(cfg: Config):
     return _optional("active speaker", path, _light_asd)
 
 
+def _build_lip_sync(cfg: Config):
+    """The configured lip-sync model, or None (disabled or failed to load)."""
+    if cfg.sync_provider == "none":
+        return None
+    path = os.path.expanduser(cfg.sync_model_path)
+
+    def _syncnet():
+        from Visual.infrastructure.active_speaker.syncnet import SyncNet
+        return SyncNet(path, device=cfg.device, offset_frames=cfg.sync_offset_frames)
+
+    return _optional("lip sync", path, _syncnet)
+
+
 def _build_depth(cfg: Config):
     """Metric3D, or None: a load failure turns presence off, never Vision.
 
@@ -124,6 +137,7 @@ def build_models(cfg: Config) -> dict:
         "depth_estimator": None,
         "person_detector": None,
         "active_speaker": _build_active_speaker(cfg),
+        "lip_sync": _build_lip_sync(cfg),
     }
     if cfg.spoof_enabled:
         from Visual.infrastructure.spoof.minifasnet import SpoofDetector
@@ -151,7 +165,10 @@ def start_workers(state: SharedState, cfg: Config, models: dict) -> list:
                      (models["depth_estimator"], models["person_detector"])))
     if models.get("active_speaker") is not None:
         state.asd_status = "ready"
-        plan.append(("asd", _asd_loop, (models["active_speaker"],)))
+        lip_sync = models.get("lip_sync")
+        if lip_sync is not None:
+            state.asd.wants_colour = True  # the tracker then offers each crop's colour view
+        plan.append(("asd", _asd_loop, (models["active_speaker"], lip_sync)))
     elif cfg.asd_provider != "none":
         state.asd_status = "unavailable"
     threads = []

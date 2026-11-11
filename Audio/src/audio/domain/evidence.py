@@ -12,6 +12,7 @@ from dataclasses import dataclass
 # Vision samples mouths at 10 Hz and scores the last 0.5 s, so an audio frame
 # is judged by the customer's mouth within 0.3 s either side of it.
 VISION_WINDOW_SECS = 0.3
+LIP_SYNC_VALID_SECS = 2.0  # a lip-sync result older than this is no answer
 
 
 class FaceTrackBuffer:
@@ -60,6 +61,37 @@ class FaceTrackBuffer:
             self._asd_windows.append(dict(window))
             while self._asd_windows and self._asd_windows[0]["t0"] < t0 - self._history:
                 self._asd_windows.popleft()
+
+    def lip_sync(
+        self, track_id: int, *, stream_id: str, now: float
+    ) -> tuple[float, float] | None:
+        """(window end, confidence) of the track's newest lip-sync result, or None.
+
+        Vision adds an optional ``sync`` field to a pushed ASD window when its lip-sync
+        model has scored the 1.52 s ending at ``end``. A result older than
+        ``LIP_SYNC_VALID_SECS`` is no answer.
+        """
+        with self._lock:
+            if not stream_id or stream_id != self._asd_stream:
+                return None
+            fields = [
+                w.get("sync")
+                for w in self._asd_windows
+                if w.get("track_id") == track_id and w.get("stream_id") == stream_id
+            ]
+        best = None
+        for sync in fields:
+            if not isinstance(sync, dict):
+                continue
+            end, confidence = sync.get("end"), sync.get("confidence")
+            if any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                for v in (end, confidence)
+            ):
+                continue
+            if now - end <= LIP_SYNC_VALID_SECS and (best is None or end > best[0]):
+                best = (float(end), float(confidence))
+        return best
 
     def tracks_at(self, t: float) -> list[dict]:
         """The tracks of the faces event nearest to *t*."""
