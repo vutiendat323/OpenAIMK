@@ -77,3 +77,108 @@ def test_silence_after_a_release_is_dropped_until_the_delay_is_paid_back():
     run(gate, [sig(i, guest_asd=a) for i, a in enumerate([0.5, 0.5, 0.8, 0.9])])
     quiet = run(gate, [sig(4 + i, speech=False) for i in range(4)])
     assert len(quiet) == 1  # packets 0-2 came late: 3 silent packets are not sent
+
+
+def ready(gate, tse=False):
+    gate.set_enrolment(voiceprint_ready=True, tse_ready=tse)
+
+
+def test_voice_match_is_accepted_and_an_explicitly_silent_face_vetoes_it():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert gate.step(sig(0, guest_asd=0.8, guest_voice=0.8))[0].reason == "kept_voice"
+    assert gate.step(sig(1, guest_asd=0.1, guest_voice=0.9))[0].reason == "silenced_guest_silent"
+
+
+def test_another_voice_is_silenced():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert gate.step(sig(0, guest_asd=0.5, guest_voice=0.2))[0].reason == "silenced_other_voice"
+
+
+def test_an_uncertain_short_word_is_accepted_on_asd_when_nobody_else_talks():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert gate.step(sig(0, guest_asd=0.9, guest_voice=0.55))[0].reason == "kept_asd"
+    assert gate.step(sig(1, guest_asd=0.9, guest_voice=None))[0].reason == "kept_asd"
+
+
+def test_a_hidden_guest_or_stale_camera_is_judged_on_voice_alone():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    hidden = dict(guest_visible=False, guest_asd=None)
+    assert gate.step(sig(0, guest_voice=0.8, **hidden))[0].reason == "kept_voice_hidden"
+    assert gate.step(sig(1, guest_voice=0.55, **hidden))[0].reason == "silenced_hidden_unknown"
+
+
+def test_without_a_voiceprint_a_hidden_guest_is_silence():
+    gate = VoiceGate()
+    gate.reset(7)
+    hidden = [sig(i, guest_visible=False, guest_asd=None) for i in range(3)]
+    outs = run(gate, hidden + [sig(3, speech=False)])
+    assert not any(o.accepted for o in outs)
+
+
+def test_while_trend_plays_only_the_guests_barge_in_passes():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    play = dict(playing=True)
+    barge = sig(0, guest_asd=0.9, guest_voice=0.8, trend_voice=0.2, **play)
+    echo = sig(1, guest_asd=0.9, guest_voice=0.8, trend_voice=0.9, **play)
+    quiet = sig(2, guest_asd=0.2, guest_voice=None, trend_voice=None, **play)
+    assert gate.step(barge)[0].reason == "kept_barge_in"
+    assert gate.step(echo)[0].reason == "silenced_echo"
+    assert gate.step(quiet)[0].reason == "silenced_echo"
+
+
+def test_while_trend_plays_without_trends_voiceprint_asd_decides():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(sig(0, guest_asd=0.9, playing=True))[0].reason == "kept_barge_in"
+
+
+def test_only_clear_solo_guest_speech_enrolls():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.may_enroll(sig(0, guest_asd=0.8))
+    for kw in (
+        dict(guest_asd=0.6),
+        dict(guest_asd=0.8, others_talking=True),
+        dict(guest_asd=0.8, playing=True),
+        dict(guest_asd=0.8, guest_visible=False),
+        dict(guest_asd=0.8, speech=False),
+    ):
+        assert not gate.may_enroll(sig(1, **kw))
+
+
+def test_a_playing_packet_leaves_an_open_held_utterance_untouched():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(sig(0, guest_asd=0.8)) == []  # held under rule 2
+    assert gate.step(sig(1, guest_asd=0.9, playing=True))[0].reason == "kept_barge_in"
+    outs = gate.step(sig(2, guest_asd=0.9))  # 2nd confirmation (the playing one did not count)
+    assert [o.pcm for o in outs] == [pcm(0), pcm(2)]
+
+
+def test_an_utterance_open_when_the_voiceprint_becomes_ready_finishes_under_rule_2():
+    gate = VoiceGate()
+    gate.reset(7)
+    assert gate.step(sig(0, guest_asd=0.8)) == []
+    ready(gate)
+    outs = gate.step(sig(1, guest_asd=0.8, guest_voice=0.1))  # rule 3 would silence this
+    assert {o.reason for o in outs} == {"kept_confirmed"} and len(outs) == 2
+    gate.step(sig(2, speech=False))
+    assert gate.step(sig(3, guest_asd=0.8, guest_voice=0.1))[0].reason == "silenced_other_voice"
+
+
+def test_an_uncertain_voice_while_another_face_talks_is_silence_until_overlap_exists():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    out = gate.step(sig(0, guest_asd=0.9, guest_voice=0.55, others_talking=True))[0]
+    assert out.reason == "silenced_other_voice" and not out.accepted

@@ -4,9 +4,10 @@ Pure decision core (standard library only). A driver feeds one `Signals` per pac
 the returned `Out` list in order; a packet that is not accepted is returned as silence of the same
 length. See docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 
-This step covers rule 2 (hold an utterance until the guest's face confirms it) and rule 6 (the
-unseparated mix is forwarded while another face talks and the guest ASD is high). Every case,
-including a ready voiceprint or Trend playing, is routed through that path until later rules exist.
+Rules covered: 1 (Trend is playing: only the guest's barge-in passes), 2 (voiceprint not ready:
+hold an utterance until the guest's face confirms it), 3 and 4 (voiceprint ready: guest visible or
+hidden) and 6 (the unseparated mix is forwarded while another face talks and the guest ASD is
+high, in the rule 2 path). An uncertain voice while another face talks waits for the overlap path.
 """
 
 from collections import deque
@@ -97,6 +98,12 @@ class VoiceGate:
             self._confirmed = False
             self._silence(outs, s, "silenced_no_voice")
             return outs
+        if s.playing:  # rule 1 decides at once and leaves an open rule 2 utterance alone
+            self._decide_playing(outs, s)
+            return outs
+        if self.voiceprint_ready and not self._held and not self._confirmed:
+            self._decide_known_voice(outs, s)
+            return outs
         if self._confirmed:
             outs.append(Out(s.t, s.pcm, True, self._reason(s)))
             return outs
@@ -106,6 +113,51 @@ class VoiceGate:
         if self._confirmations() >= self.thresholds.confirm_packets:
             self._release(outs)
         return outs
+
+    def may_enroll(self, s: Signals) -> bool:
+        """True for clear solo guest speech: the only audio the voiceprint may learn from."""
+        return (
+            s.speech
+            and s.guest_visible
+            and not s.others_talking
+            and not s.playing
+            and s.guest_asd is not None
+            and s.guest_asd >= self.thresholds.asd_accept
+        )
+
+    def _decide_playing(self, outs: list[Out], s: Signals) -> None:
+        th = self.thresholds
+        guest_face = s.guest_asd is not None and s.guest_asd >= th.asd_accept
+        not_trend = s.trend_voice is None or s.trend_voice < th.trend_match
+        guest_voice = not self.voiceprint_ready or (
+            s.guest_voice is not None and s.guest_voice >= th.voice_match
+        )
+        if guest_face and not_trend and guest_voice:
+            outs.append(Out(s.t, s.pcm, True, "kept_barge_in"))
+        else:
+            self._silence(outs, s, "silenced_echo")
+
+    def _decide_known_voice(self, outs: list[Out], s: Signals) -> None:
+        th = self.thresholds
+        voice = s.guest_voice
+        matches = voice is not None and voice >= th.voice_match
+        if not s.guest_visible:
+            if matches:
+                outs.append(Out(s.t, s.pcm, True, "kept_voice_hidden"))
+            else:
+                self._silence(outs, s, "silenced_hidden_unknown")
+        elif s.guest_asd is not None and s.guest_asd <= th.asd_reject:
+            self._silence(outs, s, "silenced_guest_silent")  # a silent face vetoes any voice score
+        elif matches:
+            outs.append(Out(s.t, s.pcm, True, "kept_voice"))
+        elif voice is not None and voice <= th.voice_reject:
+            self._silence(outs, s, "silenced_other_voice")
+        elif s.others_talking:  # uncertain voice in an overlap: TSE path comes later
+            self._silence(outs, s, "silenced_other_voice")
+        elif s.guest_asd is not None and s.guest_asd >= th.asd_accept:
+            outs.append(Out(s.t, s.pcm, True, "kept_asd"))
+        else:
+            self._silence(outs, s, "silenced_guest_silent")
 
     def _confirmations(self) -> int:
         accept = self.thresholds.asd_accept
