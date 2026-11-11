@@ -181,6 +181,13 @@ class AVBuffer:
         while len(self._audio) > 1 and self._audio[0][1] + PACKET_SECS <= cutoff:
             self._audio.pop(0)
 
+    # True on a buffer that also takes the 224x224 colour face view of each crop (the
+    # operator's capture); the tracker then offers it through push_colour.
+    wants_colour = False
+
+    def push_colour(self, track_id: int, ts: float, view: np.ndarray) -> None:
+        """The runtime buffer has no use for colour views."""
+
     def push_crop(self, track_id: int, ts: float, crop: np.ndarray) -> None:
         with self._lock:
             if self._track_id is None or track_id != self._track_id:

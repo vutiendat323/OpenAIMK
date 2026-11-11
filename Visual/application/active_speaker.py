@@ -30,6 +30,16 @@ _HALF = _OUT // 2
 
 
 def prepare_face_crop(frame_bgr: np.ndarray, box: tuple) -> np.ndarray | None:
+    view = prepare_face_view(frame_bgr, box)
+    if view is None:
+        return None
+    gray = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)
+    lo, hi = _RESIZE // 2 - _HALF, _RESIZE // 2 + _HALF
+    return gray[lo:hi, lo:hi]
+
+
+def prepare_face_view(frame_bgr: np.ndarray, box: tuple) -> np.ndarray | None:
+    """The 224x224 colour face view the grey crop is cut from (what a lip-sync model reads)."""
     x1, y1, x2, y2 = box[:4]
     w, h = x2 - x1, y2 - y1
     if w <= 0 or h <= 0:
@@ -54,10 +64,7 @@ def prepare_face_crop(frame_bgr: np.ndarray, box: tuple) -> np.ndarray | None:
     crop = padded[y_lo:y_hi, x_lo:x_hi]
     if crop.size == 0:
         return None
-    resized = cv2.resize(crop, (_RESIZE, _RESIZE))
-    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-    lo, hi = _RESIZE // 2 - _HALF, _RESIZE // 2 + _HALF
-    return gray[lo:hi, lo:hi]
+    return cv2.resize(crop, (_RESIZE, _RESIZE))
 
 
 def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector) -> None:

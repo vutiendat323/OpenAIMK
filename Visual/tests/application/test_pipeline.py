@@ -371,3 +371,24 @@ def test_hidden_pinned_track_is_never_replaced(toggleable_face_pipeline):
     time.sleep(0.2)
     assert state.asd._track_id == pinned
     assert len(state.asd._crops) <= crops_before + 1
+
+
+def test_the_tracker_offers_colour_face_views_only_when_the_buffer_asks(running_pipeline):
+    state = running_pipeline
+    offered = []
+    state.asd.push_colour = lambda track, ts, view: offered.append((track, ts, view.shape))
+    state.asd.start_stream("s1")
+
+    def frames_until(predicate):  # one crop per new camera frame
+        def step():
+            state.put_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+            return predicate()
+        _wait_until(step)
+
+    frames_until(lambda: len(state.asd._crops) >= 2)
+    assert offered == []  # the runtime buffer does not want them
+
+    state.asd.wants_colour = True
+    frames_until(lambda: len(offered) >= 2)
+    assert {shape for _, _, shape in offered} == {(224, 224, 3)}
+    assert all(track == state.asd._track_id for track, _, _ in offered)

@@ -227,3 +227,18 @@ class TestAsdLoopWakeUp:
         finally:
             _stop(state, thread)
         assert waits and all(w == pytest.approx(0.08) for w in waits)
+
+
+def test_the_colour_face_view_is_the_224_crop_the_grey_one_is_cut_from():
+    import cv2
+
+    from Visual.application.active_speaker import prepare_face_view
+
+    rng = np.random.default_rng(0)
+    frame = rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    box = (250.0, 150.0, 350.0, 270.0)
+    view = prepare_face_view(frame, box)
+    assert view.shape == (224, 224, 3) and view.dtype == np.uint8
+    grey = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)[56:168, 56:168]
+    assert np.array_equal(grey, prepare_face_crop(frame, box))
+    assert prepare_face_view(frame, (50.0, 50.0, 50.0, 90.0)) is None

@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from Visual.application.active_speaker import prepare_face_crop
+from Visual.application.active_speaker import prepare_face_crop, prepare_face_view
 from Visual.application.ports import Embedder, FaceDetector, LipReader, Tracker
 from Visual.application.state import SharedState
 from Visual.config import Config
@@ -116,6 +116,9 @@ def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
                     crop = None
                 if crop is not None:
                     state.asd.push_crop(chosen_id, frame_ts, crop)
+                    if state.asd.wants_colour:  # operator capture only
+                        state.asd.push_colour(
+                            chosen_id, frame_ts, prepare_face_view(frame, chosen_box))
 
         elapsed = time.perf_counter() - t0
         state.scene.observe_faces(tracked, face_distances, face_landmarks,

@@ -105,3 +105,51 @@ def test_guide_labels_each_phase_on_the_host_clock(tmp_path):
     assert [l["scenario"] for l in labels] == [p[0] for p in PHASES]
     assert all(l["end"] - l["start"] == pytest.approx(p[2]) for l, p in zip(labels, PHASES))
     assert all(b["start"] > a["end"] for a, b in zip(labels, labels[1:]))  # gaps unlabeled
+
+
+# Colour face views for a lip-sync model (SyncNet reads 224x224 colour; Light-ASD's crop is grey).
+
+
+def test_recorder_keeps_the_colour_face_views_of_the_selected_track(tmp_path):
+    import cv2
+
+    buf = RecordingAVBuffer(str(tmp_path))
+    assert buf.wants_colour is True
+    buf.start_stream("s1")
+    buf.select_track(7)
+    buf.push_audio("s1", 0, 1790000000.0, np.full(1280, 8000, np.int16))
+    views = [np.full((224, 224, 3), 40 * k, np.uint8) for k in range(3)]
+    for k, view in enumerate(views):
+        buf.push_colour(7, 1790000000.0 + k / 15, view)
+    buf.push_colour(9, 1790000000.5, views[0])  # not the selected track
+    buf.stop_stream("s1")
+
+    raw = np.load(next(tmp_path.glob("raw-*.npz")), allow_pickle=False)
+    assert raw["colour_ts"].tolist() == pytest.approx([1790000000.0 + k / 15 for k in range(3)])
+    assert raw["colour_tracks"].tolist() == [7, 7, 7]
+    assert raw["colour_sizes"].sum() == raw["colour_jpeg"].size
+    start = 0
+    for size, view in zip(raw["colour_sizes"], views):
+        decoded = cv2.imdecode(raw["colour_jpeg"][start:start + size], cv2.IMREAD_COLOR)
+        start += size
+        assert decoded.shape == (224, 224, 3)
+        assert np.abs(decoded.astype(int) - view.astype(int)).max() <= 3  # JPEG, near lossless
+
+
+def test_a_capture_without_colour_views_still_saves(tmp_path):
+    _record(tmp_path)
+    raw = np.load(next(tmp_path.glob("raw-*.npz")), allow_pickle=False)
+    assert raw["colour_ts"].shape == (0,) and raw["colour_jpeg"].size == 0
+
+
+def test_the_runtime_buffer_does_not_ask_for_colour_views():
+    from Visual.domain.active_speaker import AVBuffer
+
+    buf = AVBuffer()
+    assert buf.wants_colour is False
+    buf.push_colour(7, 1.0, np.zeros((224, 224, 3), np.uint8))  # accepted and ignored
+
+
+def test_the_guide_has_the_lip_movement_over_another_voice_phase():
+    lip = [p for p in PHASES if p[0] == "lip_other_voice"]
+    assert len(lip) == 1 and lip[0][3] is False  # the guest is NOT speaking

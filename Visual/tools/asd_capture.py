@@ -43,6 +43,8 @@ PHASES = (
     ("speaking", "Đọc to LIÊN TỤC một đoạn văn (vd. đọc menu), không chờ bot.", 15.0, True),
     ("head_motion", "IM LẶNG, nhưng quay đầu, gật đầu, cử động miệng không thành tiếng.", 15.0, False),
     ("silent_video", "IM LẶNG, phát video có tiếng người nói trên điện thoại gần kiosk.", 15.0, False),
+    ("lip_other_voice", "KHÔNG phát ra tiếng, nhưng MẤP MÁY MÔI như đang nói, trong khi video"
+     " (hoặc người khác) vẫn nói gần kiosk.", 15.0, False),
     ("speaking_video", "Đọc to LIÊN TỤC trong khi video vẫn phát.", 15.0, True),
     ("speaking", "Đọc to LIÊN TỤC lần nữa (tắt video).", 15.0, True),
 )
@@ -55,7 +57,13 @@ BIN_SECS = 0.04  # ASD's output bin; labels land on its grid
 
 
 class RecordingAVBuffer(AVBuffer):
-    """The runtime AVBuffer, also keeping what it was given for offline replay."""
+    """The runtime AVBuffer, also keeping what it was given for offline replay.
+
+    It also asks the tracker for each crop's 224x224 colour face view (JPEG, quality 95): a
+    lip-sync model such as SyncNet reads that, not Light-ASD's grey 112x112 centre.
+    """
+
+    wants_colour = True
 
     def __init__(self, out_dir: str):
         super().__init__()
@@ -70,6 +78,22 @@ class RecordingAVBuffer(AVBuffer):
         self._rec_crop_ts: list[float] = []
         self._rec_crop_tracks: list[int] = []
         self._rec_crops: list[np.ndarray] = []
+        self._rec_colour_ts: list[float] = []
+        self._rec_colour_tracks: list[int] = []
+        self._rec_colour: list[np.ndarray] = []
+
+    def push_colour(self, track_id: int, ts: float, view: np.ndarray) -> None:
+        import cv2
+
+        if view is None or track_id != self._track_id:
+            return
+        ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if not ok:
+            return
+        with self._rec_lock:
+            self._rec_colour_ts.append(float(ts))
+            self._rec_colour_tracks.append(int(track_id))
+            self._rec_colour.append(jpeg.reshape(-1))
 
     def push_audio(self, stream_id: str, seq: int, t0: float, pcm16: np.ndarray) -> bool:
         accepted = super().push_audio(stream_id, seq, t0, pcm16)
@@ -107,6 +131,11 @@ class RecordingAVBuffer(AVBuffer):
                 crop_tracks=np.asarray(self._rec_crop_tracks, np.int64),
                 crops=np.stack(self._rec_crops) if self._rec_crops
                 else np.zeros((0, 112, 112), np.uint8),
+                colour_ts=np.asarray(self._rec_colour_ts, np.float64),
+                colour_tracks=np.asarray(self._rec_colour_tracks, np.int64),
+                colour_sizes=np.asarray([len(j) for j in self._rec_colour], np.int64),
+                colour_jpeg=np.concatenate(self._rec_colour) if self._rec_colour
+                else np.zeros(0, np.uint8),
             )
             self._reset_recording()
         print(f"[asd-capture] saved {path}")
