@@ -115,6 +115,12 @@ ASD ≥ accept threshold, no other face talking (MAR), Trend not playing. About 
 voiceprint usable; it keeps growing to 3 s, which is also the TSE enrolment. Speech that fails any
 of those conditions is never enrolled. Reset at every new guest.
 
+*Added 2026-11-11 (user decision):* the conditions above are also true when the guest's lips move
+over somebody else's voice, so a voiceprint can be another person's. It is discarded, and
+enrolment starts over, when (a) the second 1.5 s chunk scores ≤ `voice_reject` against the first,
+or (b) 12 packets match the voiceprint (≥ `voice_match`) while the guest's visible face is
+clearly silent (ASD ≤ reject, Trend not playing). The decision log counts these as `enrol_resets`.
+
 ### Decision for each speech packet
 
 1. **Trend is playing** (residual-echo window, including the existing tail): accept only when the
@@ -134,6 +140,26 @@ of those conditions is never enrolled. Reset at every new guest.
    such as "dạ", where TitaNet is weak) but guest ASD is high, no other face is talking and Trend is
    not playing, the speech is accepted on ASD; the uncertain band goes to TSE only when another face
    is talking.
+   *Changed 2026-11-11 after the first live test (user decision):* lip movement alone no longer
+   opens an utterance. Light-ASD is high when the guest's mouth moves over anybody's voice, and
+   the live gate passed the first 0.32 s of every such utterance. Now:
+   - A voice score exists only after 12 speech packets (≈1 s) of a phrase. A phrase runs on
+     through pauses of up to 4 packets (0.32 s), because VAD cuts sentences into runs shorter
+     than that; the score carries over those pauses. Measured: a score on 0.32 s of speech
+     rejected the guest's own voice 22 % of the time; on ≥ 1 s, 2 %.
+   - Until the score exists the onset is held, pauses included. Then: reject → the whole onset
+     is silence; match → released; uncertain → released on 2 ASD-confirmed packets.
+   - A phrase that ends before a score exists ("dạ", "Kem") is released on 2 ASD-confirmed
+     packets, 0.32 s after it ends (user decision: short words pass on ASD).
+   - After an onset is dropped on a voice reject although the guest's lips moved, those short
+     ASD-only releases stop for 10 s (the other person's short phrases would pass on the same
+     lips; in the live lip test 25 of 112 packets were such phrases).
+   - No score after 18 held speech packets (embedder failed or slow): ASD decides, as before.
+   - `voice_reject` is 0.35 (was 0.45). Live logs: the guest's own 1 s score has p5 0.42 and
+     median 0.60; other voices reached 0.32. Small sample (a few staff voices): re-measure.
+   - Rule 1 (Trend playing) is unchanged.
+   Cost: the first word of a phrase reaches Trend about 1 s late; a short word 0.32 s after it
+   ends.
 4. **Voiceprint ready, guest hidden or turned away**: accept on voice match alone.
 5. **Overlap** (guest ASD high while another face is talking, or the voice score falls in the
    uncertain band during speech): send the stretch to BSRNN with the guest enrolment and at least
@@ -150,7 +176,8 @@ of those conditions is never enrolled. Reset at every new guest.
 
 Thresholds (ASD accept/reject, voice match/reject bands, Trend-voice match) start from the current
 settings (`asd_accept_prob` 0.7, `asd_reject_prob` 0.3, `voice_match` 0.65, `voice_reject` 0.45,
-`bot_match` 0.70) and are tuned only with the validation data below.
+`bot_match` 0.70) and are tuned only with the validation data below. (`voice_reject` became 0.35
+on 2026-11-11, from the live decision logs; see rule 3.)
 
 ### Timing
 

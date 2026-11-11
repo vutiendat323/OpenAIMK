@@ -1,8 +1,11 @@
 import pytest
 
 from trendcoffee.voice_gate import (
+    ASD_DISTRUST_PACKETS,
     HOLD_MAX_PACKETS,
     PACKET_BYTES,
+    PHRASE_GAP_PACKETS,
+    SCORE_WAIT_PACKETS,
     TSE_HOP_PACKETS,
     TSE_MAX_WAIT_PACKETS,
     Signals,
@@ -521,7 +524,8 @@ def utterance(gate, asd, **kw):
         sig(i, guest_asd=a, guest_voice=None if voice is None else voice[i], **kw)
         for i, a in enumerate(asd)
     ]
-    outs = run(gate, [*signals, sig(len(asd), speech=False)])
+    pause = [sig(len(asd) + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    outs = run(gate, [*signals, *pause])
     return [o for o in outs if round(o.t / 0.08) < len(asd)]
 
 
@@ -679,3 +683,210 @@ def test_four_silent_face_packets_end_a_rule_2_release_and_hold_a_new_utterance(
     assert gate.step(sig(5, guest_asd=0.1)) == []  # the fourth: held as a new utterance
     outs = gate.step(sig(6, speech=False))
     assert [o.reason for o in outs] == ["silenced_unconfirmed", "silenced_no_voice"]
+
+
+# Rule 3 as changed on 2026-11-11 (user decision after the first live test): with a voiceprint,
+# lip movement alone never opens an utterance; the onset waits for a voice score.
+
+
+def lips(i, voice=None, asd=0.95, **kw):
+    """The guest's mouth moves (high ASD) while somebody speaks."""
+    return sig(i, guest_asd=asd, guest_voice=voice, **kw)
+
+
+def test_with_a_voiceprint_lip_movement_alone_does_not_release_an_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert run(gate, [lips(i) for i in range(6)]) == []  # held: no voice score yet
+
+
+def test_lip_movement_over_another_voice_is_dropped_when_the_voice_score_arrives():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [*(lips(i) for i in range(12)), lips(12, voice=0.2)])
+    assert [o.reason for o in outs] == ["silenced_other_voice"] * 13
+    assert not any(o.accepted for o in outs)
+
+
+def test_a_held_onset_survives_a_short_pause_and_another_voice_is_still_dropped():
+    # VAD cuts a sentence into runs shorter than the audio a voice score needs.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    first = [lips(i) for i in range(6)]
+    pause = [sig(6 + i, speech=False) for i in range(PHRASE_GAP_PACKETS)]
+    start = 6 + PHRASE_GAP_PACKETS
+    second = [*(lips(start + i) for i in range(6)), lips(start + 6, voice=0.2)]
+    outs = run(gate, [*first, *pause, *second])
+    assert not any(o.accepted for o in outs)
+    assert [o.reason for o in outs if o.reason != "silenced_no_voice"] == (
+        ["silenced_other_voice"] * 13
+    )
+
+
+def test_a_held_onset_survives_a_short_pause_and_the_guests_words_leave_in_order():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    first = [lips(i) for i in range(6)]
+    pause = [sig(6 + i, speech=False) for i in range(PHRASE_GAP_PACKETS)]
+    start = 6 + PHRASE_GAP_PACKETS
+    second = [*(lips(start + i) for i in range(6)), lips(start + 6, voice=0.5)]
+    outs = run(gate, [*first, *pause, *second])
+    kept = [o for o in outs if o.accepted]
+    assert [o.pcm for o in kept] == [s.pcm for s in [*first, *second]]
+    assert {o.reason for o in kept} == {"kept_asd"}
+
+
+def test_a_short_phrase_without_a_voice_score_is_released_on_asd_after_the_pause():
+    # User decision 2026-11-11: short words ("dạ", "Kem") are accepted on ASD.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    word = [lips(i) for i in range(4)]
+    pause = [sig(4 + i, speech=False) for i in range(PHRASE_GAP_PACKETS)]
+    outs = run(gate, [*word, *pause])
+    assert not any(o.accepted for o in outs)  # the phrase may still go on
+    outs = gate.step(sig(4 + PHRASE_GAP_PACKETS, speech=False))
+    kept = [o for o in outs if o.accepted]
+    assert [o.pcm for o in kept] == [s.pcm for s in word]
+    assert {o.reason for o in kept} == {"kept_asd_short"}
+
+
+def test_a_short_phrase_without_asd_confirmation_is_dropped():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = utterance(gate, [0.5, 0.8, 0.5, 0.5])
+    assert [o.reason for o in outs] == ["silenced_uncertain"] * 4
+
+
+def test_when_no_voice_score_comes_asd_releases_the_onset():
+    # The embedder failed or is slow: the gate runs on with ASD, as before.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert run(gate, [lips(i) for i in range(SCORE_WAIT_PACKETS - 1)]) == []
+    outs = gate.step(lips(SCORE_WAIT_PACKETS - 1))
+    assert [o.reason for o in outs] == ["kept_asd"] * SCORE_WAIT_PACKETS
+
+
+def test_the_measured_guest_score_floor_is_not_another_voice():
+    # Live logs 2026-11-11: the guest's own 1 s score has p5 0.42; other voices reach 0.32.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [lips(0, voice=0.40), lips(1, voice=0.40), lips(2, voice=0.40)])
+    assert [o.reason for o in outs] == ["kept_asd"] * 3
+
+
+def test_a_voice_score_at_the_reject_threshold_is_another_voice():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert gate.step(lips(0, voice=0.35))[0].reason == "silenced_other_voice"
+
+
+def test_the_enrolled_voice_over_a_silent_guest_face_contradicts_the_voiceprint():
+    gate = VoiceGate()
+    gate.reset(7)
+    silent_face = sig(0, guest_asd=0.1, guest_voice=0.8)
+    assert not gate.contradicts_voiceprint(silent_face)  # no voiceprint yet
+    ready(gate)
+    assert gate.contradicts_voiceprint(silent_face)
+    assert not gate.contradicts_voiceprint(sig(0, guest_asd=0.9, guest_voice=0.8))
+    assert not gate.contradicts_voiceprint(sig(0, guest_asd=0.1, guest_voice=0.5))
+    assert not gate.contradicts_voiceprint(sig(0, guest_asd=0.1, guest_voice=0.8, playing=True))
+    assert not gate.contradicts_voiceprint(sig(0, guest_asd=None, guest_voice=0.8))
+    assert not gate.contradicts_voiceprint(
+        sig(0, guest_asd=0.1, guest_voice=0.8, guest_visible=False)
+    )
+
+
+def test_a_pause_inside_a_held_phrase_leaves_in_microphone_order():
+    # The driver matches Outs to packets by time: an Out may never overtake an earlier packet.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    word = [lips(i) for i in range(4)]
+    pause = [sig(4 + i, speech=False, guest_asd=0.95) for i in range(PHRASE_GAP_PACKETS + 1)]
+    outs = run(gate, [*word, *pause])
+    # (the pause that ends the phrase is on-time silence, dropped to pay back the late word)
+    assert [round(o.t / 0.08) for o in outs] == list(range(4 + PHRASE_GAP_PACKETS))
+    assert [o.reason for o in outs] == (
+        ["kept_asd_short"] * 4 + ["silenced_no_voice"] * PHRASE_GAP_PACKETS
+    )
+    assert not any(o.forward for o in outs[4:])  # late silence is for the log only
+
+
+def test_a_short_word_just_before_trend_speaks_is_still_released():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    word = [lips(i) for i in range(4)]
+    pause = [sig(4 + i, speech=False, playing=True) for i in range(PHRASE_GAP_PACKETS + 1)]
+    outs = run(gate, [*word, *pause])
+    assert [o.reason for o in outs if o.accepted] == ["kept_asd_short"] * 4
+
+
+# Live logs 2026-11-11 (lip test): the other person's phrases were mostly shorter than the audio
+# a voice score needs, so "short phrases pass on ASD" alone let them through. Once lip movement
+# over another voice has been seen, ASD alone is not trusted for a while.
+
+
+def lip_movement_over_another_voice(gate, start=0):
+    signals = [*(lips(start + i) for i in range(12)), lips(start + 12, voice=0.2)]
+    pause = [sig(start + 13 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    run(gate, [*signals, *pause])
+    return start + 13 + PHRASE_GAP_PACKETS + 1
+
+
+def short_phrase(gate, start):
+    word = [lips(start + i) for i in range(4)]
+    pause = [sig(start + 4 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    outs = run(gate, [*word, *pause])
+    return [o for o in outs if o.reason != "silenced_no_voice"]
+
+
+def test_after_lip_movement_over_another_voice_a_short_phrase_does_not_pass_on_asd():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    after = lip_movement_over_another_voice(gate)
+    outs = short_phrase(gate, after)
+    assert [o.reason for o in outs] == ["silenced_asd_distrusted"] * 4
+    assert not any(o.accepted for o in outs)
+
+
+def test_asd_is_trusted_again_ten_seconds_after_lip_movement_over_another_voice():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    after = lip_movement_over_another_voice(gate)
+    run(gate, [sig(after + i, speech=False) for i in range(ASD_DISTRUST_PACKETS)])
+    outs = short_phrase(gate, after + ASD_DISTRUST_PACKETS)
+    assert [o.reason for o in outs] == ["kept_asd_short"] * 4
+
+
+def test_another_voice_without_lip_movement_keeps_asd_trusted():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    companion = [*(lips(i, asd=0.5) for i in range(12)), lips(12, voice=0.2, asd=0.5)]
+    pause = [sig(13 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)]
+    run(gate, [*companion, *pause])
+    outs = short_phrase(gate, 13 + PHRASE_GAP_PACKETS + 1)
+    assert [o.reason for o in outs] == ["kept_asd_short"] * 4
+
+
+def test_a_new_guest_starts_with_asd_trusted():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    after = lip_movement_over_another_voice(gate)
+    gate.reset(9)
+    ready(gate)
+    outs = short_phrase(gate, after)
+    assert [o.reason for o in outs] == ["kept_asd_short"] * 4

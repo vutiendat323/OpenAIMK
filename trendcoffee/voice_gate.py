@@ -7,7 +7,8 @@ length. See docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md.
 Rules covered: 1 (Trend is playing: only the guest's barge-in passes), 2 (voiceprint not ready:
 hold an utterance until the guest's face confirms it; the release skips a companion talking before
 the word and keeps at most 0.64 s before the confirmation), 3 and 4 (voiceprint ready: guest
-visible or hidden; each utterance's onset is held too, until the first decisive evidence), 5
+visible or hidden; each utterance's onset is held too, until the first decisive evidence; lip
+movement alone does not open it, see `_decide_known`), 5
 (overlap once TSE enrolment exists: the stretch goes to target speaker extraction; the driver
 collects `take_tse_requests()` and answers with `separated()`) and 6 (overlap without TSE
 enrolment: the unseparated mix is forwarded on high guest ASD, otherwise silence).
@@ -35,6 +36,9 @@ PACKET_S = 0.08
 HOLD_MAX_PACKETS = 24  # at most ~1.9 s of an unconfirmed utterance is held
 TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
+PHRASE_GAP_PACKETS = 4  # pause (≤0.32 s) that does not end a phrase: VAD cuts sentences into runs
+ASD_DISTRUST_PACKETS = 125  # ≈10 s without ASD-only releases after lips moved over another voice
+SCORE_WAIT_PACKETS = 18  # held speech after which a missing voice score no longer blocks ASD
 _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next one closes it
 _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
 _PREROLL_PACKETS = 8  # rule 2: held audio released from before the confirming packet (0.64 s)
@@ -46,7 +50,7 @@ class Thresholds:
     asd_accept: float = 0.7
     asd_reject: float = 0.3
     voice_match: float = 0.65
-    voice_reject: float = 0.45
+    voice_reject: float = 0.35  # live logs 2026-11-11: guest p5 0.42, other voices ≤ 0.32
     trend_match: float = 0.70
     confirm_packets: int = 2
 
@@ -104,6 +108,8 @@ class VoiceGate:
         self._confirmed = False  # the open utterance has been released
         self._known = False  # the open utterance is judged with the guest voiceprint (rules 3/4)
         self._vetoes = 0  # consecutive explicit vetoes in a held onset
+        self._gap = 0  # pause packets since the last held packet of an onset without a score
+        self._distrust = 0  # packets left in which ASD alone does not release a short phrase
         self._silent_face = 0  # rule 2: consecutive explicit vetoes since the release
         self._debt = 0  # packets the native input still has queued (one plays per step)
         self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
@@ -119,6 +125,7 @@ class VoiceGate:
         self.tse_ready = False
         self._held.clear()
         self._end_state()
+        self._distrust = 0
         self._debt = 0
         self._queue.clear()
         self._open = None
@@ -156,6 +163,7 @@ class VoiceGate:
         finally:
             self._step_t = None
         self._debt = max(0, self._debt - 1)  # the native input played one packet meanwhile
+        self._distrust = max(0, self._distrust - 1)
         return outs
 
     def _decide(self, outs: list[Out], s: Signals) -> None:
@@ -163,9 +171,14 @@ class VoiceGate:
             self._silence(outs, s, "silenced_no_guest")
             return
         if not s.speech:
+            if self._awaits_score() and self._gap < PHRASE_GAP_PACKETS:
+                self._gap += 1  # a short pause inside a phrase: it waits with the held onset
+                self._hold(outs, s)
+                return
             self._end_utterance(outs)
             self._silence(outs, s, "silenced_no_voice")
             return
+        self._gap = 0
         if not self._held and not self._confirmed:  # a new utterance
             self._known = self.voiceprint_ready
         if self._known:
@@ -213,6 +226,17 @@ class VoiceGate:
             and s.guest_asd >= self.thresholds.asd_accept
         )
 
+    def contradicts_voiceprint(self, s: Signals) -> bool:
+        """The enrolled voice speaks while the guest's face is clearly silent: it is not theirs."""
+        return (
+            self.voiceprint_ready
+            and s.speech
+            and not s.playing
+            and self._vetoed(s)
+            and s.guest_voice is not None
+            and s.guest_voice >= self.thresholds.voice_match
+        )
+
     def _decide_playing(self, outs: list[Out], s: Signals) -> None:
         th = self.thresholds
         guest_face = s.guest_asd is not None and s.guest_asd >= th.asd_accept
@@ -228,10 +252,19 @@ class VoiceGate:
     def _decide_known(self, outs: list[Out], s: Signals) -> None:
         """Voiceprint ready: the onset is held until decisive evidence, then rules 1/3/4 per packet.
 
-        Released on a guest voice match or on `confirm_packets` packets of high guest ASD with
-        nobody else talking (while Trend plays: that are not Trend's voice); dropped on a voice
-        reject, on `_VETO_PACKETS` consecutive explicit vetoes or when the utterance ends
-        undecided. An overlap during the hold sends the held audio and the packet to rule 5/6.
+        Released on a guest voice match, or on `confirm_packets` packets of high guest ASD with
+        nobody else talking (while Trend plays: that are not Trend's voice) once the onset has a
+        voice score; dropped on a voice reject, on `_VETO_PACKETS` consecutive explicit vetoes or
+        when the utterance ends undecided. An overlap during the hold sends the held audio and the
+        packet to rule 5/6.
+
+        Lip movement alone does not open an utterance (user decision 2026-11-11: Light-ASD is high
+        when the guest's mouth moves over anybody's voice). Without a score the onset stays held,
+        through pauses of up to `PHRASE_GAP_PACKETS`; ASD alone releases it only when the phrase
+        ends that short ("dạ", "Kem": `kept_asd_short`), after `SCORE_WAIT_PACKETS` held packets
+        (no score is coming) or while Trend plays (rule 1 is unchanged). An onset dropped on a
+        voice reject although the guest's lips moved stops those short releases for
+        `ASD_DISTRUST_PACKETS`: the other person's short phrases would pass on the same lips.
         """
         if self._confirmed:
             if s.playing:
@@ -263,20 +296,40 @@ class VoiceGate:
             else:
                 self._release_known(outs, "kept_voice" if s.guest_visible else "kept_voice_hidden")
         elif rejects:
+            if not s.playing and self._onset_confirmations() >= th.confirm_packets:
+                # The guest's lips moved over another voice: ASD alone misleads for a while.
+                self._distrust = ASD_DISTRUST_PACKETS
             self._drop(outs, "silenced_echo" if s.playing else "silenced_other_voice")
-        elif self._onset_confirmations() >= th.confirm_packets:
+        elif self._onset_confirmations() >= th.confirm_packets and (
+            s.playing
+            or not self._awaits_score()
+            or sum(h.speech for h in self._held) >= SCORE_WAIT_PACKETS
+        ):
             self._release_known(outs, "kept_barge_in" if s.playing else "kept_asd")
+
+    def _awaits_score(self) -> bool:
+        """A held onset under the voiceprint, Trend silent, that has no voice score yet."""
+        return (
+            self._known
+            and not self._confirmed
+            and bool(self._held)
+            and not any(h.speech and (h.playing or h.guest_voice is not None) for h in self._held)
+        )
 
     def _onset_confirmations(self) -> int:
         return sum(
             1
             for h in self._held
-            if self._high_asd(h) and not (self._trend(h) if h.playing else h.others_talking)
+            if h.speech
+            and self._high_asd(h)
+            and not (self._trend(h) if h.playing else h.others_talking)
         )
 
     def _release_known(self, outs: list[Out], reason: str) -> None:
         for held in self._held:
-            if self._trend(held):  # rule 1 never passes Trend's own voice
+            if not held.speech:  # a pause held inside the phrase
+                self._silence(outs, held, "silenced_no_voice")
+            elif self._trend(held):  # rule 1 never passes Trend's own voice
                 self._silence(outs, held, "silenced_echo")
             else:
                 self._accept(outs, held, reason)
@@ -459,17 +512,23 @@ class VoiceGate:
 
     def _drop(self, outs: list[Out], reason: str) -> None:
         for held in self._held:
-            self._silence(outs, held, reason)
+            self._silence(outs, held, reason if held.speech else "silenced_no_voice")
         self._held.clear()
         self._vetoes = 0
 
     def _end_utterance(self, outs: list[Out]) -> None:
+        if self._awaits_score() and self._onset_confirmations() >= self.thresholds.confirm_packets:
+            if self._distrust:
+                self._drop(outs, "silenced_asd_distrusted")
+            else:
+                self._release_known(outs, "kept_asd_short")  # too short for a voice score
         self._drop(outs, "silenced_uncertain" if self._known else "silenced_unconfirmed")
         self._end_state()
 
     def _end_state(self) -> None:
         self._confirmed = False
         self._vetoes = 0
+        self._gap = 0
         self._silent_face = 0
 
     @staticmethod

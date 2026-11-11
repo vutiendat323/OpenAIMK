@@ -638,3 +638,153 @@ asyncio.run(run())
     assert report["files"] == 12
     notes = [x for x in stderr.splitlines() if "capture" in x.lower() and "limit" in x.lower()]
     assert len(notes) == 1
+
+
+def test_a_voice_score_needs_a_second_of_speech_and_survives_a_short_pause():
+    # Live logs 2026-11-11: a score on 0.32 s of speech rejects the guest's own voice 22 % of the
+    # time, and VAD cuts a sentence into runs shorter than a second.
+    report = _run(
+        """
+from trendcoffee.voice_gate import PHRASE_GAP_PACKETS
+
+async def run():
+    s, outs, decisions = session(Faces(asd=0.5))  # never confirmed: nothing is enrolled
+    await s.start()
+    sent = 0
+
+    async def push(values):
+        nonlocal sent
+        for v in values:
+            s.push_audio(packet(v))
+        sent += len(values)
+        await until(lambda: s._inbox.empty() and s._last_t > -1e9 and not s._embedding)
+        await asyncio.sleep(0.05)
+
+    await push([5] * 11)
+    after_11 = list(s.embedder.calls)
+    await push([5])
+    after_12 = list(s.embedder.calls)
+    await push([0] * PHRASE_GAP_PACKETS + [5] * 4)  # a pause inside the phrase
+    after_pause = list(s.embedder.calls)
+    await push([0] * (PHRASE_GAP_PACKETS + 1) + [5] * 11)  # the phrase ended: a new window
+    after_end = list(s.embedder.calls)
+    await s.close()
+    report({'after_11': after_11, 'after_12': after_12, 'after_pause': after_pause,
+            'after_end': after_end})
+
+asyncio.run(run())
+"""
+    )
+    assert report["after_11"] == []
+    assert report["after_12"] == [["int16", 12 * 1280]]
+    assert report["after_pause"] == [["int16", 12 * 1280], ["int16", 16000]]
+    assert report["after_end"] == report["after_pause"]
+
+
+def test_the_voice_score_carries_over_a_short_pause_but_not_into_a_new_phrase():
+    report = _run(
+        """
+from trendcoffee.voice_gate import PHRASE_GAP_PACKETS
+
+async def run():
+    s, outs, decisions = session()
+    await s.start()
+
+    async def push(values):
+        for v in values:
+            s.push_audio(packet(v))
+        await until(lambda: s._inbox.empty() and not s._embedding)
+        await asyncio.sleep(0.05)
+
+    await push([5] * 19)  # enrols the voiceprint; the phrase has a voice score
+    await until(lambda: s.gate.voiceprint_ready)
+    await push([0] * PHRASE_GAP_PACKETS)
+    before = len(decisions)
+    await push([5])
+    await until(lambda: len(decisions) > before)
+    same_phrase = decisions[-1]['guest_voice']
+    await push([0] * (PHRASE_GAP_PACKETS + 1))
+    before = len(decisions)
+    await push([5] + [0] * (PHRASE_GAP_PACKETS + 1))
+    await until(lambda: len(decisions) > before)
+    new_phrase = decisions[-1]['guest_voice']
+    await s.close()
+    report({'same_phrase': same_phrase, 'new_phrase': new_phrase})
+
+asyncio.run(run())
+"""
+    )
+    assert report["same_phrase"] == 1.0
+    assert report["new_phrase"] is None
+
+
+BY_CONTENT = """
+class ByContent:
+    # One voice per audio level: quiet audio and loud audio embed to orthogonal vectors.
+    calls = []
+
+    def embed(self, pcm):
+        loud = float(np.abs(pcm).mean()) > 50
+        return np.array([0, 1, 0, 0] if loud else [1, 0, 0, 0], dtype=np.float32)
+"""
+
+
+def test_enrolment_chunks_from_two_voices_discard_the_voiceprint():
+    # The first chunk may be somebody else's voice over the guest's moving lips.
+    report = _run(
+        BY_CONTENT
+        + """
+async def run():
+    s, outs, _ = session()
+    s.embedder = ByContent()
+    await s.start()
+    for i in range(19):
+        s.push_audio(packet(10))
+    await until(lambda: s.gate.voiceprint_ready)
+    first = s.gate.voiceprint_ready
+    for i in range(19):
+        s.push_audio(packet(100))
+    await until(lambda: not s.gate.voiceprint_ready)
+    await until(lambda: s._inbox.empty())
+    await s.close()
+    report({'first': first, 'ready': [s.gate.voiceprint_ready, s.gate.tse_ready],
+            'enrolled_s': s.enrolled_s, 'resets': getattr(s, 'enrol_resets', None)})
+
+asyncio.run(run())
+"""
+    )
+    assert report["first"] is True
+    assert report["ready"] == [False, False]
+    assert report["enrolled_s"] == 0
+    assert report["resets"] == 1
+
+
+def test_the_enrolled_voice_over_a_silent_guest_face_discards_the_voiceprint():
+    # A voiceprint that matches while the guest's face is clearly silent is somebody else's.
+    report = _run(
+        """
+async def run():
+    s, outs, decisions = session()
+    await s.start()
+    for i in range(19):
+        s.push_audio(packet(5))
+    await until(lambda: s.gate.voiceprint_ready and s._inbox.empty())
+    first = s.gate.voiceprint_ready
+    s.faces.asd = 0.1  # the guest's face is silent; the enrolled voice keeps talking
+    for i in range(11):
+        s.push_audio(packet(5))
+    await until(lambda: s._inbox.empty())
+    after_11 = s.gate.voiceprint_ready
+    s.push_audio(packet(5))
+    await until(lambda: not s.gate.voiceprint_ready)
+    await s.close()
+    report({'first': first, 'after_11': after_11, 'ready': s.gate.voiceprint_ready,
+            'enrolled_s': s.enrolled_s, 'resets': getattr(s, 'enrol_resets', None)})
+
+asyncio.run(run())
+"""
+    )
+    assert report["first"] is True and report["after_11"] is True
+    assert report["ready"] is False
+    assert report["enrolled_s"] == 0
+    assert report["resets"] == 1

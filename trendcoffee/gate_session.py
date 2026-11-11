@@ -29,7 +29,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .voice_gate import PACKET_BYTES, Out, Signals, TseRequest, VoiceGate
+from .voice_gate import (
+    PACKET_BYTES,
+    PHRASE_GAP_PACKETS,
+    Out,
+    Signals,
+    TseRequest,
+    VoiceGate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +45,8 @@ PLAYBACK_TAIL_S = 0.3  # Trend's echo still counts as playing this long after pl
 ASD_WAIT_S = 0.12  # one bounded chance for the guest's ASD window to cover a speech packet
 EMBED_WINDOW_S = 1.0  # voice scores use TitaNet on the newest second of the utterance
 EMBED_EVERY_PACKETS = 4  # ≈0.32 s between voice-score embeddings
+MIN_SCORE_PACKETS = 12  # speech a phrase needs before its first score (shorter ones mislead)
+CONTRADICTION_PACKETS = 12  # enrolled-voice packets over a silent guest face that reset it
 TSE_CONTEXT_S = 1.5  # earlier raw audio given to BSRNN before an overlapped stretch
 TSE_TIMEOUT_S = 1.2  # ≈5× the measured 217 ms call; the core gives up at ≈1.12 s anyway
 VOICEPRINT_S = 1.5  # enrolled audio that makes the guest voiceprint usable
@@ -99,12 +108,15 @@ class GateSession:
         self._last_t = -math.inf
         self._playing = False
         self._playing_until = -math.inf
-        # Voice scores: the current utterance's newest second and its newest embedding.
+        # Voice scores: the current phrase's newest second of speech and its newest embedding.
+        # A phrase runs on through pauses of up to PHRASE_GAP_PACKETS, as in the gate core.
         self._window: deque[bytes] = deque(
             maxlen=math.ceil(EMBED_WINDOW_S * SAMPLE_RATE * 2 / PACKET_BYTES)
         )
         self._utterance = 0
         self._speech_packets = 0
+        self._embedded_at = 0  # speech packets of the phrase at its newest embedding
+        self._quiet = 0  # consecutive packets without speech
         self._recent: Any = None
         self._embedding = False
         # Enrolment: clear solo guest speech, embedded in VOICEPRINT_S chunks up to ENROL_S.
@@ -114,6 +126,9 @@ class GateSession:
         self._voice_sum: Any = None
         self._voice_count = 0
         self._voiceprint: Any = None
+        self._enrolment = 0  # generation: a chunk embedded before a reset is stale
+        self._contradictions = 0
+        self.enrol_resets = 0  # voiceprints discarded as not the guest's
         self._tse_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-tse")
         self._tasks: set[asyncio.Task] = set()
         self._runner: asyncio.Task | None = None
@@ -223,6 +238,10 @@ class GateSession:
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
         if self.gate.may_enroll(signals):
             self._enrol(pcm)
+        if self.gate.contradicts_voiceprint(signals):
+            self._contradictions += 1
+            if self._contradictions >= CONTRADICTION_PACKETS:
+                self._reset_enrolment("it matches while the guest's face is silent")
         for request in self.gate.take_tse_requests():
             self._request_tse(request)
 
@@ -254,17 +273,24 @@ class GateSession:
     # Voice scores ------------------------------------------------------------------------------
 
     def _voice_scores(self, pcm: bytes, speech: bool) -> tuple[float | None, float | None]:
-        if not speech:  # a new utterance may be another person: forget the old voice
-            if self._speech_packets:
+        if not speech:
+            self._quiet += 1
+            if self._quiet > PHRASE_GAP_PACKETS and self._speech_packets:
+                # The phrase ended; the next one may be another person: forget the old voice.
                 self._utterance += 1
-            self._window.clear()
-            self._speech_packets = 0
-            self._recent = None
+                self._window.clear()
+                self._speech_packets = 0
+                self._recent = None
             return None, None
+        self._quiet = 0
         self._window.append(pcm)
         self._speech_packets += 1
-        if self._speech_packets % EMBED_EVERY_PACKETS == 0 and not self._embedding:
+        due = max(MIN_SCORE_PACKETS, self._embedded_at + EMBED_EVERY_PACKETS)
+        if self._speech_packets < MIN_SCORE_PACKETS:
+            self._embedded_at = 0
+        elif self._speech_packets >= due and not self._embedding:
             self._embedding = True
+            self._embedded_at = self._speech_packets
             recent = b"".join(self._window)[-int(EMBED_WINDOW_S * SAMPLE_RATE) * 2 :]
             self._spawn(self._embed_recent(recent, self._utterance), "gate_embed")
         if self._recent is None:
@@ -308,16 +334,34 @@ class GateSession:
         chunk = sum(map(len, self._unembedded))
         if chunk >= VOICEPRINT_S * SAMPLE_RATE * 2 or self._enrolled_bytes >= limit:
             audio, self._unembedded = b"".join(self._unembedded), []
-            self._spawn(self._learn(audio), "gate_enrol")
+            self._spawn(self._learn(audio, self._enrolment), "gate_enrol")
         self._update_enrolment()
 
-    async def _learn(self, audio: bytes) -> None:
+    async def _learn(self, audio: bytes, enrolment: int) -> None:
         vector = await self._embed(audio)
-        if vector is None:
+        if vector is None or enrolment != self._enrolment:
+            return
+        agreement = _cosine(vector, self._voiceprint)
+        if agreement is not None and agreement <= self.gate.thresholds.voice_reject:
+            self._reset_enrolment("its chunks are two voices")
             return
         self._voice_sum = vector if self._voice_sum is None else self._voice_sum + vector
         self._voice_count += 1
         self._voiceprint = _unit(self._voice_sum / self._voice_count)
+        self._update_enrolment()
+
+    def _reset_enrolment(self, why: str) -> None:
+        """The voiceprint is not the guest's (learnt over lip movement): enrolment starts over."""
+        self._enrolment += 1
+        self._enrolled.clear()
+        self._unembedded.clear()
+        self._enrolled_bytes = 0
+        self._voice_sum = None
+        self._voice_count = 0
+        self._voiceprint = None
+        self._contradictions = 0
+        self.enrol_resets += 1
+        logger.warning("voice gate voiceprint discarded: %s", why)
         self._update_enrolment()
 
     def _update_enrolment(self) -> None:
@@ -419,6 +463,7 @@ class GateSession:
             "trend_voice": _round(s.trend_voice),
             "voiceprint_ready": self.gate.voiceprint_ready,
             "tse_ready": self.gate.tse_ready,
+            "enrol_resets": self.enrol_resets,
             "delay_ms": round(max(0.0, handed - pending.arrival) * 1000.0, 1),
             "late": out.late,  # held or queued: its delay is not the live delay
             "dropped": self.dropped,
