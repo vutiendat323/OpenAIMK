@@ -12,10 +12,16 @@ enrolment: the unseparated mix is forwarded on high guest ASD, otherwise silence
 
 Every `Out` leaves in microphone order: once a TSE stretch is open or pending, later packets wait
 in a queue behind it until its separated audio arrives.
+
+An `Out` returned later than the `step` call of its own packet is `late`. Late silence has
+`forward=False`: the driver logs it but does not send it on, because the native input
+(`native_peer.FilteredTrack`) already played its own silence for that time and would queue the
+late zeros as a backlog. Late accepted audio is forwarded; the gate counts it as debt and drops
+on-time silence until the native input has caught up.
 """
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 PACKET_BYTES = 2560  # 80 ms of 16 kHz mono 16-bit PCM
 PACKET_S = 0.08
@@ -52,6 +58,8 @@ class Out:
     pcm: bytes  # silence when not accepted
     accepted: bool
     reason: str
+    late: bool = False  # returned later than the `step` call of its own packet
+    forward: bool = True  # False: late silence, for the decision log only
 
 
 @dataclass(frozen=True)
@@ -80,11 +88,12 @@ class VoiceGate:
         self.tse_ready = False
         self._held: deque[Signals] = deque()
         self._confirmed = False  # the open utterance has been released
-        self._debt = 0  # accepted packets that left late, still to be paid back by dropped silence
+        self._debt = 0  # packets the native input still has queued (one plays per step)
         self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
         self._open: _Stretch | None = None  # the stretch still collecting overlapped packets
         self._requests: list[TseRequest] = []
         self._next_request_id = 1  # never reset, so a stale result cannot match a new request
+        self._step_t: float | None = None  # the packet being stepped: its Out is on time
 
     def reset(self, owner: int | None) -> None:
         """New guest: clears everything, including enrolment."""
@@ -106,7 +115,7 @@ class VoiceGate:
             for w in entry.signals if isinstance(entry, _Stretch) else [entry]:
                 if isinstance(w, Signals) or w.accepted:
                     w = Out(w.t, bytes(len(w.pcm)), False, "silenced_owner_changed")
-                self._send(outs, w, late=True)
+                self._send(outs, w)
         self._queue.clear()
         self._open = None
         self._requests.clear()
@@ -123,29 +132,38 @@ class VoiceGate:
 
     def step(self, s: Signals) -> list[Out]:
         outs: list[Out] = []
+        self._step_t = s.t
+        try:
+            self._decide(outs, s)
+        finally:
+            self._step_t = None
+        self._debt = max(0, self._debt - 1)  # the native input played one packet meanwhile
+        return outs
+
+    def _decide(self, outs: list[Out], s: Signals) -> None:
         if self.owner is None:
             self._silence(outs, s, "silenced_no_guest")
-            return outs
+            return
         if not s.speech:
             self._drop_held(outs)
             self._silence(outs, s, "silenced_no_voice")
-            return outs
+            return
         if s.playing:  # rule 1; an open rule 2 utterance ends unconfirmed first, to keep order
             self._drop_held(outs)
             self._decide_playing(outs, s)
-            return outs
+            return
         if self.voiceprint_ready and not self._held and not self._confirmed:
             self._decide_known_voice(outs, s)
-            return outs
+            return
         if self._confirmed:
             self._accept(outs, s, self._reason(s))
-            return outs
+            return
         self._held.append(s)
         if len(self._held) > HOLD_MAX_PACKETS:
             self._silence(outs, self._held.popleft(), "silenced_hold_limit")
         if self._confirmations() >= self.thresholds.confirm_packets:
             self._release(outs)
-        return outs
+        return
 
     def take_tse_requests(self) -> list[TseRequest]:
         """Closed overlap stretches for the driver to separate, oldest first."""
@@ -172,7 +190,7 @@ class VoiceGate:
                 break
             self._queue.popleft()
             for out in head.outs if isinstance(head, _Stretch) else [head]:
-                self._send(outs, out, late=True)
+                self._send(outs, out)
         return outs
 
     def may_enroll(self, s: Signals) -> bool:
@@ -272,9 +290,8 @@ class VoiceGate:
         reason = (
             "kept_mix_overlap" if any(h.others_talking for h in self._held) else "kept_confirmed"
         )
-        last = len(self._held) - 1  # the packet that confirmed is on time
-        for i, held in enumerate(self._held):
-            self._emit(outs, Out(held.t, held.pcm, True, reason), late=i < last)
+        for held in self._held:
+            self._emit(outs, Out(held.t, held.pcm, True, reason))
         self._held.clear()
         self._confirmed = True
 
@@ -294,20 +311,19 @@ class VoiceGate:
     def _silence(self, outs: list[Out], s: Signals, reason: str) -> None:
         self._emit(outs, Out(s.t, bytes(len(s.pcm)), False, reason))
 
-    def _emit(self, outs: list[Out], out: Out, late: bool = False) -> None:
+    def _emit(self, outs: list[Out], out: Out) -> None:
         """Every non-overlap packet ends an open TSE stretch and waits behind a pending one."""
         self._close_stretch()
         if self._queue:
             self._queue.append(out)  # leaves late, from `separated`
         else:
-            self._send(outs, out, late)
+            self._send(outs, out)
 
-    def _send(self, outs: list[Out], out: Out, late: bool) -> None:
-        if out.accepted:
-            if late:
-                self._debt += 1
-            outs.append(out)
-        elif self._debt > 0:  # silence is dropped to pay back the delay of released packets
-            self._debt -= 1
-        else:
-            outs.append(out)
+    def _send(self, outs: list[Out], out: Out) -> None:
+        if out.t != self._step_t:  # late: the native input already played silence for it
+            out = replace(out, late=True, forward=out.accepted)
+        elif not out.accepted and self._debt > 0:
+            return  # on-time silence is dropped while the native input still has audio queued
+        if out.forward:
+            self._debt += 1
+        outs.append(out)

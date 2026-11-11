@@ -379,7 +379,11 @@ class GateSession:
             self._outbox.put_nowait(out)
 
     async def _forward(self) -> None:
-        """Hands Outs to on_pcm one at a time, in the order the gate returned them."""
+        """Hands Outs to on_pcm one at a time, in the order the gate returned them.
+
+        Late silence (`forward=False`) is logged but not handed on: the native input already
+        played silence for that time, and the late zeros would queue there as a backlog.
+        """
         while True:
             out = await self._outbox.get()
             pending = None
@@ -390,7 +394,8 @@ class GateSession:
                     break
                 self.dropped += 1
             handed = time.monotonic()
-            await self.on_pcm(out.pcm, out.accepted, out.reason)
+            if out.forward:
+                await self.on_pcm(out.pcm, out.accepted, out.reason)
             if pending is not None and pending.signals.speech:
                 self._decided(out, pending, handed)
 
@@ -411,6 +416,7 @@ class GateSession:
             "voiceprint_ready": self.gate.voiceprint_ready,
             "tse_ready": self.gate.tse_ready,
             "delay_ms": round(max(0.0, handed - pending.arrival) * 1000.0, 1),
+            "late": out.late,  # held or queued: its delay is not the live delay
             "dropped": self.dropped,
         }
         if self._log is not None:

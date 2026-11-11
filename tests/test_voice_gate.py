@@ -206,8 +206,9 @@ def test_overlap_after_enrolment_goes_to_tse_and_later_speech_waits_in_order():
     after = run(gate, [sig(4, guest_asd=0.9, guest_voice=0.8)])
     assert after == []  # waits behind the repair
     outs = gate.separated(request.id, b"\x05\x00" * (3 * PACKET_BYTES // 2))
-    # the silent packet 3 is dropped to pay back the 3-packet delay (Task 1 debt)
-    assert [o.reason for o in outs] == ["separated"] * 3 + ["kept_voice"]
+    # the pause (packet 3) leaves late: logged, not forwarded (Issue 1)
+    assert [o.reason for o in outs] == ["separated"] * 3 + ["silenced_no_voice", "kept_voice"]
+    assert [o.forward for o in outs] == [True, True, True, False, True]
     assert outs[0].pcm == b"\x05\x00" * (PACKET_BYTES // 2) and outs[-1].pcm == pcm(4)
 
 
@@ -260,7 +261,11 @@ def test_a_failed_separation_silences_packets_without_high_guest_asd():
     (request,) = gate.take_tse_requests()
     assert len(request.packets) == 2
     outs = gate.separated(request.id, None)
-    assert [o.reason for o in outs] == ["silenced_overlap", "kept_mix_tse_failed"]
+    assert [o.reason for o in outs] == [
+        "silenced_overlap",
+        "kept_mix_tse_failed",
+        "silenced_no_voice",  # the pause, late: logged, not forwarded
+    ]
 
 
 def test_results_arriving_out_of_order_still_leave_in_microphone_order():
@@ -294,3 +299,102 @@ def test_a_changed_owner_silences_a_pending_repair_and_ignores_its_late_result()
     assert not any(any(o.pcm) for o in outs)
     assert gate.separated(request.id, None) == []
     assert gate.take_tse_requests() == []
+
+
+class NativeInput:
+    """A model of `native_peer.FilteredTrack`: zeros are ignored until speech starts, then every
+    pushed packet is queued (at most 32; more is lost) and one packet plays per 80 ms tick."""
+
+    MAX_PENDING = 32
+
+    def __init__(self, started=False):
+        self.pending = 0
+        self.started = started
+        self.lost = 0
+        self.max_pending = 0
+        self.forwarded = 0
+        self.ticks = 0
+
+    def push(self, outs):
+        for out in outs:
+            if not getattr(out, "forward", True):  # the driver keeps it for the log only
+                continue
+            self.forwarded += 1
+            if not self.started:
+                if not any(out.pcm):
+                    continue
+                self.started = True
+            if self.pending >= self.MAX_PENDING:
+                self.lost += 1
+                continue
+            self.pending += 1
+            self.max_pending = max(self.max_pending, self.pending)
+
+    def tick(self):
+        self.ticks += 1
+        self.pending = max(0, self.pending - 1)
+
+
+def drive(gate, signals, native):
+    every = []
+    for s in signals:
+        outs = gate.step(s)
+        native.push(outs)
+        native.tick()
+        every.extend(outs)
+    return every
+
+
+def test_a_long_unconfirmed_utterance_leaves_no_backlog_in_the_native_input():
+    # Issue 1: the guest says "dạ", then a companion talks 2.4 s while the guest is silent
+    # (scenario a). The companion's held audio leaves late as silence; forwarding it would leave
+    # the native input ~2 s behind for the rest of the phiên phục vụ.
+    gate = VoiceGate()
+    gate.reset(7)
+    native = NativeInput()
+    i = 0
+
+    def span(n, **kw):
+        nonlocal i
+        out = [sig(i + k, **kw) for k in range(n)]
+        i += n
+        return out
+
+    script = (
+        span(5, guest_asd=0.9)
+        + span(6, speech=False)
+        + span(30, guest_asd=0.2)
+        + span(6, speech=False)
+    )
+    outs = drive(gate, script, native)
+    assert native.lost == 0
+    assert native.pending <= 1  # no net backlog once the companion's utterance is over
+    reasons = [o.reason for o in outs]
+    # the evidence stays countable for the decision log
+    assert reasons.count("silenced_unconfirmed") + reasons.count("silenced_hold_limit") == 30
+    late_silence = [o for o in outs if o.late and not o.accepted]
+    assert late_silence and not any(o.forward for o in late_silence)
+    assert all(o.forward for o in outs if o.accepted)
+
+
+def test_late_packets_are_marked_and_on_time_packets_are_not():
+    gate = VoiceGate()
+    gate.reset(7)
+    held = run(gate, [sig(0, guest_asd=0.5), sig(1, guest_asd=0.9)])
+    released = run(gate, [sig(2, guest_asd=0.9), sig(3, guest_asd=0.9)])
+    assert held == []
+    assert [(o.t, o.accepted, o.late, o.forward) for o in released] == [
+        (0.0, True, True, True),  # released late, still forwarded
+        (0.08, True, True, True),
+        (0.16, True, False, True),  # the confirming packet is on time
+        (0.24, True, False, True),
+    ]
+    other = VoiceGate()
+    other.reset(7)
+    run(other, [sig(0, guest_asd=0.5), sig(1, guest_asd=0.5)])  # held, never confirmed
+    dropped = other.step(sig(2, speech=False))
+    assert [(o.t, o.late, o.forward) for o in dropped] == [
+        (0.0, True, False),  # late silence: logged, not forwarded
+        (0.08, True, False),
+        (0.16, False, True),  # the pause itself is on time
+    ]

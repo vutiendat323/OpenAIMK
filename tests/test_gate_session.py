@@ -182,17 +182,18 @@ def test_asd_is_pinned_to_the_owner_and_follows_a_new_owner():
     report = _run(
         """
 async def run():
-    s, outs, _ = session()
+    s, outs, decisions = session()
     await s.start()
     after_start = list(s.bridge.pins)
     s.push_audio(packet(5))  # held: the guest's face has not confirmed it yet
     await until(lambda: s._inbox.empty() and s._pending)
     s.set_owner(9)
     after_change = list(s.bridge.pins)
-    await until(lambda: outs)
+    await until(lambda: decisions)
     await s.close()
     report({'start': after_start, 'change': after_change, 'started': s.bridge.started,
-            'closed': s.bridge.closed, 'outs': [(any(p), a, r) for p, a, r in outs]})
+            'closed': s.bridge.closed, 'outs': [(any(p), a, r) for p, a, r in outs],
+            'decisions': [(d['reason'], d['accepted'], d['late']) for d in decisions]})
 
 asyncio.run(run())
 """
@@ -200,8 +201,9 @@ asyncio.run(run())
     assert report["start"][-1] == 7
     assert report["change"][-1] == 9
     assert report["started"] is True and report["closed"] is True
-    # The previous owner's held audio leaves as silence through on_pcm.
-    assert report["outs"] == [[False, False, "silenced_owner_changed"]]
+    # The previous owner's held audio leaves late as silence: logged, not handed to on_pcm.
+    assert report["outs"] == []
+    assert report["decisions"] == [["silenced_owner_changed", False, True]]
 
 
 def test_signals_come_from_the_adapters():
@@ -212,7 +214,7 @@ async def run():
     await s.start()
     s.push_audio(packet(100))
     s.push_audio(packet(0))  # the utterance ends, so the held packet is decided
-    await until(lambda: len(outs) >= 2 and decisions)
+    await until(lambda: outs and decisions)  # its late silence is logged, not handed on
     await s.close()
     report({'decisions': decisions, 'outs': len(outs)})
 
@@ -523,3 +525,31 @@ asyncio.run(run())
         assert line["playing"] is False
     warnings = [x for x in result.stderr.splitlines() if "capture" in x.lower()]
     assert len(warnings) == 1
+
+
+def test_late_silence_is_logged_but_not_handed_to_on_pcm(tmp_path):
+    # Issue 1/6: an utterance that never confirms leaves late as silence. It must not reach the
+    # native input (that would add a backlog) but the decision log keeps it, marked late.
+    report = _run(
+        """
+async def run():
+    log_dir = __import__('pathlib').Path(sys.argv[1])
+    s, outs, decisions = session(Faces(asd=0.5), log_dir=log_dir)
+    await s.start()
+    for i in range(3):
+        s.push_audio(packet(i + 1))  # held: the guest's face never confirms it
+    s.push_audio(packet(0))  # the utterance ends undecided
+    await until(lambda: len(decisions) >= 3 and outs)
+    await asyncio.sleep(0.05)
+    await s.close()
+    lines = [json.loads(x) for f in log_dir.glob('gate-*.jsonl') for x in f.read_text().splitlines()]
+    report({'outs': [(any(p), a, r) for p, a, r in outs], 'decisions': decisions, 'lines': lines})
+
+asyncio.run(run())
+""",
+        tmp_path,
+    )
+    assert report["outs"] == [[False, False, "silenced_no_voice"]]  # only the on-time pause
+    assert [d["reason"] for d in report["decisions"]] == ["silenced_unconfirmed"] * 3
+    assert all(d["late"] is True and d["accepted"] is False for d in report["decisions"])
+    assert report["lines"] == report["decisions"]
