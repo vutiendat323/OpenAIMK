@@ -38,6 +38,9 @@ TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
 PHRASE_GAP_PACKETS = 4  # pause (≤0.32 s) that does not end a phrase: VAD cuts sentences into runs
 ASD_DISTRUST_PACKETS = 125  # ≈10 s without ASD-only releases after lips moved over another voice
+SYNC_CARRY_PACKETS = 125  # ≈10 s, as ASD_DISTRUST_PACKETS: a lip-sync score still counts for
+# overlap packets without one (live 09:43:08: the first second of an overlap followed lips scored
+# low 5 s earlier)
 SCORE_WAIT_PACKETS = 18  # held speech after which a missing voice score no longer blocks ASD
 _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next one closes it
 _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
@@ -119,6 +122,8 @@ class VoiceGate:
         self._vetoes = 0  # consecutive explicit vetoes in a held onset
         self._gap = 0  # pause packets since the last held packet of an onset without a score
         self._distrust = 0  # packets left in which ASD alone does not release a short phrase
+        self._steps = 0  # packets stepped so far
+        self._sync_seen: tuple[int, float] | None = None  # (step, score) of the newest lip sync
         self._silent_face = 0  # rule 2: consecutive explicit vetoes since the release
         self._debt = 0  # packets the native input still has queued (one plays per step)
         self._queue: deque[Out | _Stretch] = deque()  # outputs waiting behind a TSE stretch
@@ -135,6 +140,7 @@ class VoiceGate:
         self._held.clear()
         self._end_state()
         self._distrust = 0
+        self._sync_seen = None
         self._debt = 0
         self._queue.clear()
         self._open = None
@@ -156,6 +162,7 @@ class VoiceGate:
             self._silence(outs, held, "silenced_owner_changed")
         self._held.clear()
         self._end_state()
+        self._sync_seen = None
         self.owner = owner
         return outs
 
@@ -166,6 +173,9 @@ class VoiceGate:
     def step(self, s: Signals) -> list[Out]:
         outs: list[Out] = []
         self._step_t = s.t
+        self._steps += 1
+        if s.guest_sync is not None:
+            self._sync_seen = (self._steps, s.guest_sync)
         try:
             self._decide(outs, s)
             self._give_up_waiting(outs)
@@ -412,7 +422,7 @@ class VoiceGate:
 
     def _overlap(self, outs: list[Out], s: Signals) -> None:
         if not self.tse_ready:  # rule 6: the mix on high guest ASD, otherwise silence
-            if self._high_asd(s) and not self._lip_vetoed(s):
+            if self._high_asd(s) and not self._overlap_vetoed(s):
                 self._accept(outs, s, "kept_mix_overlap")
             else:
                 self._silence(outs, s, "silenced_overlap")
@@ -468,13 +478,18 @@ class VoiceGate:
     def _separated_outs(self, stretch: _Stretch, pcm: bytes | None) -> list[Out]:
         """Overlapped packets get the separated audio; on failure the mix where the guest's face
         spoke, silence elsewhere. A joined non-overlap packet keeps its own decision, with the
-        separated audio when it was accepted."""
+        separated audio when it was accepted. A stretch whose lip sync says the guest's face is
+        not the voice (`_stretch_vetoed`) leaves as silence, separated or not: TSE extracts
+        "the guest" from a mix even when the guest said nothing."""
         ok = pcm is not None and len(pcm) == sum(len(s.pcm) for s in stretch.signals)
+        vetoed = self._stretch_vetoed(stretch)
         outs, start = [], 0
         for s, own in zip(stretch.signals, stretch.own, strict=True):
             part = pcm[start : start + len(s.pcm)] if ok and pcm is not None else b""
             start += len(s.pcm)
-            if ok and (own is None or own.accepted):
+            if own is None and vetoed:  # an overlapped packet whose lips do not follow the voice
+                outs.append(Out(s.t, bytes(len(s.pcm)), False, "silenced_lip_sync"))
+            elif ok and (own is None or own.accepted):
                 outs.append(Out(s.t, part, True, "separated"))
             elif own is not None:
                 outs.append(own)
@@ -489,6 +504,28 @@ class VoiceGate:
 
     def _confirmations(self) -> int:
         return sum(1 for h in self._held if self._high_asd(h) and not self._lip_vetoed(h))
+
+    def _recent_low_sync(self) -> bool:
+        """The newest lip-sync score is low and no older than `SYNC_CARRY_PACKETS`."""
+        return (
+            self._sync_seen is not None
+            and self._steps - self._sync_seen[0] <= SYNC_CARRY_PACKETS
+            and self._sync_seen[1] < self.thresholds.sync_accept
+        )
+
+    def _overlap_vetoed(self, s: Signals) -> bool:
+        """Overlap path: the packet's own score, else the newest one (the first packets of a phrase
+        have none yet; live 09:43:08 they carried the other face's voice)."""
+        if s.guest_sync is not None:
+            return s.guest_sync < self.thresholds.sync_accept
+        return self._recent_low_sync()
+
+    def _stretch_vetoed(self, stretch: _Stretch) -> bool:
+        """The middle score of the stretch's packets, else the newest score now, is low."""
+        scores = sorted(s.guest_sync for s in stretch.signals if s.guest_sync is not None)
+        if scores:
+            return scores[len(scores) // 2] < self.thresholds.sync_accept
+        return self._recent_low_sync()
 
     def _lip_vetoed(self, s: Signals) -> bool:
         """The guest's lips do not move with the voice heard (ASD alone cannot tell)."""

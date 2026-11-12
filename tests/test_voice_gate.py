@@ -6,6 +6,7 @@ from trendcoffee.voice_gate import (
     PACKET_BYTES,
     PHRASE_GAP_PACKETS,
     SCORE_WAIT_PACKETS,
+    SYNC_CARRY_PACKETS,
     TSE_HOP_PACKETS,
     TSE_MAX_WAIT_PACKETS,
     Signals,
@@ -1049,3 +1050,125 @@ def test_enrolment_needs_good_lip_sync_once_lip_sync_is_running():
     assert gate.may_enroll(lips(0), lip_sync_running=True) is False
     assert gate.may_enroll(lips(0, guest_sync=2.9), lip_sync_running=True) is False
     assert gate.may_enroll(lips(0, guest_sync=3.0), lip_sync_running=True) is True
+
+
+# Overlap path with lip sync (2026-11-12, live test 09:43:08): another face talks, the guest's lips
+# move without the voice. The mix and TSE's "guest" audio left although lip sync was 0.6-0.7,
+# because the packets of the stretch had no score of their own yet. The newest score (at most
+# 10 s old) counts.
+
+
+def over(i, sync=None, **kw):
+    return sig(i, guest_asd=0.95, others_talking=True, guest_sync=sync, **kw)
+
+
+def pause(i, n=3):
+    return [sig(i + k, speech=False) for k in range(n)]
+
+
+def stretch_outs(gate, packets, answer=b"\x05\x00" * (PACKET_BYTES // 2)):
+    """Runs overlapped packets and a closing pause, then answers the TSE request."""
+    run(gate, packets)
+    run(gate, pause(len(packets)))
+    (request,) = (
+        gate.take_tse_requests()
+    )  # the pauses join the stretch: it is longer than `packets`
+    return gate.separated(request.id, answer * len(request.packets))
+
+
+def test_without_tse_the_mix_is_not_forwarded_while_the_newest_lip_sync_is_low():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    # an earlier packet of the same stretch of talk was scored low, this one has no score yet
+    outs = run(gate, [over(0, 0.7), over(1)])
+    assert not any(o.accepted for o in outs)
+
+
+def test_without_tse_a_high_newest_lip_sync_still_forwards_the_mix():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [over(0, 4.0), over(1)])
+    assert [o.reason for o in outs] == ["kept_mix_overlap"] * 2
+
+
+def test_a_low_lip_sync_older_than_ten_seconds_is_forgotten():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    gate.step(over(0, 0.7))
+    run(gate, [sig(1 + i, speech=False) for i in range(SYNC_CARRY_PACKETS)])
+    assert gate.step(over(1 + SYNC_CARRY_PACKETS))[0].reason == "kept_mix_overlap"
+
+
+def test_a_stretch_scored_low_does_not_send_the_separated_audio():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    outs = stretch_outs(gate, [over(0, 0.6), over(1, 0.7), over(2, 0.7)])
+    reasons = [o.reason for o in outs if o.reason != "silenced_no_voice"]
+    assert reasons == ["silenced_lip_sync"] * 3
+    assert not any(o.accepted for o in outs)
+
+
+def test_a_stretch_scored_high_still_sends_the_separated_audio():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    outs = stretch_outs(gate, [over(0, 4.2), over(1, 4.4), over(2, 4.0)])
+    assert [o.reason for o in outs if o.accepted] == ["separated"] * 3
+
+
+def test_a_stretch_without_scores_follows_the_newest_lip_sync_before_it():
+    # Live 09:43:10.9: 20 separated packets without a score, 1 s after packets scored 0.74.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    gate.step(sig(0, guest_asd=0.95, guest_sync=0.74, others_talking=False))
+    outs = stretch_outs(gate, [over(1 + i) for i in range(4)])
+    assert not any(o.accepted for o in outs)
+    assert {o.reason for o in outs if o.reason != "silenced_no_voice"} == {"silenced_lip_sync"}
+
+
+def test_a_stretch_without_scores_and_without_history_is_separated_as_before():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    outs = stretch_outs(gate, [over(i) for i in range(3)])
+    assert [o.reason for o in outs if o.accepted] == ["separated"] * 3
+
+
+def test_a_failed_separation_of_a_low_scored_stretch_is_silence_not_the_mix():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(gate, [over(0, 0.7), over(1, 0.6)])
+    run(gate, pause(2))
+    (request,) = gate.take_tse_requests()
+    outs = gate.separated(request.id, None)
+    assert not any(o.accepted for o in outs)
+
+
+def test_a_new_guest_forgets_the_lip_sync_of_the_last_one():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    gate.step(over(0, 0.7))
+    gate.reset(9)
+    ready(gate)
+    assert gate.step(over(1))[0].reason == "kept_mix_overlap"
+
+
+def test_the_joined_packet_that_was_accepted_on_its_own_evidence_still_leaves():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    run(gate, [over(0, 0.6), over(1, 0.6)])
+    run(gate, [sig(2, guest_asd=0.9, guest_voice=0.8, guest_sync=None)])  # matching voice joins
+    run(gate, pause(3, 2))
+    (request,) = gate.take_tse_requests()
+    outs = gate.separated(request.id, b"\x05\x00" * (3 * PACKET_BYTES // 2))
+    by = {round(o.t / 0.08): o for o in outs}
+    assert not by[0].accepted and not by[1].accepted
+    assert by[2].accepted
