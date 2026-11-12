@@ -982,9 +982,10 @@ def test_before_the_voiceprint_low_lip_sync_does_not_confirm_a_held_utterance():
     gate = VoiceGate()
     gate.reset(7)
     assert run(gate, [lips(0, guest_sync=1.0), lips(1, guest_sync=1.0)]) == []
-    outs = gate.step(lips(2, guest_sync=3.5))
+    # 2.8 confirms but does not cover the low-scored onset (RECHECK_ACCEPT is 3.0)
+    outs = gate.step(lips(2, guest_sync=2.8))
     assert len(outs) == 0  # one packet with good lip sync is not yet 2 confirmations
-    outs = gate.step(lips(3, guest_sync=3.5))
+    outs = gate.step(lips(3, guest_sync=2.8))
     assert [o.reason for o in outs][-2:] == ["kept_confirmed", "kept_confirmed"]
     assert all(o.reason in ("kept_confirmed", "silenced_lip_sync") for o in outs)
     assert [o.reason for o in outs][:2] == ["silenced_lip_sync"] * 2
@@ -1269,3 +1270,46 @@ def test_lips_still_while_another_voice_speaks_do_not_start_a_distrust():
     t = 4 + PHRASE_GAP_PACKETS
     outs = run(gate, [lips(t, voice=0.28), lips(t + 1, voice=0.28)])
     assert [o.reason for o in outs] == ["kept_asd"] * 2
+
+
+# 2026-11-12 (user: "cắt nhầm câu trả lời khách"): the first packets of the guest's own phrase often
+# score low (their window still holds the sound before the phrase), so a released onset lost its first
+# words ("… hồi nãy em nói cái câu nó nghe chưa hết", 11:54). The window of the packet that releases
+# the onset covers the 1.5 s before it: when that packet scores at least RECHECK_ACCEPT (3.0, above
+# the 2.53 that released a lip test at 09:42:33), the low-scored onset packets leave with it.
+
+
+def test_before_the_voiceprint_a_good_releasing_score_keeps_the_low_scored_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    onset = [lips(0, guest_sync=1.5), lips(1, guest_sync=1.5)]
+    confirm = [lips(2, guest_sync=3.2), lips(3, guest_sync=3.2)]
+    outs = run(gate, [*onset, *confirm])
+    assert [o.reason for o in outs] == ["kept_confirmed"] * 4
+
+
+def test_before_the_voiceprint_a_releasing_score_under_3_does_not_cover_the_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    onset = [lips(0, guest_sync=1.5), lips(1, guest_sync=1.5)]
+    confirm = [lips(2, guest_sync=2.7), lips(3, guest_sync=2.7)]
+    outs = run(gate, [*onset, *confirm])
+    assert [o.reason for o in outs] == ["silenced_lip_sync"] * 2 + ["kept_confirmed"] * 2
+
+
+def test_with_a_voiceprint_a_good_releasing_score_keeps_the_low_scored_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    onset = [lips(0, voice=0.5, guest_sync=1.5), lips(1, voice=0.5, guest_sync=1.5)]
+    confirm = [lips(2, voice=0.5, guest_sync=3.4), lips(3, voice=0.5, guest_sync=3.4)]
+    outs = run(gate, [*onset, *confirm])
+    assert [o.reason for o in outs] == ["kept_asd"] * 4
+
+
+def test_a_releasing_packet_without_a_score_does_not_cover_the_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    onset = [lips(0, guest_sync=1.5), lips(1, guest_sync=1.5)]
+    outs = run(gate, [*onset, lips(2), lips(3)])
+    assert [o.reason for o in outs] == ["silenced_lip_sync"] * 2 + ["kept_confirmed"] * 2

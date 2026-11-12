@@ -38,6 +38,7 @@ TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
 PHRASE_GAP_PACKETS = 4  # pause (≤0.32 s) that does not end a phrase: VAD cuts sentences into runs
 ASD_DISTRUST_PACKETS = 125  # ≈10 s without ASD-only releases after lips moved over another voice
+RECHECK_ACCEPT = 3.0  # a releasing packet's lip sync that covers the low-scored onset before it
 SYNC_CARRY_PACKETS = 125  # ≈10 s, as ASD_DISTRUST_PACKETS: a lip-sync score still counts for
 # overlap packets without one (live 09:43:08: the first second of an overlap followed lips scored
 # low 5 s earlier)
@@ -367,12 +368,13 @@ class VoiceGate:
         )
 
     def _release_known(self, outs: list[Out], reason: str) -> None:
+        covered = self._covered()
         for held in self._held:
             if not held.speech:  # a pause held inside the phrase
                 self._silence(outs, held, "silenced_no_voice")
             elif self._trend(held):  # rule 1 never passes Trend's own voice
                 self._silence(outs, held, "silenced_echo")
-            elif reason in _ASD_ONLY and self._lip_vetoed(held):
+            elif reason in _ASD_ONLY and self._lip_vetoed(held) and not covered:
                 self._silence(outs, held, "silenced_lip_sync")
             else:
                 self._accept(outs, held, reason)
@@ -538,6 +540,13 @@ class VoiceGate:
             return scores[len(scores) // 2] < self.thresholds.sync_accept
         return self._recent_low_sync()
 
+    def _covered(self) -> bool:
+        """The releasing (newest held) packet scores at least `RECHECK_ACCEPT`: its window covers
+        the 1.5 s before it, so low scores of the onset (windows still holding the sound before
+        the phrase) do not cut the guest's first words."""
+        h = self._held[-1] if self._held else None
+        return h is not None and h.guest_sync is not None and h.guest_sync >= RECHECK_ACCEPT
+
     def _lip_good(self, s: Signals) -> bool:
         """The packet's own lip sync says the guest's lips follow the voice heard."""
         return s.guest_sync is not None and s.guest_sync >= self.thresholds.sync_accept
@@ -552,6 +561,7 @@ class VoiceGate:
         Leading held packets where another face talks and the guest's face is silent are rule 6
         silence; at most `_PREROLL_PACKETS` before the confirming packet are released.
         """
+        covered = self._covered()
         held = list(self._held)
         self._held.clear()
         last = len(held) - 1
@@ -564,7 +574,7 @@ class VoiceGate:
                 self._silence(outs, h, "silenced_overlap")
             elif i < first:
                 self._silence(outs, h, "silenced_preroll_limit")
-            elif self._lip_vetoed(h):
+            elif self._lip_vetoed(h) and not covered:
                 self._silence(outs, h, "silenced_lip_sync")
             else:
                 self._accept(outs, h, self._reason(h))
