@@ -1511,6 +1511,20 @@ The user clarified: preserve the standing avatar’s warm face/color; correct ex
 - Request: the "Mở kiosk" button should open the browser in fullscreen (F11). `kiosk_manager.open_kiosk` now starts the first Chromium-family browser found (`chromium-browser`, `chromium`, `google-chrome-stable`, `google-chrome`) with `--start-fullscreen`, in its own session so closing the manager keeps the page; with no Chromium it falls back to the default browser (not fullscreen) and the window says so. My call: `--start-fullscreen`, not `--kiosk`, so staff can leave with F11.
 - Tests (`tests/test_kiosk_manager.py`, +2, red before). Checked live with the same command and a temporary profile: CDP reported `windowState: fullscreen`. Not checked: the button inside the real window, or a new window joining the already running kiosk browser (which uses the default profile).
 
+## Staff code prompt temporarily off (TREND_STAFF_PROMPT=off) — 2026-11-09
+
+- User request: temporarily stop asking for the staff code; Settings, "Bật/Tắt micro" and "Bắt đầu nói" are then guarded only by Ctrl+Alt+S (hide/show).
+- `create_app` writes `TREND_STAFF_PROMPT` into the served page (`<meta name="staff-prompt">`); only `off`/`0`/`false`/`no` turn the prompt off, anything else or a missing value keeps it on (also the Vite dev server). `App.staffOnly` skips `StaffUnlock` when it is off (`frontend/src/staffPrompt.ts`). `TREND_STAFF_TOKEN` is unchanged and still guards `/api/staff/*` and saving kiosk timing (that form keeps its own code field).
+- Tests: `tests/test_staff_prompt_page.py` (12), `staffPrompt.test.ts` (2), browser `test_staff_code_browser.py` +5 (prompt off: Settings opens directly, Ctrl+Alt+S still hides/shows, `/api/staff/metrics` still 403); all red before, 25 browser/page tests and 76 frontend tests pass.
+- Live: `TREND_STAFF_PROMPT=off` added to `.runtime/kiosk.env` (not committed); frontend rebuilt and API restarted while the kiosk was free (pid 208165); served page has `content="off"`, `/api/staff/metrics` without a token answers 403. To ask for the code again: delete that line (or set `on`) and restart the API.
+
+## Kiosk starts by itself when the machine boots — 2026-11-09
+
+- Request: after a reboot, run `scripts/kiosk.py start` and open the kiosk page fullscreen, ready for guests.
+- GDM auto-login was already on (`AutomaticLogin=metek`), so an XDG autostart entry is enough (no root, no systemd unit): `scripts/kiosk_autostart.py --install` writes `~/.config/autostart/trend-kiosk-autostart.desktop` (10 s delay); at login it runs the launcher for all services, waits up to 300 s for `/health`, then opens the page with `kiosk_manager.open_kiosk` (Chromium `--start-fullscreen`). A failed start or a slow API still opens the page; each step goes to `.runtime/kiosk-autostart.log`. `--remove` turns it off.
+- My calls: URL `http://127.0.0.1:8080` (the origin whose microphone/camera permission the kiosk browser already has; `localhost` is a different origin and would ask again); autostart rather than a systemd user unit, because the browser needs the graphical session anyway and the services keep the launcher's own process records.
+- Tests: `tests/test_kiosk_autostart.py` (6, red before). Installed on this machine; `desktop-file-validate` ok. Dry run on the live services (browser step replaced): start no-op, API ready, exit 0. Not done: an actual reboot.
+
 ## "Authentication required" (login keyring) after auto-login — 2026-11-09
 
 - Report: a GNOME dialog "The login keyring did not get unlocked when you logged into your computer" on the kiosk screen. Cause (checked): `/etc/gdm/custom.conf` has `AutomaticLogin=metek`, so no password is typed and PAM cannot unlock `login.keyring`; the autostart (`scripts/kiosk_autostart.py` → `kiosk_manager.open_kiosk`) starts Chromium, which looks up "Chromium Safe Storage" in the Secret Service and so asks for the password (that keyring item exists, `login.keyring` changed at the 18:39 login).
@@ -1617,6 +1631,18 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Change, test-first (`tests/test_merchant.py::test_payment_initiation_waits_longer_than_other_merchant_calls`,
   red before): `MerchantClient.initiate` uses `INITIATE_TIMEOUT` = 8 s; every other merchant call keeps 4 s.
   57 merchant/checkout/voucher/card tests pass. Deployed with an API restart while the kiosk was free.
+
+## Launcher records survive a reboot only within the same boot — 2026-11-10
+
+- Report: after the 10:43 reboot the kiosk did not come up. Autostart ran `kiosk.py start`; Visual and Avatar
+  started, but the API record from the previous boot (`{"pid": 3003, "started": "1772"}`) still matched a live
+  process: the boots are so regular that a new process (likely a Visual child) got pid 3003 with the same start
+  tick (17.72 s after boot). The launcher printed "api: running pid 3003" and never started the API; the API log
+  had no line after the 10:42 shutdown.
+- Change, test-first (`tests/test_kiosk_launcher.py`, 2 tests red before): records store the kernel boot id;
+  a record from another boot is never the running service; a record without a boot id is trusted only if it
+  was written after this boot began. 34 launcher/manager/autostart tests pass. The API was started by hand at
+  10:46; autostart then opened the page (attached 10:47:02).
 
 ## C920 exposure: no dynamic frame rate, 50 Hz anti-flicker — 2026-11-11
 
@@ -1914,6 +1940,17 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Still open: lip movement over another voice in a phrase shorter than 1.52 s passes on ASD (user decision); thresholds rest on
   one capture and one evening of staff use; missing ASD with a visible face is unexplained.
 
+## Codex guest reasoning upgraded to medium — 2026-11-12
+
+- User requested upgrading Codex/agent reasoning effort from low to medium.
+- `CodexVoice._create_thread` now sends `model_reasoning_effort: medium`; model remains
+  `gpt-6-luna`, Fast/priority remains disabled and model fallback remains off.
+- Updated the existing thread-configuration regression and current project rules.
+- Verification: `tests/test_av_transport.py` and `tests/test_codex_threads.py`: 20 passed; `git diff --check` clean.
+- Applied: restarted only the owned API service (pid 8786). `/health` and
+  `/api/kiosk/status` return HTTP 200; kiosk enabled, no active guest at verification.
+  Newly created guest threads use medium; response latency was not remeasured.
+
 ## Lip-sync retest read; overlap path now vetoed too (62f8fb9) — 2026-11-12
 
 - Staff retest 09:33–09:43 (speaker inferred from voice/lip-sync scores and what Codex heard; step times not given):
@@ -2154,3 +2191,17 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Not fixed. Candidate (needs the user's go; `trendcoffee/kiosk.py` has another session's uncommitted work): a kiosk
   watchdog — a guest turn open for ~4 s after the last forwarded speech hands the words heard so far to Codex
   (`start_turn`, as `take_over_promise` does), so Trend answers or asks again instead of staying silent.
+
+## Remaining 2026-11-12 work committed (user: "commit to latest code")
+
+- Committed in this order after the voice-order work: guest reasoning effort medium (`4ea6804`); staff buttons hidden on every
+  page load + `TREND_STAFF_PROMPT=off` + compact staff prompt (`be87aad`); METEK logo on the Volt pet + compact layout
+  (`f1a7771`); `docs/workflows/kiosk-project-rules.md` (first tracked here); the rebuilt `trendcoffee/static/` bundle.
+- `tests/test_staff_code_browser.py`: 7 of 32 browser tests failed at random (the same parametrised flow passed for one value
+  and failed for another) because the fixture pressed Ctrl+Alt+S right after `goto`, before React had mounted the shortcut
+  listener. The fixture now waits for `.topbar` / `.assistant-idle` first; 13 passed twice in a row.
+- Left out on purpose: `frontend/public/CLAUDE.md` is an unrelated "Enterprise MCP Platform" document and Vite copies it to
+  `trendcoffee/static/`, so the live kiosk serves it at `/CLAUDE.md` (HTTP 200); it should be deleted or moved out of `public/`.
+  Not committed (not asked): kiosk autostart + launcher changes (`scripts/kiosk.py`, `scripts/kiosk_autostart.py`, their
+  tests, `docs/workflows/kiosk-manager.md`) and the onboarding refresh (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+  `docs/ONBOARDING.md`, `codegraph.json`, `.gitignore`).

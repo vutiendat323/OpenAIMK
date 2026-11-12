@@ -1,0 +1,115 @@
+# Kiosk behavior and operating rules
+
+Read before changing ordering, voice, perception, avatar or kiosk UI behavior.
+The sections below were moved verbatim from the existing root `CLAUDE.md` during
+onboarding on 2026-11-12, preserving project-specific instructions. Subsequent
+dated user decisions are reflected in the rules below.
+Paths in backticks are relative to the repository root.
+
+Read the latest [progress entries](../PROGRESS.md) before applying dated rules;
+later user decisions supersede earlier instructions. In particular, the
+2026-11-11 SyncNet GPU entry records authorization for that trial and removes
+the earlier mandatory no-guest restart check. Historical process IDs, availability
+and test counts describe their recorded runs, not current runtime state.
+
+## Avatar and character decisions
+
+- Avatar: `avatarPlayer.ts` → `/api/avatar` proxy → `ditto_server.py` →
+  `ditto_realtime.py`; mouth generation and video presentation run separately.
+  Read `docs/evals/avatar-opening-limit.md` for current evidence and rollback.
+  Talking head: on 2026-11-02 the user dropped the `Tạo_video…` clip as the Ditto source (its winks and head
+  gestures showed as droopy eyes, torn lips and a bust/full-body framing jump at rest) and chose
+  `output/Female_staff_member_clean_v2.mp4` (new AI-generated near-still clip; the older standing clip is superseded) as both Ditto source and silent rest clip (`source`,
+  `rest_source`, no GPU in silence). Whole-face Ditto only; never paste a mouth over video. See latest `docs/PROGRESS.md`.
+  Use `GLOSSARY.md` terms; make no success claim without measurement; stop before GPU trials.
+- 2D character mode was cancelled by the user on 2026-11-01; do not restore its model path. Its code, assets,
+  tests and scripts are preserved in `output/avatar-quality-review/cancelled-2d/`.
+  On 2026-11-03 the user added a separate code-driven Pet from OpenJarvis. Settings →
+  Nhân vật selects Pet / Avatar 3D (default); turn off the microphone before changing.
+  Pet uses browser Three.js, bypasses AvatarPlayer and `/api/avatar`, and keeps native voice/Fusion.
+  It does not restore the cancelled 2D model path.
+
+## Behavior to preserve
+
+- Voice tone (updated 2026-11-03): warm, friendly-barista tone with light emotion in Vietnamese;
+  2–3 short sentences (~40 words max) for conversation/suggestions; 1–2 friendly sentences (~25 words)
+  after tool results; acknowledgment remains 4–8 words. Locked rules remain: exact QR payment sentence
+  ('Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.' with the order's pickup
+  card, from the tool's `qr_reply`; user decision 2026-11-06; orders without a card keep
+  'Bạn quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
+  2026-11-05): Trend words it naturally (1–2 friendly sentences, may mention the order) only after a
+  tool reports paid; `claim_guard.PAID` recognises free wording;
+  no order confirmation questions before placing; at most two drink names spoken; never claim checkout/payment success before tool verification.
+- Speaker playout (added 2026-11-03): Pet character uses browser WebRTC audio via `SpeakerTrack`
+  (`trendcoffee/speaker.py`) with a steady 20ms clock and ~500ms startup playout buffer to prevent
+  NetEQ time-stretching and concealment inside words. Buffer is corrected only during ≥60ms pauses;
+  speech frames are never skipped or altered. WebSocket PCM fallback is retained. Avatar 3D continues using
+  its existing Ditto WebSocket PCM transport.
+- First short answer (user decision 2026-11-03): released after it ends when it has ≥3 ACCEPT rows,
+  ≥2 of them ASD-confirmed on the guest's face, no other face speaking; once per guest (`FusionPreroll`).
+  Later turns keep the 6-row lock.
+- Short completed customer turns (hello/yes/menu) must not require two seconds of speech.
+  Keep native prompt and role-bearing startup instructions aligned; see
+  `docs/evals/customer-short-speech.md` for verified behavior and cold-start limitations.
+- Keep one captured voice for greeting, conversation and farewell; changes during a
+  guest apply to the next guest. Maple defaults only when no browser preference exists.
+- Voice assets: `frontend/public/voice/` → build → `trendcoffee/static/voice/`.
+  Read the consistency evaluation before preparing clips; context recovery needs no render.
+- Baseline: `gpt-6-luna`, medium reasoning (user decision 2026-11-12; upgraded from low), Fast/priority disabled (user decision 2026-11-03). The user authorized model/
+  configuration trials for latency on 2026-10-24; see `docs/evals/native-input-latency.md`.
+  Preserve AV Fusion speaker ownership and validate a replacement before deploying it.
+- Greeting requires a fresh microphone packet, visual worker readiness and a ready
+  native connection. Preserve the A/V acceptance gate and guest-generation checks.
+- Voice latency work must stay on ChatGPT/Codex native login. The user declined
+  a separate Realtime API/key path on 2026-10-24; do not request API credentials.
+- Keep the complete menu available for reasoning; only real tool results authorize
+  business success. Enforce freshness, backend pricing and guest capability boundaries.
+- Submit a specified order with known fulfillment once; ask only for missing information.
+  Explicit “chọn giúp/chọn cho mình ... mang đi” authorizes selecting a fitting real item
+  and placing it without a second confirmation. Advice-only/view-only stays read-only.
+  Exception (user, 2026-11-12): before a new guest's first order Trend always asks once, in
+  one question, for what is not yet said of fulfillment (tại quán/mang đi) and a drink note,
+  then places the order on the answer; later orders in the session reuse the fulfillment.
+  When the requested order has a pending QR, final speech is only the tool's `qr_reply`
+  (“Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.”). Verified paid status
+  gets a paid answer. Pickup cards: every new order gets card 1–16, rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant
+  order description (no card header on the printed invoice, user decision 2026-11-06); see `docs/superpowers/specs/2026-11-06-vibrating-card-design.md`.
+  See `docs/evals/qr-checkout-flow.md` for the payment contract and fixture evidence.
+  The kiosk itself has the realtime voice say `qr_reply` (`append_speech`) when the tool returns
+  (2026-11-10); Codex still ends with qr_reply and the voice's repeat is stopped (`QR_REPEAT_WINDOW`).
+  Keep QR inline and stable checkout IDs on retries; preserve per-cup and whole-order notes.
+- QR presence does not prove payment. Tests/probes use fixtures without real merchant
+  orders, payment actions or printer jobs.
+- Separate early speech, useful-result latency, prepared-call handoff and cold startup
+  measurements. Passing fixtures do not establish physical acoustic performance.
+- Preserve the warm source appearance; the bounded mouth opening is not yet
+  visually accepted. Distinguish displayed FPS, generated mouth FPS and changed-pose
+  rate; latest RTC trials did not reach the 15–20 generated FPS target.
+- Kiosk UI & popup: Fullscreen idle assistant when inactive; General settings uses Radix Select.
+  Product details open in a viewport-fitted popup (KFC style) sourced from synchronized public
+  catalog; show real description/options, uppercase pill chips, localized quantity (VI: Số lượng,
+  EN: Quantity), and close X only (no back button, no category badge, no synthetic notes).
+- Keep requested UI changes in the existing kiosk. The checkout dock stays full width;
+  cart and checkout results remain in the sidebar. Build frontend changes before viewing them.
+
+## Voice gate (2026-11-11, live on the kiosk)
+
+- `trendcoffee/voice_gate.py` (pure per-80 ms-packet decision core), `gate_session.py` (driver, TSE, logs), `vad.py`
+  (Silero), wired in `av_worker.py` / `av_transport.py` / `kiosk.py`. Design, plan and 6 rules:
+  `docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md`, `docs/superpowers/plans/2026-11-11-kiosk-voice-gate.md`.
+- Switch: `TREND_VOICE_GATE=gate` in `.runtime/kiosk.env` (default `fusion`). To roll back, delete the line, then
+  `scripts/kiosk.py stop --service api` and `start --service api`. Never restart while `session_active` is true
+  (`curl -s http://127.0.0.1:8080/api/kiosk/status`). `TREND_VOICE_GATE_CAPTURE` stays off while real guests are served.
+- User decisions: rule 2 holds every utterance until the voiceprint exists; never make the guest repeat on overlap;
+  TSE (BSRNN) only for overlaps; keep Visual/ASD/TitaNet/BSRNN, no Sortformer, no AV-SepFormer for now.
+- Rule 3 changed 2026-11-11 (user decision, commit 7f7ac98): with a voiceprint, lip movement (ASD) alone does not open
+  an utterance; the onset waits for a voice score on ≥ 12 speech packets of a phrase; short words pass on ASD after the
+  phrase ends; `voice_reject` 0.35. Barge-in onsets wait for the score too (34c0355). Open: lip bug remains before the
+  voiceprint exists; ASD goes missing with a visible face. See the latest `docs/PROGRESS.md`.
+- Lip sync (2026-11-11, 72e10cb): Visual runs SyncNet beside Light-ASD (`.runtime/models/syncnet_v2.model`, weights'
+  licence unstated, accepted by the user). The gate vetoes ASD-only audio below lip sync 2.5 (was 3.0; user, 2026-11-12) and
+  enrols the voiceprint only from packets ≥ 2.5; `voice_reject` is 0.25 and lips moving with low lip
+  sync start a 10 s ASD distrust (2026-11-12); voice-score decisions and phrases < 1.52 s are unchanged. Off: `TREND_LIP_SYNC=0`.
+- Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
+  root `.venv` lacks numpy/cv2/torch (13 collection errors), `Visual/.venv/bin/python` has them. Run from the tree you edit.
+
