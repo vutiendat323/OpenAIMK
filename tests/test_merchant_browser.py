@@ -93,6 +93,8 @@ def test_browser_multi_drink_checkout_shows_merchant_image_then_paid(
                 expect(image).to_be_in_viewport()
                 expect(image).to_have_attribute("src", IMAGE)
                 assert image.evaluate("image => image.complete && image.naturalWidth > 0")
+                # Under the order code: how it is served (2026-11-12, user request).
+                expect(result.locator(".payment-order-place")).to_have_text("Mang đi")
                 assert (
                     sum(
                         method == "POST" and url.endswith("/api/checkout")

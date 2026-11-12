@@ -1,7 +1,8 @@
 import { usePreferences } from '../usePreferences'
 import { useEffect, useState } from 'react'
 import { api, money } from '../api'
-import type { Payment } from '../types'
+import { orderPlace } from '../orderPlace'
+import type { Fulfillment, Payment } from '../types'
 import { shownCard } from '../vibratingCard'
 import { Button } from './ui/button'
 
@@ -24,12 +25,16 @@ export function PaymentQr({
   initialPayment,
   variant = 'default',
   card,
+  fulfillment,
+  tableLabel,
 }: {
   token: string
   orderId?: string
   initialPayment?: Payment
   variant?: 'default' | 'checkout'
   card?: number
+  fulfillment?: Fulfillment
+  tableLabel?: string | null
 }) {
   const { t } = usePreferences()
   const [payment, setPayment] = useState<Payment | null>(initialPayment || null)
@@ -82,6 +87,7 @@ export function PaymentQr({
     : null
   const status = payment?.status === 'pending' && remaining === 0 ? 'expired' : payment?.status
   const pickupCard = shownCard(card, payment, status ?? '')
+  const place = orderPlace(fulfillment, tableLabel, t)
   return (
     <section
       className={`payment-qr${status === 'order_required' ? ' payment-qr-empty' : ''}`}
@@ -117,6 +123,7 @@ export function PaymentQr({
           {payment.merchant_order_id}
         </small>
       )}
+      {place && <small className="payment-order-place">{place}</small>}
       {status !== 'pending' && (
         <p>{t(status ? labels[status] || 'Đang chờ thông tin từ quán.' : 'Đang lấy QR…')}</p>
       )}

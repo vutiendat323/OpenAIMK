@@ -5525,7 +5525,8 @@ p {
   overflow-wrap: anywhere;
 }
 .simple-kiosk .checkout-result .payment-expiry,
-.simple-kiosk .checkout-result .payment-order-id {
+.simple-kiosk .checkout-result .payment-order-id,
+.simple-kiosk .checkout-result .payment-order-place {
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
