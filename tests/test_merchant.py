@@ -427,3 +427,22 @@ def test_payment_initiation_waits_longer_than_other_merchant_calls(monkeypatch):
     api.initiate(order)
     api.fetch(order)
     assert seen == [8, 4], "initiate waits 8 s; other calls keep 4 s"
+
+
+def test_a_rejection_logs_the_merchant_status_and_reason(caplog):
+    """2026-11-12 11:08 and 11:19: two orders were rejected and only "merchant_rejected" was
+    kept; the merchant's HTTP status and message were dropped, so the reason was lost."""
+    from trendcoffee.merchant import MerchantClient, MerchantError
+
+    reason = '{"message": "Variant out of stock",\n "code": "OUT_OF_STOCK"}' + " pad" * 200
+    client = MerchantClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, text=reason))
+    )
+    with caplog.at_level("WARNING", logger="trendcoffee.merchant"):
+        with pytest.raises(MerchantError) as raised:
+            client._request("POST", "/orders/public", {"orderItems": []})
+    assert raised.value.code == "merchant_rejected" and not raised.value.uncertain
+    message = caplog.text
+    assert "POST /orders/public" in message and "HTTP 400" in message
+    assert '"message": "Variant out of stock", "code": "OUT_OF_STOCK"' in message
+    assert len(caplog.records[-1].getMessage()) < 400, "the reason is cut short"

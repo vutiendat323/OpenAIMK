@@ -1,6 +1,7 @@
 """Trend Coffee's published guest checkout contract; never manufactures payment QR data."""
 
 import base64
+import logging
 import os
 import re
 import time
@@ -98,6 +99,7 @@ def table_key(label):
 
 
 INITIATE_TIMEOUT = 8  # seconds; payment initiation is the slow merchant step (1.5-4.2 s seen)
+REJECTION_LOG_CHARS = 300  # of the merchant's error body kept in the log
 
 
 class MerchantClient:
@@ -174,6 +176,25 @@ class MerchantClient:
             ) as client:
                 with client.stream(method, BASE + path, json=data) as response:
                     if not 200 <= response.status_code < 300:
+                        # The merchant's own reason, cut short on one line (2026-11-12: two
+                        # rejected orders kept only "merchant_rejected").
+                        head = b""
+                        try:
+                            for chunk in response.iter_bytes():
+                                head += chunk
+                                if len(head) >= REJECTION_LOG_CHARS:
+                                    break
+                        except httpx.HTTPError:
+                            pass  # the log must not turn a rejection into "unreachable"
+                        reason = " ".join(head.decode("utf-8", "replace").split())
+                        logging.getLogger(__name__).warning(
+                            "Merchant %s %s rejected at %s with HTTP %d: %s",
+                            method,
+                            path,
+                            time.strftime("%H:%M:%S"),
+                            response.status_code,
+                            reason[:REJECTION_LOG_CHARS],
+                        )
                         raise MerchantError(
                             "merchant_rejected", uncertain=response.status_code >= 500
                         )
