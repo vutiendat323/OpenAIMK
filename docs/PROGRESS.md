@@ -2202,6 +2202,5 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   listener. The fixture now waits for `.topbar` / `.assistant-idle` first; 13 passed twice in a row.
 - Left out on purpose: `frontend/public/CLAUDE.md` is an unrelated "Enterprise MCP Platform" document and Vite copies it to
   `trendcoffee/static/`, so the live kiosk serves it at `/CLAUDE.md` (HTTP 200); it should be deleted or moved out of `public/`.
-  Not committed (not asked): kiosk autostart + launcher changes (`scripts/kiosk.py`, `scripts/kiosk_autostart.py`, their
-  tests, `docs/workflows/kiosk-manager.md`) and the onboarding refresh (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
-  `docs/ONBOARDING.md`, `codegraph.json`, `.gitignore`).
+  Committed afterwards at the user's request: kiosk autostart + launcher boot-id (`b5a8217`) and the onboarding refresh
+  (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `docs/ONBOARDING.md`, `codegraph.json`, `.gitignore`).
