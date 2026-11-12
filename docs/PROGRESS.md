@@ -2251,3 +2251,123 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   reproduced; whether the voice speaks Codex's answer while its guest turn is open is unknown until a live test.
 - Checks: root suite 824 passed, 9 skipped, 1 xfailed, 13 environment collection errors (same 13); ruff check and format clean.
   API restarted (pid 285678). To read after a live test: `rg "stayed open" .runtime/kiosk-api.log`.
+
+## Kiosk voice-layer config vs the Codex CLI default (A/B, synthetic speech) — 2026-11-12
+
+- User: voice works smoothly in Codex CLI / desktop / chat but not on the kiosk; compare the kiosk config with the CLI's.
+- CLI config (Codex source at `rust-v0.167.2`, `tui/src/chatwidget/realtime.rs`, read through a web fetch): the TUI sends only
+  the thread id and an SDP offer on the active thread, V3, voice from config; no prompt (so Codex's own `BACKEND_PROMPT`,
+  "You are Codex, an OpenAI general-purpose agentic assistant"), no initial items, no handoff mode, no ack filler.
+  The kiosk sets `prompt` + `initialItems` (`VOICE_INSTRUCTIONS`), `realtimeStartInstructions`, `includeStartupContext: false`,
+  `delegationAckFiller: true`, `codexResponseHandoffMode: "commentary"`.
+- Harness `output/voice-config-ab-2026-11-12/ab_voice.py`: the same Codex thread for both (kiosk `INSTRUCTIONS`, the real menu
+  from a copy of the database, kiosk tool schemas); tools answer from a fixed fixture (no merchant, order or printer); only the
+  `thread/realtime/start` parameters differ (A = kiosk, B = CLI). Script, espeak-ng Vietnamese: "Cho mình xem thực đơn" →
+  "Cho mình một ly cam tươi" → "Mang đi, không có ghi chú" → "Đơn của mình thanh toán chưa". Runs interleaved A,B,A,B,A,B;
+  errors counted with the kiosk's own `ClaimGuard` / `promises` / `wrong_card`. Results in `ab-results/`.
+
+  | | A kiosk | B CLI default |
+  |---|---|---|
+  | guest requests handed to Codex (turn or tool within −3…+10 s) | 7 / 12 | 11 / 12 |
+  | "show the menu" handed over | 0 / 3 (run 5 said "Menu đã mở…" with no tool) | 3 / 3 |
+  | results stated with no tool (`ClaimGuard`) | 2 (+1 the regex missed: "đã đổi đơn sang mang đi", run 1) | 0 |
+  | order placed | 2 / 3 | 3 / 3 |
+  | first sentence heard right ("thực đơn") | 3 / 3 | 0 / 3 ("chụp chân", "tụi tôi", "chụp đơn") |
+  | tone | "Dạ … ạ" | "Ok", "Ừ", no "Dạ" |
+  | reply start after the guest's transcript | 0.01–0.51 s | 0.01–0.57 s |
+
+  B's errors: run 6 answered "cam tươi" with "Bạn muốn mình gọi hay tự làm?" (not handed over), and after the order was
+  placed said "Mình chưa thấy xác nhận đặt hàng" (wrong relay). In B Codex starts its turn ~0.4 s before the guest's transcript
+  ends: the voice hands every guest turn over; in A the voice decides, and it kept the menu request to itself every time.
+- Reading: 3 sessions per side, synthetic voice, fixture tools: a signal, not a measurement of the kiosk. The kiosk voice
+  settings make the voice answer by itself more often (the errors the guards catch live); the CLI default delegates almost
+  everything but hears the first Vietnamese words worse and loses the kiosk's tone. Which kiosk setting causes the
+  non-delegation is not isolated yet (prompt vs ack filler vs handoff mode). Nothing in the kiosk was changed.
+- Follow-up, user: "chạy C1 và C2" (results `ab-results-c/`, same script and fixture, interleaved C1,C2 ×3). C1 = the kiosk
+  parameters without `delegationAckFiller` and `codexResponseHandoffMode` (checked by capturing the real request: only those two
+  keys differ). C2 = the CLI parameters plus a short café `prompt` (Vietnamese, "Dạ … ạ", hand every request to Codex), no
+  initial items, startup context left at its default.
+
+  | | A kiosk | C1 kiosk − filler/handoff | B CLI | C2 CLI + short prompt |
+  |---|---|---|---|---|
+  | requests handed to Codex | 7 / 12 | 8 / 12 (0, 4, 4) | 11 / 12 | 9 / 12 (4, 3, 2) |
+  | menu actually shown (`kiosk_menu`) | 0 / 3 | 2 / 3 | 2 / 3 | 1 / 3 |
+  | results with no tool (`ClaimGuard`) | 2 (+1 missed) | 0 | 0 | 0 |
+  | order placed | 2 / 3 | 2 / 3 | 3 / 3 | 2 / 3 |
+  | first sentence heard right | 3 / 3 | 3 / 3 | 0 / 3 | 0 / 3 |
+  | acted as a general assistant | no | no | no | 2 / 3 ("tìm công thức pha hay chỗ gần đây đặt mua?") |
+  | tone | Dạ … ạ | Dạ … ạ | Ok / Ừ | Ok / Được |
+
+- C1 run 1 handed nothing to Codex for the whole session (menu, drink, fulfillment, payment): Trend said "Dạ, để mình mở thực
+  đơn cho bạn ngay nhé", "Dạ, mình thêm vào ngay đây ạ", "Dạ, mình ghi nhận mang đi…" and nothing happened. The kiosk's
+  `claim_guard.promises` returns False for all four of those sentences, so `take_over_promise` would not have fired on the
+  kiosk either: a silent failure the guards do not catch.
+- `VOICE_INSTRUCTIONS` (645 words) already says, many times, to delegate every actionable request first; the voice still skipped
+  delegation in 9 of 24 requests with the kiosk prompt (A + C1), against 1 of 12 with Codex's own prompt (B). The kiosk prompt
+  text is not the lever that makes the voice delegate.
+- Hearing: with the kiosk prompt + initial items + no startup context (A, C1) "thực đơn" was heard 6 / 6; with no initial items
+  (B, C2) 0 / 6, even with the menu words named in C2's prompt. Not isolated whether the initial items or the startup context do it.
+- Fixture caveat: "chưa nhận được xác nhận đơn" replies (B run 6, C1 run 5) followed a `kiosk_progress` call that the fixture
+  answers only with `{"ok": true}`; not counted as voice errors.
+- 12 sessions in all, synthetic voice: signals, not kiosk measurements. No configuration tested is good on every row.
+
+## The kiosk voice now starts the Codex CLI way plus a short prompt (C2) — 2026-11-12
+
+- User decision after the table above: "apply 'CLI + prompt ngắn' to improve agent".
+- `trendcoffee/codex_voice.py`: `VOICE_INSTRUCTIONS` (645 words) replaced by `VOICE_PROMPT` (118 words, byte-identical to the
+  tested C2 prompt). Both transports (`start_voice` WebRTC, `start_audio` websocket) send `_voice_start()`: `outputModality`,
+  `version: v3`, voice, `prompt`. Removed: `initialItems`, `delegationAckFiller`, `codexResponseHandoffMode`,
+  `includeStartupContext: false`, `realtimeStartInstructions`. Codex's thread `INSTRUCTIONS`, tools and catalog are unchanged.
+- Tests first: `tests/test_voice_start_policy.py` rewritten (both transports start the CLI way with the short prompt; the prompt
+  hands every request to Codex, claims nothing, stays under 150 words), `tests/test_av_transport.py` expects the CLI defaults
+  (both red, then green). Voice-only assertions on `VOICE_INSTRUCTIONS` in `tests/test_voice_tone.py` /
+  `tests/test_voice_checkout.py` were dropped (the voice no longer gets that text); their `INSTRUCTIONS` halves stay.
+  `tests/test_menu_reasoning.py` now checks the voice parameters carry no menu ids.
+- One more real-Codex session with the production code (C2): "Cho mình xem chỗ này" (for "thực đơn"), "cho mình một ly cà ph ê"
+  (for "cam tươi"), the drink request not handed to Codex (the voice asked about tables), no order placed, tone "Ừ / OK".
+  C2 over 4 sessions: requests handed over 12 / 16, orders placed 2 / 4, first sentence heard right 0 / 4.
+- `tests/test_kiosk_socket.py` fails about 1 run in 10 (`CancelledError` in the TestClient), the same rate on a clean `HEAD`
+  worktree (1 / 10) as with these changes (1 / 10): an older flaky test, not caused here.
+- Checks: root suite 821 passed, 9 skipped, 1 xfailed, 13 environment collection errors; ruff check and format clean.
+- Roll back (to the long voice prompt of before 2026-11-12): `git revert` the commit that holds this entry and restart the API.
+- Live test 15:50:33–15:52:00 (user "xong", rollout `01a1cef3-9880`): 7 guest turns, **none handed to Codex** (no delegation in
+  the rollout), so no menu, cart or order. The voice acted as a language tutor: guest "Cho mình một trà vải đào mang đi" →
+  "Câu đó ổn rồi, rõ ràng và lịch sự. Bạn cứ dùng y như vậy là được."; guest: "Xong rồi nói nhiều vậy". First words heard as
+  "Nhưng mà 1mét cho cô có". The six "reply audio … not played" lines are the old diagnostic that fires on most turns.
+- Reading (user: Codex CLI/desktop is smooth because the model is trained with that harness): `prompt` replaces Codex's own
+  realtime prompt (`BACKEND_PROMPT`), and with it the delegation behaviour the voice model is trained on. B kept it and handed
+  11 / 12 requests over; C2 and the live test replaced it. Next trial E keeps Codex's prompt and gives the café text as an initial
+  item only (`includeStartupContext: false`).
+
+## E replaces C2 on the kiosk: Codex's own voice prompt kept, café text as an initial item — 2026-11-12
+
+- E, 3 synthetic sessions (`output/voice-config-ab-2026-11-12/ab-results-e/`): requests handed to Codex 12 / 12, orders placed
+  3 / 3, results with no tool 0, first sentence heard right ("thực đơn") 3 / 3, tone "Dạ … ạ". One reply after the order said
+  "đã ghi nhận 1 ly cam tươi mang đi" instead of the QR sentence (run 2).
+
+  | | A old kiosk | B CLI | C1 | C2 (live 0/7) | **E** |
+  |---|---|---|---|---|---|
+  | handed to Codex | 7/12 | 11/12 | 8/12 | 9/12 | **12/12** |
+  | orders placed | 2/3 | 3/3 | 2/3 | 2/3 | **3/3** |
+  | first words heard right | 3/3 | 0/3 | 3/3 | 0/3 | **3/3** |
+  | results with no tool | 2 | 0 | 0 | 0 | **0** |
+
+- User: "thay C2 bằng E trên kiosk". Test first: `tests/test_voice_start_policy.py` now requires both transports to send no
+  `prompt`, `includeStartupContext: false` and `initialItems = [developer VOICE_CONTEXT]` (red, then green);
+  `tests/test_av_transport.py` and `tests/test_menu_reasoning.py` follow. `VOICE_PROMPT` renamed `VOICE_CONTEXT` (same 118
+  words). `docs/workflows/kiosk-voice.md` updated.
+- Still synthetic and 3 sessions: the live test decides. Watch for: a reply that gives the order without the QR sentence, the
+  voice calling itself "Codex" (Codex's own prompt names it so), first words misheard.
+- Live test with E (API pid 327462; user "xong"; rollouts `01a1cefe-bc64`, `01a1ceff-7d2e`, `01a1cf00-f825`, 16:02:44–16:06:38):
+  3 guest sessions, 9 guest turns, **8 handed to Codex** (the 9th is the mid-work change of mind under "Not handled" below; an
+  earlier note here and in the chat said "10 of 10", a miscount found on re-counting the rollouts; Codex's task started 0.2–0.5 s around the end of the guest's
+  transcript), **3 / 3 orders placed** through the merchant (16:03:14, 16:04:26, 16:06:29), each QR sentence relayed with the
+  right card. Handled: two-item orders, a "tiramisu" choice question, notes ("bỏ ít đá", "matcha latte ít đường"), a quantity
+  correction (1 latte, 2 matcha latte), table 57. Heard right: "matcha coco", "bánh lạnh, một tiramisu", "2 latte với lại 1
+  matcha latte". No kiosk guard fired (no unbacked result, unkept promise or wrong card); no "stayed open" watchdog line.
+  For comparison, the old configuration's live session 15:01–15:04 had 2 unbacked results, 1 wrong card, 1 unkept promise.
+- Not handled: "Mình đổi ý rồi ạ, mình muốn ngồi tại quán" (16:03:49, said while Codex worked) got no hand-over of its own;
+  Codex's next reply asked "mang đi hay tại quán" again and the guest repeated it. The "reply audio … not played" diagnostic
+  fired 7 times (the old noisy line). The voice did not call itself Codex.
+- All three test orders got card 12: by design (a card moves on only past a paid order, `service.py` `_next_card`); the three
+  orders were not paid.

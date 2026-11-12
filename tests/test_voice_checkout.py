@@ -352,7 +352,7 @@ def test_checkout_and_payment_results_carry_the_exact_qr_reply(catalog):
 def test_a_new_guest_is_always_asked_how_it_is_served_and_for_a_note():
     """User request 2026-11-12: every new guest (one conversation) is asked, before the first
     order is placed, whether it is tại quán or mang đi and whether the drinks have a note."""
-    from trendcoffee.codex_voice import INSTRUCTIONS, VOICE_INSTRUCTIONS
+    from trendcoffee.codex_voice import INSTRUCTIONS
 
     flat = " ".join(INSTRUCTIONS.split())
     assert "FIRST ORDER OF A NEW GUEST" in flat
@@ -362,8 +362,6 @@ def test_a_new_guest_is_always_asked_how_it_is_served_and_for_a_note():
     assert "never ask the note question again in this conversation" in flat.lower()
     assert "call kiosk_checkout with the requested lines and hold=true" in flat
     assert "kiosk_menu(item_ids=[...]) so they stay on screen" not in flat, "the cart shows them"
-    voice = " ".join(VOICE_INSTRUCTIONS.split())
-    assert "fulfillment and note answers" in voice
 
 
 @pytest.mark.parametrize("fulfillment", [None, "takeaway"])

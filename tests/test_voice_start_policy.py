@@ -1,14 +1,31 @@
-"""Both native transports must use one policy for short spoken customer turns."""
+"""Both native transports keep Codex's own realtime voice prompt and add the café context as an
+initial item.
+
+2026-11-12, A/B on synthetic speech (output/voice-config-ab-2026-11-12) and one live test: the
+Codex CLI pattern (thread id, transport, V3, voice; Codex's own prompt) handed 11 of 12 guest
+requests to Codex, the kiosk's long voice prompt 7 of 12. Replacing Codex's prompt with a short
+café `prompt` (C2) lost the trained delegation: live, 0 of 7 guest turns were handed over and the
+voice coached the guest's wording. Keeping Codex's prompt and giving the same café text as an
+initial item, with no startup context (E), is the user's choice ("thay C2 bằng E trên kiosk").
+"""
 
 import asyncio
 
-from trendcoffee.codex_voice import CodexVoice
+from trendcoffee.codex_voice import VOICE_CONTEXT, CodexVoice
+
+LEFT_TO_CODEX = (
+    "prompt",
+    "delegationAckFiller",
+    "codexResponseHandoffMode",
+    "realtimeStartInstructions",
+)
 
 
-def test_role_bearing_startup_item_cannot_override_the_current_voice_policy():
+def test_both_transports_keep_codex_prompt_and_add_the_cafe_context_as_an_initial_item():
     async def run():
         voice = CodexVoice(".")
         voice.callbacks["fixture"] = (None, None)
+        voice.voice = "maple"
         sent = []
 
         async def request(method, params, **kwargs):
@@ -24,8 +41,20 @@ def test_role_bearing_startup_item_cannot_override_the_current_voice_policy():
         await voice.start_voice("fixture", "fixture-offer")
         assert len(sent) == 2
         for params in sent:
-            assert params.get("initialItems") == [
-                {"role": "developer", "text": params["prompt"]}
-            ], "startup conversation carries a stale/different voice policy"
+            assert params["initialItems"] == [{"role": "developer", "text": VOICE_CONTEXT}]
+            assert params["includeStartupContext"] is False
+            assert params["version"] == "v3" and params["outputModality"] == "audio"
+            assert params["voice"] == "maple"
+            for key in LEFT_TO_CODEX:
+                assert key not in params, f"{key}: Codex's own default (a prompt replaces its own)"
 
     asyncio.run(run())
+
+
+def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
+    flat = " ".join(VOICE_CONTEXT.split())
+    assert "hand every guest request to Codex right away" in flat
+    assert "Never say that something was shown, added, ordered or paid unless Codex said so" in flat
+    assert "relay its answer in your own words without adding facts" in flat
+    assert "Speak Vietnamese" in flat and '"Dạ"' in flat
+    assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"

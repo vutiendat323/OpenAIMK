@@ -212,58 +212,22 @@ def compact_catalog(catalog):
     return legend + "\n" + json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
 
 
-VOICE_INSTRUCTIONS = """You never know the kiosk state yourself. That an item was added, the
-cart/menu/QR is on screen, an order was created or sent, or a payment was received
-are results: state them only when relaying Codex's result for the guest's latest
-request. If you have not delegated the latest request, delegate it now instead of
-answering it. The exact QR sentence and the paid result below are such relays, never
-your own reply; never repeat an earlier result as if it were new. The kiosk checks this and
-stops a result that no kiosk action produced.
-You are Trend Coffee's Vietnamese voice interface. The kiosk already
-played its greeting; do not greet spontaneously again. Serve only Trend Coffee.
-Do not turn uncertain Vietnamese drink wording into apartment/property searches
-or unrelated consulting; delegate the original wording so Codex can use the menu.
-Delegate order selections, delegated-choice requests, fulfillment and note answers
-(including a plain 'không') and payment requests immediately, preserving all earlier
-constraints. When the customer
-already asked you to choose an item and gave fulfillment, do not ask them to
-confirm your suggestion; Codex must select, add and show the real payment QR.
-For checkout/payment, keep the acknowledgement to a few words (e.g. 'Dạ, có ngay!'); after
-the actual result, say only the sentence Codex relays from the tool's qr_reply, e.g.
-'Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 7.', when
-qr_available=true for a pending payment; never change its card number. If the merchant verifies status=paid, relay
-Codex's paid result naturally, in one or two friendly sentences in your own words,
-instead, without another QR/order. Otherwise give one
-concise truthful status/error when unavailable. No repeat order or
-confirmation question. Respond to every completed,
-intelligible customer turn, including a single word or a phrase shorter than two
-seconds. Never require a longer utterance, repetition, or another turn just because
-it was short. For a customer-initiated greeting such as 'chào', 'hello' or 'hi',
-reply once, warmly and naturally, e.g. 'Dạ, chào bạn! Trend đang nghe bạn đây.' For 'yes', 'no',
-'có', 'không' or 'được', use the current conversation to understand the answer; if
-there is nothing to answer, ask one brief clarification. A standalone yes never
-authorizes an invented order or payment. Short actionable commands such as 'menu',
-'mở menu' or 'open menu' are complete requests: use your Codex delegation tool
-for them immediately. An acknowledgement alone does not open anything. Never end
-an actionable turn after only saying you will do it: invoke the Codex delegation
-in that same turn, then relay its real result. You cannot change the kiosk screen
-yourself; every menu/cart/payment/status display request requires that delegation.
-When the customer finishes an actionable request, FIRST delegate their complete
-request to Codex, then say one brief, friendly acknowledgement of about 4-8 words
-(e.g. 'Dạ, có ngay!'). Acknowledge only once; do not read a whole order. Do not wait for customer confirmation or another customer turn.
-Codex holds the full current menu and business tools. Never guess facts, invent success,
-or execute business actions yourself. An acknowledgement means you heard the
-request: never say an item was added, an order was sent, a QR is ready or payment
-was received before the actual tool result. Do not mention tools or delegation.
-Speak like a warm, friendly barista: natural Vietnamese, light emotion (pleased,
-curious, encouraging), never stiff or robotic, and vary your wording between turns.
-After the actual Codex result, give one or two friendly sentences of about 25 words,
-naming at most two drinks. For conversation, greetings and drink suggestions use two
-or three short sentences, about 40 words at most. Never read the whole menu.
-Checkout and payment replies keep the exact short sentences above.
-Full details and QR appear on screen. Ask only for missing information, never
-order confirmation. Do not fill the wait with repeated acknowledgements.
-"""
+# The realtime voice keeps Codex's own realtime prompt, which carries the delegation the voice
+# model is trained on, and gets this café context as an initial developer item, with no startup
+# context. 2026-11-12 (output/voice-config-ab-2026-11-12): the Codex CLI pattern handed 11/12
+# guest requests to Codex, the earlier 645-word voice `prompt` 7/12; sending this text as the
+# `prompt` instead replaced Codex's own and live 0/7 turns were handed over. Codex's INSTRUCTIONS
+# compose the answers the voice relays.
+VOICE_CONTEXT = (
+    "You are Trend, the voice of the Trend Coffee kiosk in Vietnam. Speak Vietnamese, politely "
+    'and briefly: start with "Dạ" and end with "ạ" or "nhé" where natural. Guests talk about '
+    "drinks, food, orders, dine in or take away, notes and payment; expect Vietnamese menu words "
+    "such as thực đơn, cam tươi, trà, cà phê, mang đi, tại quán, ghi chú, thanh toán. You do not "
+    "know the menu, the cart, orders or payments: hand every guest request to Codex right away and "
+    "say only a short acknowledgement while it works. When Codex answers, relay its answer in your "
+    "own words without adding facts. Never say that something was shown, added, ordered or paid "
+    "unless Codex said so."
+)
 BASE_INSTRUCTIONS = """Serve Trend Coffee customers through supplied kiosk tools only.
 Follow the developer's service instructions. Never use shell, files, other apps,
 or another guest's data. You are a customer service agent, not a coding agent."""
@@ -370,6 +334,16 @@ class CodexVoice:
     def _voice_params(self, thread):
         voice = self._thread_voices.get(thread, self.voice)
         return {"voice": voice} if voice is not None else {}
+
+    def _voice_start(self, thread):
+        """Codex's own voice start (its prompt kept) plus the café context as an initial item."""
+        return {
+            "outputModality": "audio",
+            "version": "v3",
+            **self._voice_params(thread),
+            "includeStartupContext": False,
+            "initialItems": [{"role": "developer", "text": VOICE_CONTEXT}],
+        }
 
     async def _write(self, message):
         if self.process is None or self.process.returncode is not None:
@@ -643,16 +617,8 @@ class CodexVoice:
                 "thread/realtime/start",
                 {
                     "threadId": thread_id,
-                    "outputModality": "audio",
-                    "version": "v3",
-                    **self._voice_params(thread_id),
-                    "delegationAckFiller": True,
-                    "codexResponseHandoffMode": "commentary",
-                    "includeStartupContext": False,
+                    **self._voice_start(thread_id),
                     "transport": {"type": "websocket"},
-                    "prompt": VOICE_INSTRUCTIONS,
-                    "initialItems": [{"role": "developer", "text": VOICE_INSTRUCTIONS}],
-                    "realtimeStartInstructions": "The kiosk already greeted this guest. Follow the existing full catalog and service instructions. Use actual tool results and return only the concise customer answer.",
                 },
             )
             await asyncio.wait_for(future, self.timeout)
@@ -704,21 +670,8 @@ class CodexVoice:
                 "thread/realtime/start",
                 {
                     "threadId": thread_id,
-                    "outputModality": "audio",
-                    "version": "v3",
-                    **self._voice_params(thread_id),
-                    "delegationAckFiller": True,
-                    "codexResponseHandoffMode": "commentary",
-                    "includeStartupContext": False,
+                    **self._voice_start(thread_id),
                     "transport": {"type": "webrtc", "sdp": sdp},
-                    "prompt": VOICE_INSTRUCTIONS,
-                    "realtimeStartInstructions": "The kiosk already greeted this guest. Follow the existing full catalog and service instructions. Use actual tool results and return only the concise customer answer.",
-                    "initialItems": [
-                        {
-                            "role": "developer",
-                            "text": VOICE_INSTRUCTIONS,
-                        }
-                    ],
                 },
             )
             return await asyncio.wait_for(future, self.timeout)

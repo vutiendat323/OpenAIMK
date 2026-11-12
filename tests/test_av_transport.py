@@ -49,8 +49,8 @@ def test_native_voice_uses_filtered_pcm_transport():
         native.request = request
         await native.start_audio("thread")
         assert sent[0][1]["transport"] == {"type": "websocket"}
-        assert sent[0][1]["delegationAckFiller"] is True
-        assert sent[0][1]["codexResponseHandoffMode"] == "commentary"
+        for key in ("delegationAckFiller", "codexResponseHandoffMode", "prompt"):
+            assert key not in sent[0][1], f"{key}: Codex's own default applies (2026-11-12 A/B)"
         assert sent[0][1]["includeStartupContext"] is False
         await native.append_audio("thread", b"\x01\x00" * 1280)
         method, params = sent[-1]
@@ -60,8 +60,7 @@ def test_native_voice_uses_filtered_pcm_transport():
         assert await native.start_voice("thread", "fixture-offer") == "fixture-answer"
         params = sent[-1][1]
         assert params["transport"] == {"type": "webrtc", "sdp": "fixture-offer"}
-        assert params["delegationAckFiller"] is True
-        assert params["codexResponseHandoffMode"] == "commentary"
+        assert "delegationAckFiller" not in params and "codexResponseHandoffMode" not in params
 
     asyncio.run(run())
 

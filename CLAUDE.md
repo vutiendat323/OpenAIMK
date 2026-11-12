@@ -22,6 +22,10 @@
 - HTTP (`api.py`), MCP (`mcp_server.py`) and voice (`kiosk.py`) share `Service`/`Store`.
 - `codex_voice.py` and `native_peer.py` implement native voice; `av_transport.py` and
   workers integrate local `Audio/`, `Visual/` and `Metric3D/` environments.
+- Voice start (2026-11-12): `codex_voice.py` keeps Codex's own realtime prompt and adds `VOICE_CONTEXT`
+  as one `initialItems` entry; a `prompt` parameter replaces Codex's and lost delegation live.
+  Evidence: `docs/workflows/kiosk-voice.md` (protocol section), `output/voice-config-ab-2026-11-12/`.
+  `kiosk.py` `watch_open_turn` hands the words of a guest turn the native voice left open to Codex.
 - `merchant.py`, `invoices.py`, `printer.py` handle merchant checkout and official invoices.
 - `scripts/kiosk.py` manages recorded owned processes; `.runtime/` holds local state.
 - Before changing ordering, voice, perception, avatar or kiosk UI behavior, read
@@ -37,7 +41,8 @@
   100 columns. Follow existing async cleanup and guest-generation checks.
 - Root tests: `.venv/bin/python -m pytest -q`; focused tests live in `tests/test_*.py`.
   The 2026-11-11 progress records missing root ML dependencies causing collection errors;
-  see `docs/ONBOARDING.md` before interpreting a full-suite result.
+  see `docs/ONBOARDING.md` before interpreting a full-suite result (2026-11-12: 821 passed,
+  13 collection errors; `tests/test_kiosk_socket.py` fails about 1 run in 10, also on a clean `HEAD`).
 - Root lint: `.venv/bin/ruff check trendcoffee tests`.
 - Root format: `.venv/bin/ruff format --check trendcoffee tests`.
 - In `frontend/`: `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run build`.

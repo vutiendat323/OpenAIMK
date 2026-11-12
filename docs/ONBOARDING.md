@@ -51,7 +51,8 @@ flowchart LR
 | `trendcoffee/cli.py`, `__main__.py` | Command entry: serve, MCP, import, sync, benchmark |
 | `trendcoffee/api.py`, `mcp_server.py` | HTTP validation/auth, kiosk socket, MCP tools |
 | `trendcoffee/service.py`, `store.py` | Freshness, pricing, guest ownership, idempotency, SQL schema |
-| `trendcoffee/kiosk.py`, `codex_voice.py`, `native_peer.py` | Shared cart/guest lifecycle and native voice |
+| `trendcoffee/kiosk.py`, `codex_voice.py`, `native_peer.py` | Shared cart/guest lifecycle and native voice; `codex_voice.py` `_voice_start` / `VOICE_CONTEXT` set how the voice starts, `kiosk.py` `watch_open_turn` hands a stuck guest turn to Codex |
+| `trendcoffee/session_notices.py`, `claim_guard.py` | Kiosk-written Codex turns and notes (idle, time limit, open guest turn) and checks on what Trend says |
 | `trendcoffee/voice_gate.py`, `gate_session.py`, `av_transport.py` | Packet decisions, voiceprint/TSE driver, worker IPC |
 | `trendcoffee/merchant.py`, `invoices.py`, `printer.py` | Merchant verification, official invoices and CUPS |
 | `frontend/src/App.tsx`, `state.ts`, `api.ts`, `useKioskVoice.ts` | Touch UI, reducer, HTTP client, voice/media lifecycle |
@@ -74,6 +75,13 @@ Voice tools and controlled touch commands share `InteractionHost`'s cart/service
 Microphone audio passes the selected ownership gate before reaching native voice;
 guest generations reject retired events. Pet speech uses WebRTC with PCM fallback;
 Ditto also sends audio through `/api/avatar` for video generation.
+
+The native voice starts with Codex's own realtime prompt plus the short `VOICE_CONTEXT` (one
+developer `initialItems` entry, no startup context), and the voice hands every guest request to
+Codex, which owns the menu, cart and tools. A `prompt` parameter replaces Codex's own prompt and,
+live, handed 0 of 7 turns over (2026-11-12). The V3 voice has no turn-detection setting and no
+event to end a turn, so a guest turn it leaves open for 4 s is handed to Codex by the kiosk
+(`watch_open_turn`, words from the transcript deltas). `ClaimGuard` stops results no tool produced.
 
 ## Conventions and boundaries
 
@@ -113,6 +121,8 @@ before exercising checkout.
 | Backend lint / format | `.venv/bin/ruff check trendcoffee tests`; `.venv/bin/ruff format --check trendcoffee tests` |
 | Frontend checks | `npm test`; `npm run typecheck`; `npm run lint`; `npm run format:check` |
 | Frontend / Python build | `npm run build` / root: `uv build` |
+| Voice start / stuck-turn tests | `.venv/bin/python -m pytest -q tests/test_voice_start_policy.py tests/test_open_turn.py tests/test_av_transport.py` |
+| Compare voice start configs (real Codex, synthetic speech, fixture tools, ~1 min per session) | `.venv/bin/python -I output/voice-config-ab-2026-11-12/ab_voice.py A,B,E <folder name>`; results go to that folder beside the script; `A` is the production `CodexVoice`, `B` the Codex CLI default, `E` the café text as an initial item; `C1` no longer runs (its long prompt left the code) |
 | Inspect owned services | `.venv/bin/python scripts/kiosk.py status` |
 | Change schema | `Store.__init__` in `trendcoffee/store.py` |
 
@@ -123,12 +133,21 @@ setup is separate from root sync; see [voice workflow](workflows/kiosk-voice.md)
 
 ## Evidence and unknowns
 
-Latest 2026-11-11 progress records SyncNet actively vetoing ASD-only audio below 3.0;
-it is no longer shadow-only. Short phrases without a sync score still pass on ASD;
-missing ASD with a visible face remains unexplained. That progress also records
-13 root-suite collection errors from missing ML dependencies; root sync does not
-provision all worker environments. These are historical results, not tests run
-for this refresh. Physical latency and avatar visual acceptance require their
-specific evaluations: [voice](evals/consistent-kiosk-voice.md),
+Latest progress records SyncNet actively vetoing ASD-only audio below lip sync 2.5 (user,
+2026-11-12; it was 3.0); it is no longer shadow-only. Short phrases without a sync score still
+pass on ASD; missing ASD with a visible face remains unexplained. Root sync does not provision
+all worker environments, so the root suite has 13 collection errors from missing ML dependencies
+(re-run 2026-11-12: 821 passed, 9 skipped, 1 xfailed, 13 errors, ruff clean).
+`tests/test_kiosk_socket.py` fails about 1 run in 10 with a `CancelledError`, also on a clean
+`HEAD`; browser tests (`tests/*_browser.py`) were not run. Physical latency and avatar visual
+acceptance require their specific evaluations: [voice](evals/consistent-kiosk-voice.md),
 [latency](evals/voice-connection-latency.md), and latest progress.
-Runtime availability was not probed during onboarding.
+
+Voice, 2026-11-12, from `docs/PROGRESS.md` and `output/voice-config-ab-2026-11-12/`: synthetic
+A/B of the voice start configuration (12 sessions, 3 more for the current one) and one live test
+with the current one (3 guests, 9 turns, 8 handed to Codex, 3 orders placed). Not yet seen live: the stuck
+guest-turn watchdog (no turn stuck in the test). Still noisy: the "reply audio arrived while the
+speaker was stopped" log fires on most turns and is not shown to be a real loss. Not handled: a
+guest who changes their mind while Codex is working gets no hand-over of that sentence.
+Runtime availability was probed during this refresh only for the API restart and the voices
+endpoint; check `scripts/kiosk.py status` for current state.

@@ -1,6 +1,7 @@
 """The model can reason over the whole catalog and display actual selected IDs."""
 
 import asyncio
+import json
 
 import pytest
 from test_kiosk_runtime import FakeCodex
@@ -86,9 +87,10 @@ def test_backing_codex_has_entire_catalog_while_voice_delegates_without_copying_
         assert '"id":"03d9fe8299"' in instructions
         assert '"price_vnd":58000' in instructions
         voice = captured[1][1]
-        assert "Codex holds the full current menu" in voice["prompt"]
-        assert "03d9fe8299" not in voice["prompt"]
-        assert "03d9fe8299" not in voice["realtimeStartInstructions"]
+        context = voice["initialItems"][0]["text"]
+        assert "You do not know the menu" in context
+        assert "hand every guest request to Codex" in context
+        assert "03d9fe8299" not in json.dumps(voice, ensure_ascii=False)
         await native.stop_voice("guest")
         assert "guest" not in native.instructions
 
