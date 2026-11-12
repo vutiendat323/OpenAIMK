@@ -781,8 +781,9 @@ class InteractionHost:
         """A guest turn began while Trend was speaking: the rest of the reply is not heard.
 
         Either the guest spoke over Trend or Trend's own voice came back through the
-        microphone; fusion_recent around this time tells which. `dropped_ms` is known only
-        for the server speaker (Pet); the browser player (Avatar 3D) does not report it.
+        microphone; fusion_recent around this time tells which. `dropped_ms` is the speech still
+        queued (audible frames only, not native's silent ones) and is known only for the server
+        speaker (Pet); the browser player (Avatar 3D) does not report it.
         """
         cuts = self.audio_metrics.setdefault(
             "reply_cuts", {"count": 0, "dropped_ms": 0, "unmeasured": 0}
@@ -1270,7 +1271,7 @@ class InteractionHost:
                     # which reports playback, so `playing` covers both characters.
                     speaking = self.playing
                     if self.speaker is not None:
-                        dropped = self.speaker.buffered_ms()
+                        dropped = self.speaker.audible_ms()
                         self.speaker.interrupt()
                     self._recent_fusion(turn="user", dropped_ms=dropped)
                     if dropped or speaking:

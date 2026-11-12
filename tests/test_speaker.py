@@ -48,6 +48,24 @@ def test_a_reply_waits_for_half_a_second_then_plays_every_frame_unchanged():
     assert [f for f in sent if f != SILENCE] == SPEECH[:100]
 
 
+def test_audible_ms_counts_speech_waiting_to_play_not_native_comfort_noise():
+    """`buffered_ms` is every queued frame, silent ones included: with native's idle frames it
+    sits at the 500 ms playout target while Trend says nothing (2026-11-12: 371 of 400 logged
+    "cuts" were that). `audible_ms` is the speech a guest turn would really drop."""
+    track = SpeakerTrack(lambda playing: None)
+    track.push(QUIET * 25)  # 500 ms of idle frames
+    assert track.buffered_ms() == 500
+    assert track.audible_ms() == 0
+    track.push(b"".join(SPEECH[:5]))  # 100 ms of words behind them
+    assert track.buffered_ms() == 600
+    assert track.audible_ms() == 100
+    track.interrupt()
+    assert track.audible_ms() == 0
+    peer = SpeakerPeer(lambda playing: None)
+    peer.push(b"".join(SPEECH[:3]))
+    assert peer.audible_ms() == 60
+
+
 def test_a_short_reply_starts_half_a_second_after_its_first_word():
     track = SpeakerTrack(lambda playing: None)
     sent = run_ticks(track, {0: b"".join(SPEECH[:10])}, 40)  # a 200 ms "Dạ."
@@ -270,6 +288,9 @@ class FakeSpeaker:
         self.calls.append("interrupt")
 
     def buffered_ms(self):
+        return self.queued_ms
+
+    def audible_ms(self):
         return self.queued_ms
 
     def resume(self):

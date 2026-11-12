@@ -117,6 +117,11 @@ class SpeakerTrack(AudioStreamTrack):
     def buffered_ms(self):
         return len(self.frames) * FRAME_MS
 
+    def audible_ms(self):
+        """Speech waiting to play. `buffered_ms` also counts native's silent frames, which hold
+        the queue near the 500 ms target while Trend says nothing."""
+        return sum(1 for _, loud in self.frames if loud) * FRAME_MS
+
     def push(self, pcm):
         if self.suspended and pcm:
             self.metrics["ignored_suspended_ms"] += len(pcm) * FRAME_MS // FRAME_BYTES
@@ -299,6 +304,9 @@ class SpeakerPeer:
 
     def buffered_ms(self):
         return self.track.buffered_ms()
+
+    def audible_ms(self):
+        return self.track.audible_ms()
 
     def resume(self):
         self.track.resume()

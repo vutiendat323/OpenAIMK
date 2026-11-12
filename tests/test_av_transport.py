@@ -73,6 +73,15 @@ def test_mcp_overrides_are_dotted_keys_not_quoted_literal_names():
     assert all('"' not in arg for arg in overrides)
 
 
+def test_the_app_server_is_not_started_with_the_removed_realtime_conversation_flag():
+    """Codex 0.167.2 lists `realtime_conversation` as removed; voice listing works without it
+    (checked 2026-11-12 against the installed CLI), so the kiosk no longer enables it."""
+    args = CodexVoice(".").argv()
+    enabled = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--enable"}
+    assert "realtime_conversation" not in enabled
+    assert "code_mode_host" in enabled, "the flags the kiosk still needs stay"
+
+
 def test_native_business_tools_keep_required_code_mode_host_available():
     args = CodexVoice(".").argv()
     disabled = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--disable"}

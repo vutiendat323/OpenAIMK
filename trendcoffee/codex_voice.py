@@ -299,7 +299,7 @@ class CodexVoice:
         self._voices = None
 
     def argv(self):
-        command = [self.executable, "app-server", "--stdio", "--enable", "realtime_conversation"]
+        command = [self.executable, "app-server", "--stdio"]
         for feature in (
             "shell_tool",
             "apps",

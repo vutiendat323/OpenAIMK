@@ -2204,3 +2204,25 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   `trendcoffee/static/`, so the live kiosk serves it at `/CLAUDE.md` (HTTP 200); it should be deleted or moved out of `public/`.
   Committed afterwards at the user's request: kiosk autostart + launcher boot-id (`b5a8217`) and the onboarding refresh
   (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `docs/ONBOARDING.md`, `codegraph.json`, `.gitignore`).
+
+## Native voice checked against Codex 0.167.2; small clean-ups (2026-11-12)
+
+- User asked whether the kiosk uses the Codex native voice / app-server correctly. Sources: schema generated from the installed
+  CLI (`generate-ts --experimental`, kept in `.runtime/codex-schema-0.167.2/`), strings of the binary, and the Codex source at tag
+  `rust-v0.167.2` (read through a web fetch; the long core file was partly summarized). The official app-server docs do not
+  document the realtime methods. Result: every call the kiosk sends matches the 0.167.2 shapes.
+- Turn ending cannot be set from the kiosk: V3 sends no `turn_detection` and has no commit / end-of-turn client event (only V2 uses
+  `server_vad`, 500 ms, fixed in code). So the stuck guest turn (entry above) can only be answered by the kiosk handing the heard
+  words to Codex; the watchdog was built afterwards (next entry).
+- Done, test first (red, then green): (1) `CodexVoice.argv` no longer passes `--enable realtime_conversation`; `codex features
+  list` shows it as removed and `thread/realtime/listVoices` returns the same voices with and without it (live app-server,
+  checked); the running app-server of the restarted API has no such argument. (2) The "A guest turn cut Trend off" warning and the
+  `reply_cuts` count used `SpeakerTrack.buffered_ms()`, which counts native's silent frames; new `audible_ms()` counts only speech
+  and the kiosk uses it, so a guest turn while Trend is silent is no longer logged as a cut (test reproduced the live case:
+  500 ms dropped with no words queued). A real cut still counts (existing tests). (3) `docs/workflows/kiosk-voice.md` protocol
+  references now name 0.167.2 and the facts above.
+- Not changed, on purpose: `initialItems` repeats `prompt` because a prompt-only change failed and aligning the startup item
+  produced the reply (native short-turn entry above); an earlier suggestion that the duplicate might be harmful was wrong.
+  `flushTranscriptTailOnSessionEnd` is not used; it would hand the tail to Codex at session end only, not fix the silence.
+- Checks: root suite 814 passed, 9 skipped, 1 xfailed, 13 environment collection errors (same 13 as before); ruff check and
+  format clean. API restarted (pid 275048). Not yet seen live: how many "cut" lines remain per guest turn.

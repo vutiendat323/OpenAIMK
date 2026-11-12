@@ -533,6 +533,31 @@ def test_a_guest_turn_that_cuts_trend_off_is_logged_and_counted(svc, caplog):
     asyncio.run(run())
 
 
+def test_native_comfort_noise_in_the_speaker_queue_is_not_a_cut(svc, caplog):
+    """The queue holds ~500 ms of silent frames while Trend says nothing: a guest turn then drops
+    no speech and must not be logged or counted as cutting Trend off (2026-11-12)."""
+    from trendcoffee.speaker import FRAME_BYTES, SpeakerTrack
+
+    quiet = (10).to_bytes(2, "little", signed=True) * (FRAME_BYTES // 2)
+
+    async def run():
+        host, _, _, _, on_event = await voice_host(svc)
+        speaker = SpeakerTrack(lambda playing: None)
+        speaker.connected = True
+        host.speaker = speaker
+        host.playing = False
+        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a1"})
+        speaker.push(quiet * 25)  # 500 ms of native idle frames, no words
+        assert speaker.buffered_ms() == 500
+        with caplog.at_level("WARNING", logger="trendcoffee.kiosk"):
+            await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})
+        assert "reply_cuts" not in host.audio_metrics
+        assert "cut Trend off" not in caplog.text
+        await host.close()
+
+    asyncio.run(run())
+
+
 def test_a_cut_while_the_browser_plays_trend_is_counted_without_a_duration(svc, caplog):
     """Avatar 3D plays in the browser (no server speaker): a cut is still logged."""
 
