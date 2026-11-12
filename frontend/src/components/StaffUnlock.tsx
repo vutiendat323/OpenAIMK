@@ -34,11 +34,15 @@ export function StaffUnlock({ onUnlock, onClose }: { onUnlock: () => void; onClo
         role="dialog"
         aria-modal="true"
         aria-labelledby="staff-unlock-title"
+        aria-describedby="staff-unlock-hint"
         onSubmit={submit}
       >
         <h2 id="staff-unlock-title">{t('Mã nhân viên')}</h2>
-        {/* Input and both buttons share one row: on a short screen the prompt sits in the strip
-            under the on-screen keyboard and must stay that low (667x375). */}
+        <p id="staff-unlock-hint" className="staff-unlock-hint">
+          {t('Nhập mã để mở cài đặt và micro.')}
+        </p>
+        {/* Input and both buttons share one row on a short screen: the prompt then sits in the
+            strip under the on-screen keyboard and must stay that low (667x375). */}
         <div className="staff-unlock-row">
           <input
             aria-label={t('Mã nhân viên')}
@@ -57,18 +61,20 @@ export function StaffUnlock({ onUnlock, onClose }: { onUnlock: () => void; onClo
             value={code}
             onChange={(event) => setCode(event.target.value)}
           />
-          <Button type="submit" disabled={busy || !code.trim()}>
-            {t('Mở')}
-          </Button>
-          <Button type="button" variant="outline" onClick={onClose}>
-            {t('Hủy')}
-          </Button>
+          {error && (
+            <p className="staff-unlock-error" role="alert">
+              {t(error)}
+            </p>
+          )}
+          <div className="staff-unlock-actions">
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t('Hủy')}
+            </Button>
+            <Button type="submit" disabled={busy || !code.trim()}>
+              {t('Mở')}
+            </Button>
+          </div>
         </div>
-        {error && (
-          <p className="staff-unlock-error" role="alert">
-            {t(error)}
-          </p>
-        )}
       </form>
     </div>
   )

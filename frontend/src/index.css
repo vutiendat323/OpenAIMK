@@ -4466,6 +4466,7 @@ p {
 .settings-dialog .settings-pill-button[data-slot='button'],
 .settings-dialog .kiosk-timing-actions [data-slot='button'] {
   height: 36px;
+  min-height: 0;
   padding: 0 18px;
   border: 1px solid var(--settings-outline);
   border-radius: 999px;
@@ -6593,21 +6594,134 @@ p {
   text-align: center;
 }
 
-/* Staff code prompt: Settings and the microphone buttons are staff-only. Kept compact so it
-   stays above the on-screen keyboard, even on a short landscape screen. */
+/* Staff code prompt: Settings and the microphone buttons are staff-only. Title, short hint,
+   one outlined field and two pill buttons (outlined Cancel, solid Open), as in the reference
+   confirm dialog. Compact on a short screen so it stays clear of the on-screen keyboard. */
 .staff-unlock-overlay {
   position: fixed;
   inset: 0;
   /* Above the checkout dock and dialogs (1001-1004), below the on-screen keyboard (2000). */
   z-index: 1500;
   display: grid;
-  place-items: start center;
-  padding: 12vh 16px 0;
-  background: rgba(20, 32, 24, 0.35);
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.4);
+  transition: padding-bottom 0.2s ease;
+}
+/* The on-screen keyboard (274px high, 134px above the bottom edge) opens with the field: the
+   prompt is centred in the free area above it, so it stays clear of the keys. Without the
+   keyboard it is centred on the whole screen. */
+@media (min-height: 701px) {
+  body:has(.kiosk-keyboard-wrapper) .staff-unlock-overlay {
+    padding-bottom: 416px;
+  }
+}
+.staff-unlock {
+  --unlock-text: #15171b;
+  --unlock-muted: #687078;
+  --unlock-outline: #d4d7db;
+  --unlock-control: #f1f2f3;
+  --unlock-background: #fff;
+  display: grid;
+  /* Let the row shrink to the box: the input's natural width overflowed it by 16px. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: min(360px, 100%);
+  padding: 20px;
+  border-radius: 20px;
+  background: var(--unlock-background);
+  color: var(--unlock-text);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  font-size: 14px;
+}
+:root[data-theme='dark'] .staff-unlock {
+  --unlock-text: #eef0f2;
+  --unlock-muted: #a5aab1;
+  --unlock-outline: #50545a;
+  --unlock-control: #303337;
+  --unlock-background: #2a2c2f;
+}
+.staff-unlock h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.staff-unlock-hint {
+  margin: 0 0 12px;
+  color: var(--unlock-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.staff-unlock-row {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.staff-unlock-row input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--unlock-outline);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  -webkit-text-security: disc;
+}
+/* One thin border, no blue ring: focus only darkens the field's own border. */
+.staff-unlock-row input:focus,
+.staff-unlock-row input:focus-visible {
+  border-color: var(--unlock-text);
+  outline: none;
+}
+.staff-unlock-error {
+  margin: 0;
+  font-size: 13px;
+  color: #c0392b;
+}
+.staff-unlock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.staff-unlock-actions [data-slot='button'] {
+  /* The kiosk-wide button rule sets min-height 48px, which made these taller than the field. */
+  height: 36px;
+  min-height: 0;
+  min-width: 88px;
+  padding: 0 16px;
+  border: 1px solid var(--unlock-outline);
+  border-radius: 999px;
+  background: var(--unlock-background);
+  color: var(--unlock-text);
+  font-size: 14px;
+  font-weight: 400;
+  box-shadow: none;
+}
+.staff-unlock-actions [data-slot='button']:hover:not(:disabled),
+.staff-unlock-actions [data-slot='button']:focus-visible {
+  background: var(--unlock-control);
+  outline: none;
+}
+.staff-unlock-actions [data-slot='button'][type='submit'] {
+  border-color: var(--unlock-text);
+  background: var(--unlock-text);
+  color: var(--unlock-background);
+}
+.staff-unlock-actions [data-slot='button'][type='submit']:hover:not(:disabled),
+.staff-unlock-actions [data-slot='button'][type='submit']:focus-visible {
+  background: var(--unlock-text);
+  opacity: 0.85;
+}
+.staff-unlock-actions [data-slot='button']:disabled {
+  opacity: 0.4;
 }
 /* The on-screen keyboard sits just above the checkout dock and covers the top of a short
-   screen (667x375); the strip under it stays free, so the prompt goes there. */
-@media (max-height: 600px) {
+   screen (667x375, and any screen under 700px high); the strip under it stays free, so the
+   prompt goes there as one row: field, Cancel, Open. */
+@media (max-height: 700px) {
   .staff-unlock-overlay {
     place-items: end center;
     padding: 0 16px 6px;
@@ -6615,57 +6729,39 @@ p {
   .staff-unlock {
     gap: 4px;
     padding: 6px 12px 8px;
+    border-radius: 20px;
   }
-  /* The title stays for screen readers; the row alone is shown under the keyboard. */
-  .staff-unlock h2 {
+  /* Title and hint stay for screen readers; the row alone is shown under the keyboard. */
+  .staff-unlock h2,
+  .staff-unlock-hint {
     position: absolute;
     width: 1px;
     height: 1px;
+    margin: 0;
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .staff-unlock-row input,
-  .staff-unlock-row button {
+  .staff-unlock-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .staff-unlock-row input {
+    flex: 1 1 120px;
+    width: auto;
     height: 40px;
   }
-}
-.staff-unlock {
-  display: grid;
-  /* Let the row shrink to the box: the input's natural width overflowed it by 16px. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  width: min(360px, 100%);
-  padding: 12px 16px 14px;
-  border-radius: 20px;
-  background: var(--card, #fff);
-  color: inherit;
-  box-shadow: 0 18px 48px rgba(20, 32, 24, 0.22);
-}
-.staff-unlock h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-.staff-unlock-row {
-  display: flex;
-  gap: 8px;
-}
-.staff-unlock-row input {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
-  padding: 0 14px;
-  border: 1px solid #d7ded2;
-  border-radius: 999px;
-  font: inherit;
-  -webkit-text-security: disc;
-}
-.staff-unlock-row button {
-  height: 44px;
-}
-.staff-unlock-error {
-  margin: 0;
-  font-size: 13px;
-  color: #c0392b;
+  .staff-unlock-error {
+    order: 2;
+    flex-basis: 100%;
+  }
+  .staff-unlock-actions {
+    margin-top: 0;
+  }
+  .staff-unlock-actions [data-slot='button'] {
+    height: 40px;
+    min-width: 0;
+  }
 }

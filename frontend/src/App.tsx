@@ -20,6 +20,7 @@ import { AvatarAssistant } from './components/AvatarAssistant'
 import { SettingsDialog } from './components/SettingsDialog'
 import { VirtualKeyboard } from './components/VirtualKeyboard'
 import { StaffUnlock } from './components/StaffUnlock'
+import { staffPromptRequired } from './staffPrompt'
 import { matchShortcut, saveShown, storedShown } from './kioskShortcuts'
 import { DEFAULT_IDLE_SECONDS } from './kioskTiming'
 import { usePreferences } from './usePreferences'
@@ -112,13 +113,15 @@ export default function App() {
     sidebar.current?.focus({ preventScroll: true })
     return () => window.removeEventListener('keydown', onKey)
   }, [navigation.open, navigation.view])
-  const [settingsVisible, setSettingsVisible] = useState(() => storedShown('settings'))
+  // Staff buttons (Settings, microphone, start talking) start hidden on every page load and
+  // Ctrl+Alt+S shows them; the choice is not remembered (user request 2026-11-10).
+  const [settingsVisible, setSettingsVisible] = useState(false)
   const [keyboardEnabled, setKeyboardEnabled] = useState(() => storedShown('keyboard'))
   // Staff-only actions (Settings, microphone on/off) need the staff code once per page load.
   const [staffVerified, setStaffVerified] = useState(false)
   const [staffAction, setStaffAction] = useState<(() => void) | null>(null)
   const staffOnly = (action: () => void) =>
-    staffVerified ? action() : setStaffAction(() => action)
+    staffVerified || !staffPromptRequired() ? action() : setStaffAction(() => action)
   useEffect(() => {
     // Staff shortcuts: Ctrl+Alt+S hides/shows the staff buttons (display only); Ctrl+Alt+K
     // turns the on-screen keyboard off/on (for example while testing with a physical keyboard).
@@ -132,7 +135,6 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
-  useEffect(() => saveShown('settings', settingsVisible), [settingsVisible])
   useEffect(() => saveShown('keyboard', keyboardEnabled), [keyboardEnabled])
   const [submitting, setSubmitting] = useState(false)
   const [success, setSuccess] = useState<Order | null>(null)

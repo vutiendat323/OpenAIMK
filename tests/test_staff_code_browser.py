@@ -50,6 +50,10 @@ def kiosk_page(svc, staff_token, viewport=(1280, 800)):
             try:
                 page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
                 page.goto(f"http://127.0.0.1:{port}")
+                # The shortcut listener exists only once the app has mounted: pressing right
+                # after goto raced it and failed some of these tests at random.
+                page.locator(".topbar, .assistant-idle").first.wait_for()
+                page.keyboard.press("Control+Alt+s")  # staff buttons start hidden
                 yield page
             finally:
                 browser.close()
@@ -110,6 +114,8 @@ def test_settings_opens_only_after_the_staff_code_until_the_page_reloads(svc):
         page.keyboard.press("Escape")
 
         page.reload()
+        expect(settings(page)).to_have_count(0)  # hidden again after a reload
+        page.keyboard.press("Control+Alt+s")
         settings(page).click()
         expect(prompt(page)).to_be_visible()
         prompt(page).get_by_role("button", name="Hủy").click()
@@ -219,8 +225,9 @@ def test_ctrl_alt_s_hides_and_shows_both_buttons_on_the_fullscreen_assistant(svc
                 page.goto(f"http://127.0.0.1:{port}/")
                 begin = page.get_by_role("button", name="Bắt đầu nói", exact=True)
                 disarm = page.get_by_role("button", name="Tắt micro", exact=True)
-                expect(begin).to_be_visible()
                 expect(page.locator(".assistant-idle")).to_have_count(1)
+                page.keyboard.press("Control+Alt+s")  # staff buttons start hidden
+                expect(begin).to_be_visible()
                 expect(disarm).to_be_visible()
                 page.keyboard.press("Control+Alt+s")
                 expect(begin).to_have_count(0)
@@ -235,3 +242,34 @@ def test_ctrl_alt_s_hides_and_shows_both_buttons_on_the_fullscreen_assistant(svc
     finally:
         server.should_exit = True
         worker.join(timeout=5)
+
+
+def test_with_the_prompt_turned_off_only_ctrl_alt_s_guards_the_buttons(svc, monkeypatch):
+    """TREND_STAFF_PROMPT=off (temporary): Settings and the microphone open without a code,
+    Ctrl+Alt+S still hides and shows them, and the staff HTTP routes keep their token."""
+    from playwright.sync_api import expect
+
+    monkeypatch.setenv("TREND_STAFF_PROMPT", "off")
+    with kiosk_page(svc, CODE) as page:
+        settings(page).click()
+        expect(page.locator(".settings-dialog")).to_be_visible()
+        expect(prompt(page)).to_have_count(0)
+        page.get_by_role("button", name="Đóng", exact=True).click()
+        page.keyboard.press("Control+Alt+s")
+        expect(settings(page)).to_have_count(0)
+        expect(page.locator(".assistant-controls")).to_have_count(0)
+        page.keyboard.press("Control+Alt+s")
+        expect(settings(page)).to_be_visible()
+        expect(page.locator(".assistant-controls")).to_be_visible()
+        status = page.request.get(page.url + "api/staff/metrics").status
+        assert status in (401, 403)  # the token still guards staff routes
+
+
+@pytest.mark.parametrize("value", ["", "on", "yes", "OFF-ish"])
+def test_the_prompt_stays_on_unless_it_is_explicitly_off(svc, monkeypatch, value):
+    from playwright.sync_api import expect
+
+    monkeypatch.setenv("TREND_STAFF_PROMPT", value)
+    with kiosk_page(svc, CODE) as page:
+        settings(page).click()
+        expect(prompt(page)).to_be_visible()

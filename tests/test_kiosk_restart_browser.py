@@ -69,6 +69,8 @@ def test_the_page_reconnects_after_the_api_restarts(svc):
             try:
                 page = browser.new_page(permissions=["microphone", "camera"])
                 page.goto(f"http://127.0.0.1:{port}/")
+                expect(page.locator(".assistant-idle")).to_have_count(1)  # shortcut is mounted
+                page.keyboard.press("Control+Alt+s")  # staff buttons start hidden
                 begin = page.get_by_role("button", name="Bắt đầu nói", exact=True)
                 expect(begin).to_be_visible(timeout=10000)
                 assert host.controller is not None

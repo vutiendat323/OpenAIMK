@@ -16,7 +16,7 @@ KEYBOARD = ".kiosk-keyboard-wrapper"
 
 @pytest.fixture
 def page(svc):
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     executable = shutil.which("chromium") or shutil.which("chromium-browser")
     if not executable:
@@ -41,6 +41,8 @@ def page(svc):
             try:
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
                 page.goto(f"http://127.0.0.1:{port}")
+                expect(page.get_by_role("heading", name="Thực đơn")).to_be_visible()
+                page.keyboard.press("Control+Alt+s")  # staff buttons start hidden
                 yield page
             finally:
                 browser.close()

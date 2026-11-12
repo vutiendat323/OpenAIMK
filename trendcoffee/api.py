@@ -94,6 +94,13 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
         else KioskTiming(svc.store.path.parent / "kiosk-timing.json")
     )
     secret = staff_token if staff_token is not None else os.environ.get("TREND_STAFF_TOKEN", "")
+    # Temporary switch (TREND_STAFF_PROMPT=off): Settings and the microphone buttons open without
+    # the staff code prompt, so only Ctrl+Alt+S guards them. Staff HTTP routes keep the token.
+    staff_prompt = (
+        "off"
+        if os.environ.get("TREND_STAFF_PROMPT", "").strip().lower() in ("off", "0", "false", "no")
+        else "on"
+    )
     agent = Agent(svc, semantic=semantic)
     timings = deque(maxlen=2000)
     if kiosk_host is None and os.environ.get("TREND_CODEX_VOICE") == "1":
@@ -445,7 +452,8 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     @app.get("/index.html", response_class=HTMLResponse, include_in_schema=False)
     def kiosk(request: Request):
         template = (Path(__file__).parent / "static" / "index.html").read_text()
-        return HTMLResponse(template.replace("__CSP_NONCE__", request.state.style_nonce))
+        page = template.replace("__CSP_NONCE__", request.state.style_nonce)
+        return HTMLResponse(page.replace("__STAFF_PROMPT__", staff_prompt))
 
     app.mount(
         "/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="console"
