@@ -793,7 +793,7 @@ def test_a_voice_score_at_the_reject_threshold_is_another_voice():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    assert gate.step(lips(0, voice=0.35))[0].reason == "silenced_other_voice"
+    assert gate.step(lips(0, voice=0.25))[0].reason == "silenced_other_voice"
 
 
 def test_the_enrolled_voice_over_a_silent_guest_face_contradicts_the_voiceprint():
@@ -1185,3 +1185,87 @@ def test_the_lip_sync_threshold_is_2_5():
     assert gate.step(lips(2, 0.5, guest_sync=2.6))[0].reason == "kept_asd"
     vetoed = gate.step(lips(3, 0.5, guest_sync=2.4))
     assert not any(o.accepted for o in vetoed)
+
+
+# 2026-11-12 (user go-ahead): the voice score rejected the guest's own short answers (11:08: the
+# answer "mang đi" was cut twice at voice 0.27-0.33). `voice_reject` goes to 0.25, and lip sync
+# covers what that opens: after lips were seen moving over a voice they did not follow (high ASD,
+# low lip sync), ASD alone does not release an onset for 10 s unless the packet's own lip sync is
+# good (live 09:42:33 and 09:42:36: onsets released at voice 0.28 four seconds after lip sync 1.1).
+
+
+def test_a_voice_score_of_0_28_is_not_another_voice():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(gate, [lips(0, voice=0.28), lips(1, voice=0.28)])
+    assert [o.reason for o in outs] == ["kept_asd"] * 2
+
+
+def lips_over_another_voice(gate, start=0):
+    """The guest's lips move, the voice heard does not follow them (lip sync 1.1)."""
+    run(gate, [lips(start + i, voice=0.5, guest_sync=1.1) for i in range(3)])
+    end = start + 3
+    run(gate, [sig(end + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)])
+    return end + PHRASE_GAP_PACKETS + 1
+
+
+def test_after_lips_over_another_voice_an_uncertain_onset_is_not_released_on_asd():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    t = lips_over_another_voice(gate)
+    outs = run(gate, [lips(t + i, voice=0.28) for i in range(6)])
+    assert not any(o.accepted for o in outs)
+
+
+def test_during_that_distrust_the_onsets_own_good_lip_sync_releases_it():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    t = lips_over_another_voice(gate)
+    assert run(gate, [lips(t, voice=0.28), lips(t + 1, voice=0.28)]) == []
+    outs = gate.step(lips(t + 2, voice=0.28, guest_sync=4.0))
+    assert [o.reason for o in outs] == ["kept_asd"] * 3
+
+
+def test_during_that_distrust_a_matching_voice_still_releases_the_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    t = lips_over_another_voice(gate)
+    outs = run(gate, [lips(t, voice=0.8), lips(t + 1, voice=0.8)])
+    assert outs and all(o.accepted for o in outs)
+
+
+def test_during_that_distrust_a_barge_in_needs_good_lip_sync_too():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    t = lips_over_another_voice(gate)
+    outs = run(gate, [lips(t + i, voice=0.28, playing=True) for i in range(6)])
+    assert not any(o.accepted for o in outs)
+
+
+def test_the_distrust_from_lip_sync_ends_after_ten_seconds():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    t = lips_over_another_voice(gate)
+    run(gate, [sig(t + i, speech=False) for i in range(ASD_DISTRUST_PACKETS)])
+    t += ASD_DISTRUST_PACKETS
+    outs = run(gate, [lips(t, voice=0.28), lips(t + 1, voice=0.28)])
+    assert [o.reason for o in outs] == ["kept_asd"] * 2
+
+
+def test_lips_still_while_another_voice_speaks_do_not_start_a_distrust():
+    # A silent guest face (low ASD) is the ordinary case; only moving lips over a voice they do
+    # not follow count.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [sig(i, guest_asd=0.1, guest_voice=0.5, guest_sync=0.2) for i in range(3)])
+    run(gate, [sig(3 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)])
+    t = 4 + PHRASE_GAP_PACKETS
+    outs = run(gate, [lips(t, voice=0.28), lips(t + 1, voice=0.28)])
+    assert [o.reason for o in outs] == ["kept_asd"] * 2

@@ -54,7 +54,9 @@ class Thresholds:
     asd_accept: float = 0.7
     asd_reject: float = 0.3
     voice_match: float = 0.65
-    voice_reject: float = 0.35  # live logs 2026-11-11: guest p5 0.42, other voices ≤ 0.32
+    # 0.35 (2026-11-11 logs: guest p5 0.42, other voices ≤ 0.32) cut the guest's own short answers
+    # (2026-11-12, 0.16-0.37); 0.25 with lip sync covering the ASD-only releases it opens.
+    voice_reject: float = 0.25
     trend_match: float = 0.70
     confirm_packets: int = 2
     # Lip-sync confidence (SyncNet) under which the guest's face is not the voice heard. User
@@ -176,6 +178,9 @@ class VoiceGate:
         self._steps += 1
         if s.guest_sync is not None:
             self._sync_seen = (self._steps, s.guest_sync)
+        if s.speech and self._high_asd(s) and self._lip_vetoed(s):
+            # The lips move but the voice heard does not follow them: ASD alone misleads a while.
+            self._distrust = ASD_DISTRUST_PACKETS
         try:
             self._decide(outs, s)
             self._give_up_waiting(outs)
@@ -295,7 +300,9 @@ class VoiceGate:
         over Trend's voice gave high ASD): a barge-in passes once its score is not a reject, and
         after the release each packet needs a score above `voice_reject`. An onset dropped on a
         voice reject although the guest's lips moved stops those short releases for
-        `ASD_DISTRUST_PACKETS`: the other person's short phrases would pass on the same lips.
+        `ASD_DISTRUST_PACKETS`: the other person's short phrases would pass on the same lips. Lips
+        that move while lip sync is low start the same distrust; during it an ASD-only release of an
+        onset also needs the releasing packet's own lip sync of at least `sync_accept`.
         """
         if self._confirmed:
             if s.playing:
@@ -331,8 +338,12 @@ class VoiceGate:
                 # The guest's lips moved over another voice: ASD alone misleads for a while.
                 self._distrust = ASD_DISTRUST_PACKETS
             self._drop(outs, "silenced_echo" if s.playing else "silenced_other_voice")
-        elif self._onset_confirmations() >= th.confirm_packets and (
-            not self._awaits_score() or sum(h.speech for h in self._held) >= SCORE_WAIT_PACKETS
+        elif (
+            self._onset_confirmations() >= th.confirm_packets
+            and (
+                not self._awaits_score() or sum(h.speech for h in self._held) >= SCORE_WAIT_PACKETS
+            )
+            and (not self._distrust or self._lip_good(s))
         ):
             self._release_known(outs, "kept_barge_in" if s.playing else "kept_asd")
 
@@ -526,6 +537,10 @@ class VoiceGate:
         if scores:
             return scores[len(scores) // 2] < self.thresholds.sync_accept
         return self._recent_low_sync()
+
+    def _lip_good(self, s: Signals) -> bool:
+        """The packet's own lip sync says the guest's lips follow the voice heard."""
+        return s.guest_sync is not None and s.guest_sync >= self.thresholds.sync_accept
 
     def _lip_vetoed(self, s: Signals) -> bool:
         """The guest's lips do not move with the voice heard (ASD alone cannot tell)."""
