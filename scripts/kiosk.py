@@ -76,9 +76,37 @@ def identity(pid):
         return None
 
 
+def boot_id():
+    """This boot's id. A pid and its start tick (counted from boot) can repeat after a reboot:
+    on 2026-11-10 a new process got the old API's pid 3003 and the same tick, so the launcher
+    thought the API ran and never started it."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return None
+
+
+def boot_time():
+    try:
+        for line in Path("/proc/stat").read_text().splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def record(name):
     try:
-        data = json.loads((RUNTIME / f"kiosk-{name}.json").read_text())
+        path = RUNTIME / f"kiosk-{name}.json"
+        data = json.loads(path.read_text())
+        if "boot" in data:
+            if data["boot"] != boot_id():
+                return None  # written in an earlier boot
+        else:
+            booted = boot_time()  # a record from before boot ids: trust it only this boot
+            if booted is None or path.stat().st_mtime < booted:
+                return None
         return data if identity(data["pid"]) == data["started"] else None
     except (OSError, ValueError, KeyError):
         return None
@@ -237,7 +265,7 @@ def main():
             started = identity(child.pid)
             if started is None:
                 raise SystemExit(f"{name}: startup failed; see .runtime/kiosk-{name}.log")
-            info = {"pid": child.pid, "started": started}
+            info = {"pid": child.pid, "started": started, "boot": boot_id()}
             (RUNTIME / f"kiosk-{name}.json").write_text(json.dumps(info))
         print(
             f"{name}: {'running pid ' + str(info['pid']) if info else 'not managed'}; port {port} {'listening' if listening(port) else 'not ready'}"

@@ -29,3 +29,11 @@ chỉ dừng các tiến trình mà launcher đã ghi nhận cho thư mục này
 
 - Logic không cần màn hình: `scripts/kiosk_manager.py`. Cửa sổ Tkinter: `scripts/kiosk_manager_gui.py`.
 - `tests/test_kiosk_manager.py`: logic bằng giả lập (không bật dịch vụ thật); test cửa sổ tự bỏ qua khi không có màn hình.
+
+## Tự khởi động khi bật máy
+
+- Bật: `.venv/bin/python scripts/kiosk_autostart.py --install` (tạo `~/.config/autostart/trend-kiosk-autostart.desktop`).
+  Tắt: `--remove`. Cần GNOME tự đăng nhập (GDM `AutomaticLogin`, máy kiosk đã bật).
+- Khi đăng nhập (chờ 10 giây): `scripts/kiosk.py start` cho cả ba dịch vụ, chờ API trả lời (tối đa 5 phút),
+  rồi mở `http://127.0.0.1:8080` bằng Chromium toàn màn hình như nút Mở kiosk. Lỗi khi bật hoặc API chậm
+  vẫn mở trang để nhân viên thấy tình trạng. Nhật ký: `.runtime/kiosk-autostart.log`.

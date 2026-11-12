@@ -202,3 +202,35 @@ def test_local_settings_file_supplies_values_the_shell_did_not_export(tmp_path):
     assert kiosk.service_environment({}, tmp_path / "missing.env")["TREND_PRINT_QUEUE"] == (
         "GP-C180I"
     )
+
+
+def test_a_record_from_an_earlier_boot_is_never_the_running_service(tmp_path, monkeypatch):
+    """2026-11-10 10:43 reboot: a new process got the old API's pid 3003 and the same start tick
+    (boots are that regular), so the launcher thought the API ran and never started it."""
+    from scripts import kiosk
+
+    monkeypatch.setattr(kiosk, "RUNTIME", tmp_path)
+    monkeypatch.setattr(kiosk, "identity", lambda pid: "1772")
+    monkeypatch.setattr(kiosk, "boot_id", lambda: "boot-now")
+    (tmp_path / "kiosk-api.json").write_text(
+        '{"pid": 3003, "started": "1772", "boot": "boot-before"}'
+    )
+    assert kiosk.record("api") is None
+    (tmp_path / "kiosk-api.json").write_text('{"pid": 3003, "started": "1772", "boot": "boot-now"}')
+    assert kiosk.record("api") == {"pid": 3003, "started": "1772", "boot": "boot-now"}
+    # Records written before boot ids existed are only trusted within the current boot.
+    (tmp_path / "kiosk-api.json").write_text('{"pid": 3003, "started": "1772"}')
+    monkeypatch.setattr(kiosk, "boot_time", lambda: 2000.0)
+    import os
+
+    os.utime(tmp_path / "kiosk-api.json", (1000.0, 1000.0))  # written before this boot
+    assert kiosk.record("api") is None
+    os.utime(tmp_path / "kiosk-api.json", (3000.0, 3000.0))
+    assert kiosk.record("api") is not None
+
+
+def test_boot_id_reads_the_kernel_boot_id():
+    from scripts import kiosk
+
+    value = kiosk.boot_id()
+    assert value and value == kiosk.boot_id()
