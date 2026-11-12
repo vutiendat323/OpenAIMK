@@ -76,7 +76,9 @@ def order_description(order, *, legacy=False, old_wording=False, line_breaks=Fal
 # attached while usable and guests are not told. The merchant applies it only by slug (a real
 # probe: code "Testmon" was ignored, slug "2b155921ee" charged 31500 of 35000). The kiosk
 # accepts a merchant amount at most MAX_VOUCHER_PERCENT below the listed total, never above.
-HIDDEN_VOUCHER_CODE = "Testmon"
+# 2026-11-12 (user): "TestAI" (10 %, 30 uses, until 2026-11-15) replaces "Testmon", which the
+# merchant reports inactive with no uses left.
+HIDDEN_VOUCHER_CODE = "TestAI"
 MAX_VOUCHER_PERCENT = 10
 VOUCHER_CACHE_SECONDS = 60
 

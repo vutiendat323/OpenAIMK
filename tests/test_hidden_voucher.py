@@ -154,4 +154,5 @@ def test_the_kiosk_merchant_uses_the_hidden_voucher(monkeypatch):
     from trendcoffee.merchant import from_environment
 
     monkeypatch.setenv("TREND_MERCHANT_ENABLED", "1")
-    assert from_environment().voucher_code == "Testmon"
+    # User decision 2026-11-12: "TestAI" replaces "Testmon" (inactive, no uses left).
+    assert from_environment().voucher_code == "TestAI"
