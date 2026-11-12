@@ -57,11 +57,11 @@ class Thresholds:
     voice_reject: float = 0.35  # live logs 2026-11-11: guest p5 0.42, other voices ≤ 0.32
     trend_match: float = 0.70
     confirm_packets: int = 2
-    # Lip-sync confidence (SyncNet) under which the guest's face is not the voice heard. Kiosk
-    # capture 2026-11-11: keeps 95 % of guest speech, rejects 95 % of silent mouthing over other
-    # speech; live logs: 0 % of silent-face windows reach it, 4 % of voice-confirmed guest
-    # acceptances fall under it.
-    sync_accept: float = 3.0
+    # Lip-sync confidence (SyncNet) under which the guest's face is not the voice heard. User
+    # decision 2026-11-12, 2.5 (was 3.0, which cut parts of a guest's long talk scored 2-3). Staff
+    # capture 2026-11-11 at 2.5: keeps 99 % of guest speech, rejects 90 % of silent mouthing over
+    # other speech; replay of the 2026-11-12 lip tests: all still stopped.
+    sync_accept: float = 2.5
 
 
 @dataclass(frozen=True)

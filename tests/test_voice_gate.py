@@ -1048,8 +1048,8 @@ def test_enrolment_needs_good_lip_sync_once_lip_sync_is_running():
     gate.reset(7)
     assert gate.may_enroll(lips(0)) is True  # lip sync not running (or not yet scored)
     assert gate.may_enroll(lips(0), lip_sync_running=True) is False
-    assert gate.may_enroll(lips(0, guest_sync=2.9), lip_sync_running=True) is False
-    assert gate.may_enroll(lips(0, guest_sync=3.0), lip_sync_running=True) is True
+    assert gate.may_enroll(lips(0, guest_sync=2.4), lip_sync_running=True) is False
+    assert gate.may_enroll(lips(0, guest_sync=2.5), lip_sync_running=True) is True
 
 
 # Overlap path with lip sync (2026-11-12, live test 09:43:08): another face talks, the guest's lips
@@ -1172,3 +1172,16 @@ def test_the_joined_packet_that_was_accepted_on_its_own_evidence_still_leaves():
     by = {round(o.t / 0.08): o for o in outs}
     assert not by[0].accepted and not by[1].accepted
     assert by[2].accepted
+
+
+def test_the_lip_sync_threshold_is_2_5():
+    # User decision 2026-11-12: 3.0 cut parts of the guest's own long talk (lip sync 2-3); at 2.5
+    # the live lip tests of that morning were still all stopped (replay) and the staff capture kept
+    # 99 % of guest speech and rejected 90 % of silent mouthing.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [lips(0, 0.5), lips(1, 0.5)])
+    assert gate.step(lips(2, 0.5, guest_sync=2.6))[0].reason == "kept_asd"
+    vetoed = gate.step(lips(3, 0.5, guest_sync=2.4))
+    assert not any(o.accepted for o in vetoed)
