@@ -1632,6 +1632,358 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   `kiosk_checkout` whose lines contain every drink of that failed call (by item id, quantity ≥) into the cart it
   left, untouched since, starts again from the cart before it, then adds. A later cart change, or a resend
   lacking one of those drinks, adds normally. Order placement and its idempotent retry are unchanged.
+## C920 exposure: no dynamic frame rate, 50 Hz anti-flicker — 2026-11-11
+
+- Cause of 15–16 fps in low light: the C920 ran `auto_exposure` 3 (aperture priority) with
+  `exposure_dynamic_framerate` 1 (C920 default 0), so in the dark it lengthened exposure past one
+  frame (66.6 ms → 15 fps, gain 255). Visual's "fps" is the camera's delivered frame rate
+  (`frame_seq`); tracking took 3–6 ms per frame, so the models were not the limit.
+  `power_line_frequency` was 60 Hz; the mains here are 50 Hz. Nothing in the repo or udev sets these.
+- The user added light in front of the guest. Then, by hand on the running camera:
+  `v4l2-ctl -d /dev/video0 --set-ctrl=exposure_dynamic_framerate=0,power_line_frequency=1`.
+  Before: exposure 83 (8.3 ms), gain 1, fps median 30.1. After: exposure 99 (10 ms, a 50 Hz step),
+  gain 2, fps median 30.1 (min 30.0). Low light with the new setting is not yet measured.
+- Made persistent, test-first (`tests/test_local_camera.py`, 5 tests red before): `visual_worker.tune_camera`
+  runs `v4l2-ctl` on every `/dev/v4l/by-id/*C920*-video-index0` after each successful camera open (start,
+  replug, reopen); a missing `v4l2-ctl`, timeout or refusal only logs "C920 exposure controls not set".
+  Checked live: controls reverted by hand, Visual restarted (11:04, pid 55643), the controls came back as
+  0 / 50 Hz; fps median 30.1 (min 29.9 after warm-up). Low light not yet measured.
+  To undo: remove the `tune()` call in `run_local_camera` and set
+  `--set-ctrl=exposure_dynamic_framerate=1,power_line_frequency=2`.
+
+## AV Fusion root causes; evidence logs and Trend's voiceprint wired — 2026-11-11
+
+- User report: with overlap, a hidden guest or a silent guest, other people's speech and Trend's
+  own voice still reach the native voice. Code reading (not yet measured live) found:
+  1. Voice-to-face binding trusts face evidence computed against the raw microphone mix: Light-ASD
+     receives the unfiltered microphone (`Audio/.../stream.py` `push_audio` → `asd_bridge.offer`).
+     Before the lock any voice is ACCEPTed when the nearest face's ASD ≥ 0.7 (or MAR ≥ 0.5 without
+     ASD); after it an UNKNOWN slot is ACCEPTed on the target's ASD alone (`_locked_frame`, test
+     `unknown_with_target_asd`), and a TARGET slot on MAR alone.
+  2. A wrong lock persists: lock = (nearest face, solo slot) with 6 ASD rows in 3 s; that slot's
+     audio then enrolls the target voiceprint and TSE; `target_slots` never shrink and `label()`
+     checks them before `voice_rejected`.
+  3. No bot voiceprint: `av_worker` built `FusionGate` without `bot_voiceprint` and the kiosk never
+     fed Trend's audio (`bot_audio_sink` unused), so `bot_sim` was always None; Trend's echo was
+     recognised only after a slot was heard 2 s (25 rows), ≥80 % during playback.
+  4. Hidden guest: a TARGET slot is accepted on `voice_ok`, whose `voice_sim` updates only after each
+     1.0 s solo segment is embedded, so another speaker in that slot inherits the guest's score.
+  5. No evidence: `av_worker` never configured logging, so the Audio library's INFO lines
+     (`speaker_lock`, `speaker_identity`, `separated`) were dropped — 0 of 3.2 M log lines.
+  Latency: fixed 0.7 s STT hold, ≥6-row lock, 0.12 s ASD wait; 323 "diarizer behind realtime"
+  drops in the log (after the lock a dropped chunk silences the guest).
+- Steps 1 and 2 done, test-first (`tests/test_fusion_bot_voice.py`, 6 tests; 4 red before; the guard
+  test was green before): `av_worker.configure_logging()` sends `audio.*` INFO with time to
+  av-worker.log (model libraries stay quiet, never stdout). Per guest, `Worker.new_bot_voice()` builds a
+  `BotVoiceprint` + `bot_audio_sink` and the gate gets `bot_voiceprint`; the kiosk offers Trend's
+  first audible 3.5 s per guest (greeting clip and native replies, 48 kHz, after playback) through
+  `FusionProcess.bot_audio` (16 kB lines, dropped when the worker's input queue holds > 64 kB).
+  `tests/test_av_worker_ready.py` fakes updated for the gate's new argument.
+- Limit: slot embeddings skip rows while Trend plays, so the voiceprint labels Trend's slot BOT only
+  after that slot has had 1 s of solo speech outside playback (echo tail or flag gaps); it does not
+  change the first 2 s rule during playback. Fixes for causes 1, 2 and 4 can cut the guest's own words
+  and wait for the user's decision with the new logs.
+- Backend: 668–669 passed, 9 skipped, 13 environment-only collection errors; 2 of 4 full runs had one
+  failure in `tests/test_kiosk_socket.py::test_touch_checkout_places_shared_cart_without_confirmation`,
+  which uses no Fusion (15/15 alone); not shown to predate this change. API restarted to deploy.
+
+## TSE (BSRNN) speed and quality on the RTX 3060 — 2026-11-11
+
+- User authorised the GPU trial and stopped the kiosk services at 12:21 to free the GPU (so all numbers
+  are on an idle GPU; the shared-GPU case is not measured). Throwaway scripts in this session's scratchpad
+  (`tse_spike.py`, `tse_chunks.py`); no kiosk code touched. Material: the kiosk's own TTS voice clips
+  (`trendcoffee/static/voice/<voice>/greeting|goodbye.wav`, 2.8–3.2 s, clean, no café noise):
+  target enrolled from its greeting (≥3 s), mix = target goodbye + another voice's goodbye at 0/+3/+6 dB.
+- One call on the whole overlap (how `stream.py` uses it): 216–220 ms per call regardless of length
+  (the model pads to its 8 s window), load + warm-up 2.8 s. SI-SDR target: mix −0.3 → 11.8 dB
+  (maple/ember), −6.5 → 7.5 dB (+6 dB interferer), 0.2 → 16.6 dB (viola/spruce), −3.3 → 13.6 dB
+  (sonna/haetsal +3 dB); the other voice ends at −28 to −41 dB. Note `grep separated av-worker.log` = 0:
+  TSE had never run on a live guest before today.
+- Streamed in short hops with past context (hop output kept only): with 1.5 s context, 2 s hops keep the
+  one-call quality (10.9 / 16.3 / 13.6 dB), 1 s hops lose 2–5 dB (9.4 / 13.4 / 8.8), 0.5 s hops lose 4–9 dB
+  (5.0 / 12.4 / 4.9); 3 s context does not help 0.25–0.5 s hops (4.5–7.7 dB). Added latency ≈ hop + 217 ms,
+  i.e. ≈ 1.2 s at 1 s hops, ≈ 2.2 s at 2 s hops. Conclusion: compute is not the limit; the non-causal model
+  needs ≥1–2 s of overlap in hand, so TSE fits as a repair for overlapped stretches, not as a sub-second
+  live gate. A causal/streaming TSE would be needed for that.
+- Services restarted with `kiosk.py start` after the measurement.
+
+## New voice gate live on the kiosk (TREND_VOICE_GATE=gate) — 2026-11-11
+
+- Built step by step on `feat/voice-gate` (design `docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md`, plan
+  `docs/superpowers/plans/2026-11-11-kiosk-voice-gate.md`; 8 tasks, a task review each, a whole-branch review, one fix
+  wave re-checked by simulation). Fast-forwarded into `main` (221ff2e) at the user's request to run it on the real
+  kiosk; the working-tree duplicates of my own files were byte-identical to the branch and were removed first.
+- Switch: `TREND_VOICE_GATE=gate` in `.runtime/kiosk.env`; API restarted 15:29 (pid 280270) with no guest. Worker loaded
+  Silero VAD + TitaNet + BSRNN, no Sortformer. **To return to Fusion:** delete that line, `scripts/kiosk.py stop --service api`
+  then `start --service api` (only when `session_active` is false).
+- Not yet measured with a guest: delay (gate log `.runtime/voice-gate/gate-*.jsonl`, key `delay_ms`, `late`), companion speech
+  passed, Trend echo passed, guest words lost. Known limits to measure: first word ~0.2–0.5 s later (utterance hold); barge-in cut
+  ~0.16–0.25 s until the first voice score; stale-ASD onset loses ~0.16 s; capture (`TREND_VOICE_GATE_CAPTURE=1`) stays off.
+- Tests on main after the merge: 742 passed, 9 skipped, 1 xfailed, 13 environment collection errors; one earlier full run had
+  a single failure that three reruns did not reproduce (test not identified; `test_kiosk_socket` is a known intermittent).
+
+## First live test of the voice gate: logs read — 2026-11-11
+
+- Data: `.runtime/voice-gate/gate-*.jsonl` 15:31–15:51 (16 sessions with speech, 1,863 decided speech packets) and the Codex
+  rollouts (`output/voice-trace-2026-11-10/rollout_timeline.py "2026-11-11 15:29:00" "2026-11-11 15:52:00"`).
+- Works: Trend's echo blocked (315 packets while Trend played, all silenced; the 8 barge-ins accepted had guest ASD 0.91–1.0
+  and Trend-voice similarity ≤ 0.09); companion speech passed only 8 packets (0.64 s), all by rule 6 (guest ASD 1.0, no voiceprint
+  yet); in-worker delay live p50 13 ms / p90 24 ms, held onsets p50 109 ms / p90 257 ms; short words ("Kem", "Giá hả") reached Trend;
+  the 15:48:39 session passed 177/197 packets and every order sentence.
+- Root cause of lost guest words: the TitaNet voice score is unreliable on the guest's own voice. On packets that are surely the
+  guest (visible, ASD ≥ 0.7, nobody else talking, Trend silent, voiceprint ready; n=507 with a score) the score was p10 0.34 /
+  p50 0.54 / p90 0.71; 24 % ≤ 0.45 ("other voice") and only 24 % ≥ 0.65 ("match"). Per session it ranged from all-match (15:32:07)
+  to all-reject (15:38:54: median 0.17 on the guest's own ASD-confirmed words). Rule 3 lets a low score override a high ASD:
+  90 of 648 such packets (14 %) were silenced as `silenced_other_voice`.
+- Session 15:38:54 (97 s): after the QR sentence (15:39:46) about 434 speech packets (≈35 s) were silenced as `silenced_other_voice`
+  with guest ASD missing (None on 495/559 packets although the face was visible); with that session's bad voiceprint this was most
+  likely the guest. Why ASD stopped arriving while the face was visible is not yet known (no ASD-bridge log lines).
+- Trend's own voiceprint never matched (max similarity 0.21 vs 0.70), so echo blocking relies on ASD alone.
+- Staff meta-talk ("nó sẽ có tín hiệu khác nhau đi") reached Trend from the person at the kiosk (high ASD): the gate cannot tell
+  whom the guest is speaking to (known, by design).
+
+## Voice gate: lip movement alone no longer opens an utterance (7f7ac98) — 2026-11-11
+
+- User report: when the guest only moves the lips and another person talks, the other person's speech was accepted.
+  Reproduced in the log of session 16:00:07 (16:01:15–16:01:28): guest ASD 0.95–1.0, voice score 0.07–0.29, and the first
+  4 packets of every VAD run left as `kept_asd` because no voice score existed yet (24 of 112 packets accepted).
+- The voice score itself separates the voices; the gate used it wrongly. On the logs (labels inferred from ASD, no audio):
+  guest's own score with ≥ 1 s of speech p5 0.42 / median 0.60 (485 packets, 3 guest-alone sessions); speech over a silent
+  guest face max 0.24 (62 packets), lip-test voice max 0.32; a score on 0.32 s of speech put 67 % of sure guest packets
+  ≤ 0.45. So the handoff's "TitaNet unreliable" was mostly threshold and window length; "voiceprint learnt badly" in
+  session 15:38:54 is not proven. The model was not changed (`titanet_small`).
+- Change (user approved items 1, 2, 4; short words pass on ASD): see rule 3 and "Guest voiceprint" in
+  `docs/superpowers/specs/2026-11-11-kiosk-voice-gate-design.md`. Score only after 12 speech packets of a phrase (pauses
+  ≤ 0.32 s do not end a phrase); onset held until then; short phrase released on ASD 0.32 s after it ends; 10 s without
+  ASD-only short releases after lips moved over a rejected voice (added because the lip test's phrases were mostly < 1 s:
+  without it the replay still accepted 25 of 112); `voice_reject` 0.35; voiceprint discarded when its chunks disagree or it
+  matches over a silent guest face (`enrol_resets` in the decision log).
+- Verification: gate tests 90 passed, 1 xfailed; root suite in the worktree 737 passed, 9 skipped, 1 xfailed, 13 environment
+  collection errors, 0 failed; Ruff clean. Approximate replay of the live logs through the new core (logged scores, masked
+  and carried as the new driver would; not a live measurement): lip test 24 → 0 of 112 packets accepted; guest-alone
+  sessions with ASD ≥ 0.7 87 % → 98 % accepted (807 packets); speech over a silent guest face 5 % → 5 %.
+- Live: `main` fast-forwarded to 7f7ac98, API restarted 16:43 with no guest (pid 343230); worker loaded VAD, TitaNet, BSRNN
+  without errors. **Not yet measured with a guest.** Rollback: `git reset --hard 221ff2e` is NOT safe in the shared tree;
+  use `git revert 7f7ac98` or delete `TREND_VOICE_GATE=gate`, then restart the API with no guest.
+- Costs and known limits: first word of a phrase ≈ 1 s late, a short word 0.32 s after it ends; before the voiceprint exists
+  (first ≈ 1.5 s of clear guest speech) the lip bug remains (rule 2 is ASD only); rule 1 (Trend playing) unchanged: a
+  barge-in onset still opens on ASD and then needs score ≥ 0.65, which the guest's own voice reaches on about a third of
+  packets; a companion answering within 0.32 s of the guest is judged for up to ≈ 0.3 s with the guest's carried score;
+  thresholds rest on a few staff voices; missing ASD with a visible face (session 15:38:54) is still unexplained.
+
+## Voice gate: second lip test read; barge-in onsets also wait for a score (34c0355) — 2026-11-11
+
+- Logs 16:53–17:05 after 7f7ac98. Trend silent: every lip-over-another-voice stretch was silenced (scores 0.17–0.30);
+  guest-alone sessions 16:53 and 16:58 lost no packet as `silenced_other_voice`; no `enrol_resets`.
+- Still leaking: (1) session 16:56:57, while Trend spoke, 28 packets that later scored as another voice or echo (0.05–0.30)
+  were accepted before a score: 14 as barge-in onsets (rule 1 released on 2 ASD packets) and 14 from onsets that began in
+  Trend's playback tail (my 7f7ac98 exempted them from waiting). Codex heard "A lô, xin chào bạn", "Này", "Giúp" and Trend
+  answered. (2) sessions 17:02:53 and 17:03:08: no voiceprint yet (each test was a new guest, ≈10 s), so rule 2 and rule 1
+  decide on ASD only; "Chọn cho em một cái déc" and "Qua đây qua đây" passed. Speaker identity inferred from scores only.
+- Fix for (1), user report "vẫn bị" taken as the go-ahead: with a voiceprint a barge-in onset waits for the score and passes
+  when it is not a reject; after the release each packet needs score > 0.35 (was ≥ 0.65: the guest's own barge-ins at
+  0.52–0.61 were silenced, e.g. 16:54:22); tail onsets wait too; a reject over moving lips distrusts short ASD phrases
+  while Trend plays as well. Cost: a barge-in starts ≈ 1 s after the guest starts.
+- Verification: gate tests 99 passed, 1 xfailed; root suite 743 passed, 9 skipped, 1 xfailed, 13 environment collection
+  errors; Ruff clean. Approximate replay (logged scores): the 90 suspect packets of 16:56:57 28 → 0 accepted; guest-alone
+  16:53/16:58 while Trend plays 13 → 51 of 69 accepted, Trend silent 366 → 366 of 369; speech over a silent face 4 % → 4 %.
+- Live: main = 34c0355, API restarted 17:10 with no guest (pid 365126), models loaded. Not yet measured with a guest.
+- Open, not fixed: (2) before the voiceprint exists the gate has no voice identity, and Light-ASD cannot tell mouthing from
+  talking. Candidate: correlate the guest's mouth opening with the speech envelope; needs a staff capture session
+  (`TREND_VOICE_GATE_CAPTURE=1`, no real guests) to measure before building.
+
+## Lip movement versus real speech: SyncNet separates them, Light-ASD does not (CPU trial) — 2026-11-11
+
+- User decision: move to a model that measures lip–audio synchronisation. Research (primary sources): general ASD models share
+  the defect (LASER paper, arXiv 2501.11899: "existing ASD models often misclassify non-speaking instances when lip movements
+  and audio are unsynchronized"; LoCoNet audio-swapped accuracy 75.9 / 72.1 / 56.7 % on AVA / Talkies / ASW), so LR-ASD,
+  TalkNet or LoCoNet are not expected to fix it. SyncNet (joonson/syncnet_python) is built for this.
+- Offline CPU trial, no GPU, no guests: `output/voice-gate-sync-2026-11-11/sync_exp.py`, result `result-cpu.txt`. Clip:
+  SyncNet's `example.avi` (224×224 face crop, 25 fps, 12.7 s, real speech; same crop geometry as our Light-ASD crop before
+  its centre cut). "Other speech" = the clip's own audio rotated by 3 / 5 / 7 s (lips move, words differ). 1 s windows that
+  are mostly speech (30 matched, 97 other).
+  - Light-ASD (our ONNX): median probability 1.00 matched and 0.98–1.00 on other speech; at the gate's 0.7 it accepts 100 %
+    of matched and rejects only 24 % of other speech. The kiosk defect reproduces on an independent clip.
+  - SyncNet confidence: matched p10 8.6 / median 10.5; other speech median 3.1–3.4. Best threshold 6.5: 100 % matched
+    accepted, 98 % other rejected. The adapter is right: offset +3 and confidence ≈ 10 match the repository's documented
+    output for this clip.
+  - Crop rate is not the cause: with crops at 15 Hz filled to 25 slots (what `track_max_fps: 15` gives today) Light-ASD is
+    unchanged (23 % rejected); SyncNet still separates (threshold 5.0: 100 % / 92 %).
+  - Cost on 4 CPU threads per 1 s window: SyncNet 336 ms, Light-ASD 136 ms. GPU cost not measured (needs the user's go).
+- Limits: one clip, one speaker, English, clean studio audio, S3FD crops; "other speech" is the same voice. Nothing is
+  measured on the C920, Vietnamese, SCRFD boxes or with a real second speaker. Not wired into the kiosk.
+- Kept: weights at `.runtime/models/syncnet_v2.model` (sha256 in the `.json` beside it). **Licence: code MIT; the weights
+  carry no stated licence — not cleared for commercial use.**
+- To integrate (not started): Visual must keep the 224×224 colour crop (today only the grey 112×112 centre reaches ASD) and
+  publish a sync confidence per window; the gate then needs it, with ASD, wherever ASD alone opens audio today (before the
+  voiceprint, short phrases, missing score). First step: a staff capture with colour crops to measure on the kiosk itself.
+
+## SyncNet cost on the RTX 3060 (user authorised the GPU trial and accepted the weights' licence) — 2026-11-11
+
+- User decisions: GPU measurement allowed, kiosk services stopped for it; the SyncNet weights' unstated licence is accepted
+  for this kiosk; restarts no longer need a "no guest" check.
+- `output/voice-gate-sync-2026-11-11/sync_gpu_bench.py`; results `result-gpu-alone.txt`, `result-gpu-shared.txt`. fp32:
+
+  | Batch | GPU free (services stopped) | GPU shared (visual + avatar + api loaded, idle) |
+  |---|---|---|
+  | one full 1 s window (21 positions) | 14.5 ms median, 14.8 p90 | 16.7 ms median, 20.3 p90 |
+  | 3 new crops (0.2 s at 15 Hz) | 3.1 / 3.6 ms | 2.9 / 3.5 ms |
+  | 1 new crop | 1.7 / 2.3 ms | 1.8 / 3.2 ms |
+
+  Memory of the process: 364 MiB allocated, 522 MiB reserved by torch (GPU 5.8 → 6.3 GB of 12 GB with the kiosk loaded).
+  fp16 is slower (18.7 ms) and gives the same confidence, so fp32 stays. Whole-clip check on GPU: confidence 9.55, offset +3
+  (repository documents 10.02 / 3).
+- Not measured: cost while the avatar generates (GPU at its ~13 faces/s limit) and its effect on the avatar's frame rate;
+  accuracy on the C920, Vietnamese speech and a real second speaker.
+- Services stopped 17:5x and started again (visual 396353, avatar 396392, api 396414); all three ports listening, av-worker
+  loaded without errors.
+
+## Capture ready for a kiosk measurement of SyncNet — 2026-11-11
+
+- `Visual/tools/asd_capture.py`: the operator capture (`VISION_ASD_CAPTURE_DIR`) now also keeps the 224×224 colour face view
+  of each crop (JPEG 95) and the guide has a `lip_other_voice` phase (lips move without a voice while a video or another
+  person talks). The live path is unchanged: only the recording buffer asks for colour views. Focused Visual tests pass
+  (37); the 13 failures in `tests/application/test_ports.py` and `tests/presentation/test_mission_control.py` and the
+  `tests/test_imports.py` failure (it imports `Visual/.venv`) are the same before the change.
+- `output/voice-gate-sync-2026-11-11/sync_capture_eval.py CAPTURE_DIR`: SyncNet confidence, best offset and Light-ASD
+  probability per labelled phase. Checked end to end on a synthetic capture made from `example.avi` through the real
+  recorder at 15 Hz: speaking median 8.7, lip-over-other-speech median 3.3, threshold 5.75 → 100 % / 97 %; Light-ASD 1.00 / 0.99.
+- Not done: no kiosk capture yet (it records staff faces and voices, so it waits for the user's go); SyncNet is not wired
+  into Visual or the gate.
+- 18:16 capture switched ON at the user's request: `VISION_ASD_CAPTURE_DIR=.runtime/asd-capture` in `.runtime/kiosk.env`,
+  `trendcoffee/visual_worker.py` now honours it (`capture_buffer`, test `tests/test_visual_capture.py`; uncommitted, the
+  file also carries the earlier uncommitted C920 tuning). Visual restarted (pid 411705). **Every voice session is recorded
+  (faces, audio) until that line is deleted and Visual restarted.** Waiting for the staff run of
+  `Visual/.venv/bin/python Visual/tools/asd_capture.py guide .runtime/asd-capture`.
+
+## SyncNet measured on the kiosk itself (staff capture, real café noise) — 2026-11-11
+
+- Capture 18:21–18:31 (one staff member, C920, Vietnamese, real F&B noise, kiosk speaker not muted), 599 s, colour views at
+  14.7 Hz. The user noted the 7 phases could not be done as in a lab: Silero VAD heard no speech at all in `silent_video` and
+  `lip_other_voice` (no other voice loud enough), so the "other voice" negatives are made from the capture itself: the audio
+  of each phase where the guest reads aloud, shown with the face views of another phase (lips moving silently, or the guest
+  saying other words). Scripts and results: `output/voice-gate-sync-2026-11-11/sync_capture_eval.py`, `sync_capture_roc.py`,
+  `result-kiosk-capture.txt`, `result-kiosk-roc.txt`. Raw capture kept at `.runtime/asd-capture/` (249 MB, faces and audio,
+  directory mode 700).
+- Live gate in that session: guest speech accepted 148/148, 147/147, 73/76 packets; café noise gave 0 speech packets in the
+  four phases without the guest's voice.
+- Kiosk audio–video offset from matched speech: −1 frame (−40 ms), 98 % of 137 windows within ±1 frame.
+- Windows with VAD speech in ≥ 70 % of the window; confidence = median over offsets − best distance within ±2 frames of −1:
+
+  | Window | Keep 95 % of guest speech at | Moving-lip negatives rejected | of which silent mouthing |
+  |---|---|---|---|
+  | 1.0 s | 3.21 | 87 % | 89 % |
+  | 1.5 s | 3.41 | 93 % | 98 % |
+  | 2.0 s | 3.73 | 95 % | 98 % |
+
+  Without the offset restriction 1.0 s rejects only 73 %. Light-ASD on the same windows at 0.7: keeps 90 % of guest speech,
+  rejects 20 % of the moving-lip negatives (median 0.98 on them); with only café noise it scored silent mouthing 0.95–0.98.
+- SyncNet's confidence on real kiosk speech is about half the lab clip's (median 5.2 vs 10.5), so the lab threshold (6.5)
+  does not transfer.
+- Limits: one person, one session; the "other voice" is the same person's voice from another moment; not a live measurement.
+- Capture switched OFF again (line removed from `.runtime/kiosk.env`, Visual restarted).
+- Next (not started): Visual computes the calibrated confidence on ~1.5 s and publishes it with ASD; the gate requires it
+  wherever ASD alone opens audio or enrols the voiceprint.
+
+## SyncNet lip sync live in shadow mode (5242a3c) — 2026-11-11
+
+- User decision: before the voiceprint exists, phrases too short for lip sync (< 1.52 s) still pass on ASD.
+- Live adapter threshold, measured on the staff capture with the exact live computation (isolated 1.52 s windows, VAD speech
+  ≥ 70 %, offset −1; `output/voice-gate-sync-2026-11-11/sync_adapter_eval.py`, `result-kiosk-adapter.txt`):
+
+  | Threshold | Guest speech kept | Silent mouthing over other speech rejected | Guest saying other words rejected |
+  |---|---|---|---|
+  | 3.00 | 95 % | 95 % | 82 % |
+  | 3.25 | 93 % | 97 % | 85 % |
+  | 3.50 | 91 % | 98 % | 86 % |
+
+- Built (tests first): Visual `domain/lip_sync.py`, `infrastructure/active_speaker/syncnet.py`, sync windows from colour face
+  views in `AVBuffer`, scored in the ASD worker every ≥ 0.24 s, optional `sync` field on the pushed `asd` event; Audio
+  `FaceTrackBuffer.lip_sync`; gate `Signals.guest_sync` plus `guest_sync` / `sync_raw` in `.runtime/voice-gate/gate-*.jsonl`.
+  **Shadow mode: no gate rule reads it yet.** `trendcoffee/visual_worker.py` turns it on (`TREND_LIP_SYNC=0` turns it off;
+  uncommitted together with the C920 tuning and the capture switch in the same file).
+- Tests: root 770 passed, 9 skipped, 1 xfailed, 13 environment collection errors; Visual touched suites 354 passed; Audio domain
+  130 passed (with `PYTHONPATH=src`: Audio's own `.venv` imports another checkout, `/home/metek/Projects/jarvis/Audio`).
+  `test_av_worker_ready` caught a crash: a face buffer without `lip_sync` stopped the gate task; the read is now guarded.
+- Live: Visual 439793 ("SyncNet on cuda, offset −1 frames"), API 446592; GPU 6.5 GB of 12 GB with everything loaded.
+- Next: read `guest_sync` in the new decision logs from real use; if it separates there too, let the gate require
+  `guest_sync ≥ 3.0` where ASD alone opens audio before the voiceprint, and for voiceprint enrolment.
+
+## SyncNet now decides: low lip sync vetoes ASD-only audio (72e10cb) — 2026-11-11
+
+- Live logs 18:47–19:49 in shadow mode (`guest_sync`, windows ≥ 70 % speech): silent guest face (ASD ≤ 0.3) 208 windows,
+  none ≥ 3.0; ASD high and voice guest (≥ 0.5) 320 windows, 88 % ≥ 3.0; ASD high, voice unknown 73 %; ASD high, voice
+  ≤ 0.35 49 % (mixed: some are the guest with a wrong voice score, e.g. 19:40:34 lip sync 6.8). Likely lip test at 19:43:07
+  (ASD 0.97, voice 0.45, lip sync 1.25, accepted as `kept_asd`; Codex heard "Có kem tươi nữa", "Đổi tên thôi"): now cut.
+  A guest's own words at 19:42:09 had lip sync 2.4 but a matching voice (0.69): voice decisions are not vetoed.
+- Rule: `Thresholds.sync_accept = 3.0`. Below it (and only when a score exists): no rule 2 confirmation or release, no
+  `kept_asd` / `kept_asd_short` / ASD barge-in, no rule 6 mix → `silenced_lip_sync`. Once lip sync runs in a session the
+  voiceprint learns only from packets scored ≥ 3.0. No score (short phrase, first 1.5 s, lip sync off) → unchanged.
+- Replay of those logs (logged scores; approximate): voice-confirmed guest packets 604 → 588 accepted (−2.6 %); packets
+  without a voice decision 1105 → 1017 (−8 %, mix of guest and lip tests; speaker not labelled).
+- Tests: gate 117 passed, 1 xfailed; root suite 779 passed, 9 skipped, 1 xfailed, 13 environment errors (one run had one
+  failure that the next run did not reproduce, as noted before). API restarted 19:55 (pid 486891); the first start raced
+  with the old process shutting down and had to be repeated.
+- Rollback: `TREND_LIP_SYNC=0` in `.runtime/kiosk.env` and restart Visual (no scores → old behaviour), or revert 72e10cb.
+- Still open: lip movement over another voice in a phrase shorter than 1.52 s passes on ASD (user decision); thresholds rest on
+  one capture and one evening of staff use; missing ASD with a visible face is unexplained.
+
+## Lip-sync retest read; overlap path now vetoed too (62f8fb9) — 2026-11-12
+
+- Staff retest 09:33–09:43 (speaker inferred from voice/lip-sync scores and what Codex heard; step times not given):
+  lip movement over another voice with the voiceprint ready 09:42:28–09:42:43, 135 packets, none accepted; while Trend spoke,
+  3 tries, none accepted; guest speech 09:42:07 and 09:42:46–53, 116 packets, all accepted (lip sync 3.9–7.8).
+- Three leaks, 68 packets; Codex answered words of the other voice:
+  - 09:42:25, 23 packets ("Trâm tươi trà vải đào vô bánh tráng"): held onset released on an uncertain voice score 0.42; lip
+    sync later 3.35–3.52, just above 3.0. Not changed (one borderline case).
+  - 09:43:08, 30 packets ("Tất cả bánh tráng. Avocado, trà bánh"): a second person in view → overlap path (rule 5/6); the
+    mix and TSE output had no own lip-sync score, lip sync around them 0.3–1.8. **Fixed (user chose this proposal only).**
+  - 09:43:18, 15 packets ("Trà thảo mộc, bánh lan"): a 1.2 s phrase passing on ASD (lip sync ≈ 0 but no usable score).
+    Not changed: the user kept "short phrases pass on ASD".
+- Fix: rule 6 mix needs the packet's own score ≥ 3.0 or no low score in the last 10 s; a rule 5 stretch whose middle score
+  (or, without scores, the newest one ≤ 10 s old) is < 3.0 leaves as silence. Replay of today's logs: that leak 33 → 0
+  accepted, guest speech 116 → 116, everything else unchanged. Tests: gate 127 passed; root 790 passed, 9 skipped, 1 xfailed,
+  13 environment errors. API restarted (pid 35706); Visual and avatar had been restarted by someone else before (pids 2680,
+  2820), SyncNet still loaded.
+
+## Retest after 62f8fb9 read (2026-11-12 09:57–10:14) — overlap fix holds; lip sync now cuts some real speech
+
+- Mostly real staff use (orders 09:59–10:05, a long talk to Trend about recognition errors 10:10–10:12), few deliberate
+  lip tests. Speaker inferred from voice/lip-sync scores and what Codex heard.
+- Overlap path (fix 62f8fb9) live: another face talked in 107 speech packets; 5 accepted (10:02 "Bánh… Roll", the guest;
+  10:11:0x lip sync 2.5–4.4). With lip sync 0.0–0.5 (10:10:5x) nothing passed. Lip-movement-over-another-voice moments
+  10:08:25 (35 packets, voice 0.10, lip sync 1.8), 10:11:28, 10:12:28: none accepted.
+- New cost: `silenced_lip_sync` 92 packets, 23 with a guest-like voice (≥ 0.5) and 35 without a voice score. In the long
+  talk the guest's own sentences reached Codex in pieces ("Hay là nó hay bị nhầm chữ Bắc" / "với chữ kem"); lip sync on
+  the guest's speech there was often 2–3 (lower than the 3.9–7.8 of earlier tests).
+- Before the voiceprint, 10:06:31–36: ~60 packets accepted while ASD was mostly missing (None) after a rule 2 release; lip
+  sync 3.0–3.5 then 1.89; Codex heard "Trô nhỏ cái… mít to dữ vậy" (talk not addressed to Trend; known limit plus the
+  unexplained missing ASD). A missing ASD does not end a rule 2 release (only 4 explicit silent-face packets do).
+- Replay of today's logs (logged signals, approximate), accepted packets per window:
+
+  | Rule | Lip tests today (3 windows, 219 packets) | Guest talk 10:10–10:12 | Guest orders 09:59–10:05 |
+  |---|---|---|---|
+  | no lip sync | 53 | 398 | 392 |
+  | now: < 3.0 vetoes | 0 | 331 | 374 |
+  | 3.0, not when voice ≥ 0.5 | 0 | 349 | 374 |
+  | < 2.5 vetoes | 0 | 347 | 386 |
+  | < 2.0 vetoes | 0 | 371 | 389 |
+
+  Staff capture at 2.5 (2026-11-11): guest speech kept 99 %, silent mouthing rejected 90 %, guest saying other words 78 %.
+  Not changed: threshold choice waits for the user.
+- 2026-11-12 user chose 2.5: `Thresholds.sync_accept = 2.5` (commit after 62f8fb9); gate tests 128 passed, root 791 passed,
+  9 skipped, 1 xfailed, 13 environment errors; API restarted. Not yet measured live at 2.5.
+
+## First use at lip sync 2.5 read (2026-11-12 10:22–10:32)
+
+- 631 speech packets, real staff orders and a real complaint ("Ủa, hai ly mà sao một trăm năm mươi sáu ngàn"); no deliberate
+  lip test, so blocking at 2.5 is not re-measured live. `silenced_lip_sync`: 0. Long sentences reached Codex whole.
+- Still cutting real speech, now through the **voice score**: during the complaint (10:28:33–10:28:36, guest ASD ≈ 1.0) the
+  guest's own excited words scored 0.16–0.37 and were `silenced_other_voice`, while lip sync was 3.8–7.2; Codex got the
+  complaint in pieces ("Nhiêu", "Một ly trà đào", …). Lip tests so far never scored above 3.5; guest speech median ≈ 5.
+  Possible next rule (needs the user): high ASD and lip sync ≥ 5 accept even on a voice reject.
+- Unclear: 10:28:23 "Năm tháng nào đó" (before the voiceprint, lip sync 2.7, no voice score).
+
 - Replay of the recorded failed checkouts with this rule: all 26 resends are folded (no doubling); the 3 retries
   without lines were already right; no cart change between the two calls in any of them.
 - Tests in `tests/test_voice_checkout.py`: the 10:28 shape (resend + a new drink), resend alone, retry without
@@ -1677,6 +2029,26 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 ## Trend asks every new guest for fulfillment and a note before the first order (2026-11-12)
 
 - User request: each new guest (one conversation/Codex thread) is always asked how the order is served and for a note.
+## Real use at lip sync 2.5 read (2026-11-12 10:32–11:19)
+
+- ~1,550 speech packets, almost all real staff orders; no clear deliberate lip test. Packets with guest ASD ≥ 0.7 and lip sync
+  < 2.5 since 10:22: 63, none accepted (lip sync working in real use). Lip sync cut almost no real speech.
+- Main remaining loss is the **voice score** on the guest's own short answers: since 10:22, 93 packets with ASD ≥ 0.7 were
+  `silenced_other_voice` (voice 0.16–0.37); 73 had no lip-sync score yet, 8 had ≥ 5. Example 11:08:07–11:08:16: Trend asked
+  "dùng tại quán hay mang đi?", the guest's answer was cut twice (voice 0.27–0.33) and only the third try got through.
+- Replay (logged signals, approximate), accepted packets, current gate vs `voice_reject` 0.25:
+
+  | Window | Now (reject 0.35) | Reject 0.25 |
+  |---|---|---|
+  | guest answers cut today (4 windows, 112 packets) | 9 | 97 |
+  | lip test 09:42:28–43 (137 packets) | 0 | 28 |
+  | other lip tests (A, B, 10:08:25, 11:12:02) | 29 | 29 |
+  | everything since 10:22 (2,186) | 1,385 | 1,492 |
+
+  Not changed: needs the user, and the 28-packet lip-test leak at 0.25 should be closed first.
+- 11:11:59–12:00.1 (before the voiceprint): a rule 2 release carried 8 held packets without their own lip-sync score while
+  lip sync just before was 0.08–0.68; Codex heard "Vẫn liền hả", "Mang đi" (speaker unclear).
+
 - `trendcoffee/codex_voice.py` `INSTRUCTIONS`: new "FIRST ORDER OF A NEW GUEST" rule — before the first order, one short
   question for what is still missing ("Bạn dùng tại quán hay mang đi, và có ghi chú gì cho món không ạ?"), skipping parts
   the guest already said; the order is not placed until the answer, and the requested drinks sit in the cart on screen
@@ -1689,6 +2061,11 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   before, green after). Root suite 804 passed, 9 skipped, 1 xfailed, 13 environment errors; ruff clean. API restarted.
   Model behaviour not yet verified live.
 - Follow-up (13:05–13:06 live): Trend asked the question correctly, but the drinks were only shown on the menu, so the dock
+- Done (user go-ahead "progress"): commit after 1ebd564 — `voice_reject` 0.25, and lips moving while lip sync < 2.5 start
+  the 10 s ASD distrust, during which an ASD-only onset release needs the releasing packet's own lip sync ≥ 2.5. Replay:
+  cut guest answers 9 → 98 of 112 accepted, all lip tests unchanged (09:42:28–43 stays 0), all since 10:22 1,385 → 1,493,
+  long guest talk 347 → 337. Tests: gate 135 passed; root 803 passed, 9 skipped, 1 xfailed, 13 environment errors. API
+  restarted. Not yet measured live.
   said "Your cart is empty" (the user wants them in the cart while asked). `kiosk_checkout` gained `hold=true`: the lines go
   into the cart and the cart view opens, nothing is ordered (`held: true`), even with a known fulfillment; the next
   kiosk_checkout resending those lines (with notes and fulfillment) is folded like a retry (`self.unplaced`), so they are
@@ -1702,5 +2079,78 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   2026-11-12 03:36Z – 2026-11-15 03:36Z, bank transfer allowed, 124 eligible variants, slug `fa180e0df6`; `Testmon` now
   inactive with 0 uses. `HIDDEN_VOUCHER_CODE = "TestAI"` (`trendcoffee/merchant.py`); the eligibility rules and the 10 %
   ceiling are unchanged. A live check of `hidden_voucher` for a Trà vải đào order returned `fa180e0df6`.
+## First use after 2d6e8c3 read (voice reject 0.25 + lip-sync distrust; 2026-11-12 11:36–12:15)
+
+- Lips moving with lip sync < 2.5 (guest ASD ≥ 0.7): 129 packets, 3 accepted, all `kept_voice` (a matching voice, by
+  design). Lip-movement-like moments 11:52:14, 11:52:18, 11:53:38, 11:54:02 (held by the new distrust), 11:54:04: none
+  accepted.
+- Voice-score cuts of the guest's face (ASD ≥ 0.7, Trend silent): 24 of 646 packets (3.7 %), voice 0.09–0.13, against
+  91 of 1,207 (7.5 %) at 0.35 earlier today. Short answers passed at once ("Dạ có", "Tại quán" 12:07).
+  `silenced_lip_sync` on the guest's face: 23 (3.6 %).
+- 11:51–11:55 a group stood at the kiosk: the guest's remarks to the others reached Trend with good lip sync (3–4)
+  ("Thấy không, hồi nãy em nói cái câu nó nghe chưa hết", …) — the known limit: the gate cannot tell whom the guest
+  addresses. 12:04:33 the guest's repeat "bánh lạt" was cut at voice 0.12 (lip sync 2.8).
+
 - Test `tests/test_hidden_voucher.py::test_the_kiosk_merchant_uses_the_hidden_voucher` now expects `TestAI` (red before,
   green after). API restarted. Not yet seen on a real order: the merchant total should be 10 % below the listed total.
+## Real use read, 2026-11-12 12:15–12:42 (gate 2d6e8c3)
+
+- 1,118 speech packets, 851 accepted; orders plus a guest talking with a colleague about the screen design.
+- Lips moving with lip sync < 2.5 (guest ASD ≥ 0.7): 73 packets, none accepted.
+- Guest's face, Trend silent (765 packets): `silenced_other_voice` 0 (was 3.7 % at 11:36–12:15 and 7.5 % before the
+  0.25 change), `silenced_lip_sync` 34 (4.4 %), `silenced_uncertain` 0.
+- 12:19 the guest's talk to a colleague ("Còn cái logo này em làm xinh nữa", …) reached Trend with lip sync 3.6–7: the known
+  limit (the gate cannot tell whom the guest addresses). Short words read one by one at 12:37–12:38 passed on ASD (user
+  decision for phrases < 1.52 s).
+
+## Guest's first words kept when the releasing lip sync covers them (commit after 2d6e8c3) — 2026-11-12
+
+- User: "cắt nhầm câu trả lời khách". Lip-sync cuts 11:36–12:42 (93 packets) sat mostly at the start of the guest's phrases
+  or during overlaps: the first windows of a phrase still hold the sound before it. Tried on the kept logs:
+  `sync_accept` 2.0 (staff capture: silent mouthing rejected 90 % → 78 %, rejected); a mid-phrase hold-and-re-check (+3
+  packets only, dropped); **release cover**: when the packet releasing an onset scores ≥ `RECHECK_ACCEPT` 3.0, the
+  low-scored held packets leave with it (+29 of the guest's packets, lip-like moments unchanged) — implemented, test first.
+  2.5 was not used for the cover: a 09:42:33 lip-test onset was released by a packet scoring 2.53.
+- Gate tests 99 passed (one older test now confirms with 2.8 so it still checks that low lip sync does not confirm);
+  root 808 passed, 9 skipped, 1 xfailed, 13 environment errors. API restarted.
+- Decision logs 11:07–12:42 archived in `output/voice-gate-logs-2026-11-12/` (the kiosk keeps only 30 files; the morning
+  lip tests are already gone).
+- Short words 12:37–12:38 ("Dâu đá", "Cam", "Xoài", "Tiramisu"; user reported them cut): the gate passed them all
+  (`kept_asd_short`, released 0.6–0.8 s after each word). Codex heard "Dâu đá" and "Cam" while Trend was saying the QR
+  sentence and did not act on them; at 12:37:53 the next late-released word cut off Trend's new reply (460 ms dropped), and
+  "Xoài … Tiramisu … Matcha" were transcribed only when the voice session ended at 12:38:39 (no reply for ~45 s). Native
+  turn-taking after a barge-in, not a gate cut; not investigated yet.
+
+
+## Why Trend stayed silent after short words (12:37–12:38): the native voice left the guest turn open — 2026-11-12
+
+- Not the gate: all 9 phrases 12:36:56–12:38:28 were forwarded (`kept_asd_short`, 0.6–0.8 s after each word).
+- Rollout `01a1ce41-eb99`: one user item was created at 12:37:53.7 (UUIDv7 time of its id) and logged only at session close
+  12:38:39.6 with "Te. Xoài. Đánh lạnh. Tiramisu. Matcha": the guest turn opened by a 0.32 s burst (4 packets) never ended, so
+  no reply was made for 46 s. "Dâu đá" and "Cam" were separate, ended turns spoken during the QR sentence; no reply followed.
+- Probe with synthetic speech straight into the native voice (no microphone, no gate, tools refused):
+  `output/voice-turn-end-2026-11-12/turn_end_probe.py`, results `turn-end-*.json`.
+
+  | Session | Burst | Result |
+  |---|---|---|
+  | fresh | "Te" 0.32 s | turn ended after 2.2 s, reply |
+  | after one request + reply | "Te" 0.32 s | turn open 17 s until the next word (`history-no-bargein`) |
+  | after a barge-in over a reply | "Te" 0.32 s | open 17 s until the next word (`reply-bargein`) |
+  | after a barge-in over the kiosk's QR sentence | "Te" 0.32 s | open 17 s until the next word (`qr-bargein`) |
+  | after one request + reply | "Te" 0.32 s | ended after 3.2 s (`unstick`) |
+  | after one request + reply | "Cho mình hai" 0.79 s (incomplete sentence) | ended after 2.6 s |
+  | any | "Xoài", "Tiramisu", "Matcha", "Mang đi" 0.4–0.6 s | ended after 1.3–1.7 s; "Te" not picked up at all twice |
+
+  So: a very short burst (≈0.3 s) after some conversation opens a guest turn that the native voice often (3 of 4 trials)
+  does not close until more speech arrives; it is not caused by a barge-in, by the QR sentence or by an incomplete
+  sentence. Turn ending is inside the Codex native voice (`thread/realtime/start` has no turn-detection setting here).
+  Not explained: why the four later words did not close the turn in the live case (in the probe the next word did).
+- Older than the gate: 27 user turns stayed open ≥ 12 s on 2026-11-10..12 (some are long sentences), e.g. 11-10 08:53
+  "Cho mình hai" 22 s until close, 11-11 17:34 93 s.
+- Diagnostics defect found on the way: "A guest turn cut Trend off … N ms dropped" fires at almost every guest turn
+  (371 of the last 400 report 340–520 ms): `SpeakerTrack.buffered_ms()` is the standing 500 ms playout target, not
+  speech. It does not show that Trend was speaking; same for "reply audio arrived while the speaker was stopped".
+- `appendSpeech` during the probe's open turn was not spoken (one trial, the turn had already ended): not a proven way out.
+- Not fixed. Candidate (needs the user's go; `trendcoffee/kiosk.py` has another session's uncommitted work): a kiosk
+  watchdog — a guest turn open for ~4 s after the last forwarded speech hands the words heard so far to Codex
+  (`start_turn`, as `take_over_promise` does), so Trend answers or asks again instead of staying silent.

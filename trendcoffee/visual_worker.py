@@ -1,12 +1,40 @@
 """Visual worker: server camera first, browser camera as a fallback."""
 
+import glob
 import logging
+import os
 import signal
+import subprocess
 import time
 from pathlib import Path
 
+# 2026-11-11: in low light the C920 lengthened exposure past one frame and fell to 15 fps
+# (`exposure_dynamic_framerate` 1), with 60 Hz anti-flicker on 50 Hz mains. The camera forgets
+# these controls on replug or reboot, so every successful open sets them again.
+C920_CONTROLS = "exposure_dynamic_framerate=0,power_line_frequency=1"
 
-def run_local_camera(state, cfg, router, open_source):
+
+def tune_camera(by_id_dir="/dev/v4l/by-id", run=subprocess.run):
+    """Hold the C920 at its full frame rate with 50 Hz anti-flicker; failure only warns."""
+    logger = logging.getLogger(__name__)
+    for device in sorted(glob.glob(os.path.join(by_id_dir, "*C920*-video-index0"))):
+        try:
+            result = run(
+                ["v4l2-ctl", "-d", device, f"--set-ctrl={C920_CONTROLS}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logger.warning("C920 exposure controls not set on %s: %s", device, error)
+            continue
+        if result.returncode != 0:
+            logger.warning(
+                "C920 exposure controls not set on %s: %s", device, result.stderr.strip()
+            )
+
+
+def run_local_camera(state, cfg, router, open_source, tune=tune_camera):
     """Keep capturing locally; browser input remains available during retries."""
     logger = logging.getLogger(__name__)
     capture = None
@@ -16,6 +44,7 @@ def run_local_camera(state, cfg, router, open_source):
             if capture is None and time.monotonic() >= next_attempt:
                 try:
                     capture = open_source(cfg.camera_id, cfg.camera_width, cfg.camera_height)
+                    tune()
                 except (RuntimeError, OSError) as error:
                     logger.warning("Local camera unavailable; browser fallback ready: %s", error)
                     next_attempt = time.monotonic() + 2.0
@@ -35,6 +64,20 @@ def run_local_camera(state, cfg, router, open_source):
             capture.release()
 
 
+def capture_buffer(environ):
+    """The operator's ASD capture (`VISION_ASD_CAPTURE_DIR`, staff only; off by default).
+
+    Returns the recording buffer that keeps every audio packet, face crop and colour face view of
+    a voice session for Visual/tools/asd_capture.py, or None when the switch is not set.
+    """
+    directory = environ.get("VISION_ASD_CAPTURE_DIR", "").strip()
+    if not directory:
+        return None
+    from Visual.tools.asd_capture import RecordingAVBuffer
+
+    return RecordingAVBuffer(directory)
+
+
 def main():
     from Visual.application.camera_router import CameraRouter
     from Visual.application.state import SharedState
@@ -49,13 +92,23 @@ def main():
         ws_port=9877,
         asd_provider="light_asd",
         asd_model_path=str(root / ".runtime/models/light_asd.onnx"),
+        # Lip sync beside ASD (2026-11-11); TREND_LIP_SYNC=0 turns it off. Optional: without the
+        # weights Visual starts without it.
+        sync_provider="none" if os.environ.get("TREND_LIP_SYNC", "").strip() == "0" else "syncnet",
+        sync_model_path=str(root / ".runtime/models/syncnet_v2.model"),
         metric3d_input_size=(308, 532),
         use_calibration=False,
         use_undistort=False,
     )
     state = SharedState(cfg.mouth_scale)
+    capture = capture_buffer(os.environ)
+    if capture is not None:
+        state.asd = capture
+        print(
+            "Kiosk Visual: ASD capture ON (records faces and audio of voice sessions)", flush=True
+        )
     models = build_models(cfg)
-    missing = [name for name, model in models.items() if model is None]
+    missing = [name for name, model in models.items() if model is None and name != "lip_sync"]
     if missing:
         raise RuntimeError("required_visual_models_unavailable: " + ", ".join(missing))
     start_workers(state, cfg, models)
