@@ -43,7 +43,7 @@ import beerCategory from '../Category/Foamy beer mug and wine glass-9.png'
 import teaCategory from '../Category/Teapot and tea cup icon-10.png'
 import customPriceCategory from '../Category/Restaurant kiosk price tag-11.png'
 import cartBucket from '../Category/green-open-bucket-no-drumstick.png'
-import halloweenLogo from '../Category/Haunted Trend Coffee logo-2.png'
+import brandLogo from '../Category/Noel Trend Coffee logo.png'
 
 const categoryIcons: Record<string, string> = {
   'cà phê': coffeeCategory,
@@ -539,7 +539,7 @@ export default function App() {
   if ((loading || bootError) && !assistantIdle)
     return (
       <main className="boot-screen">
-        <img src={halloweenLogo} alt="Trend Coffee" className="boot-brand-logo" draggable={false} />
+        <img src={brandLogo} alt="Trend Coffee" className="boot-brand-logo" draggable={false} />
         <h1>{loading ? t('Trend đang chuẩn bị thực đơn…') : t('Chưa kết nối được với Trend')}</h1>
         <p>{t(bootError) || t('Một chút cà phê, một ngày thật vui.')}</p>
         {bootError && (
@@ -564,7 +564,7 @@ export default function App() {
         <header className="topbar">
           <a
             href="/"
-            className="brand brand-halloween"
+            className="brand brand-noel"
             aria-label={t('Trend Coffee, trang thực đơn')}
             onClick={(event) => {
               event.preventDefault()
@@ -574,12 +574,7 @@ export default function App() {
               setVoiceMenuIds(null)
             }}
           >
-            <img
-              src={halloweenLogo}
-              alt="Trend Coffee"
-              className="brand-logo-img"
-              draggable={false}
-            />
+            <img src={brandLogo} alt="Trend Coffee" className="brand-logo-img" draggable={false} />
           </a>
           <div className="header-actions">
             {settingsVisible && <SettingsDialog voice={voice} staffOnly={staffOnly} />}
