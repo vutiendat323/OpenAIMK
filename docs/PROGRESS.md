@@ -1617,3 +1617,90 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Change, test-first (`tests/test_merchant.py::test_payment_initiation_waits_longer_than_other_merchant_calls`,
   red before): `MerchantClient.initiate` uses `INITIATE_TIMEOUT` = 8 s; every other merchant call keeps 4 s.
   57 merchant/checkout/voucher/card tests pass. Deployed with an API restart while the kiosk was free.
+
+## Voice order quantity doubled after a failed checkout — fixed (2026-11-12)
+
+- Complaint 10:28 ("hai ly mà sao một trăm năm mươi sáu ngàn"): Codex called `kiosk_checkout` with Trà vải đào ×1
+  and no fulfillment → `fulfillment_required`, but the drink had already been added to the kiosk cart. After the
+  guest said "Dùng tại quán", Codex resent Trà vải đào ×1 with the fulfillment; the cart merged it → order ×2,
+  156.000đ (merchant slug `5d54443943`, card 10). Codex's arguments were right; the kiosk doubled them.
+- Rollouts 2026-11-06..12: 30 failed checkouts carrying lines; 27 retries resent them, 26 doubled every drink
+  (e.g. 2026-11-07 Trà vải đào 3 → 6; today also 10:31 cinnamon roll 1 → 2). The 3 retries without lines were right.
+- Fix (`trendcoffee/kiosk.py`, `kiosk_checkout`; user asked that the drink stay on screen while Trend asks
+  "mang đi hay tại quán?", so a first rollback version was replaced): a call that adds lines and then fails keeps
+  them in the cart and remembers the cart before it and what it added (`self.unplaced`). The next
+  `kiosk_checkout` whose lines contain every drink of that failed call (by item id, quantity ≥) into the cart it
+  left, untouched since, starts again from the cart before it, then adds. A later cart change, or a resend
+  lacking one of those drinks, adds normally. Order placement and its idempotent retry are unchanged.
+- Replay of the recorded failed checkouts with this rule: all 26 resends are folded (no doubling); the 3 retries
+  without lines were already right; no cart change between the two calls in any of them.
+- Tests in `tests/test_voice_checkout.py`: the 10:28 shape (resend + a new drink), resend alone, retry without
+  lines, and a cart change in between (red before, green after). Root suite 795 passed, 9 skipped, 1 xfailed,
+  13 environment errors; ruff clean. API restarted (pid 79668), `/health` 200. Not yet verified with a live
+  voice order.
+- The 10:28 support request was `queued_local` (not delivered): staff should check order `5d54443943` by hand.
+
+## Merchant rejections now log the merchant's reason (2026-11-12)
+
+- Read of 11:05–11:20 after the quantity fix: 3 failed checkouts retried, all 3 orders had the requested quantities
+  (11:08 Trà vải đào 1 / Latte 1 / Trà Bắc 3, 11:11 cam vắt 1, 11:16 Chocolate Coco 1); the other 13 checkouts matched.
+- Two orders were rejected by the merchant at creation (11:08:28 Trà vải đào, Latte, Trà Bắc ×3; 11:19:36 Matcha latte,
+  Cinnamon rolls, Salted egg charcoal croissant): stored `merchant.state = rejected` (an HTTP 4xx, not 5xx), but
+  `MerchantClient._request` dropped the status and body, so the reason is lost. Same for earlier rejections.
+  Unverified guess: Trà Bắc or the croissant unavailable on the merchant while the kiosk menu says `unknown`.
+- Change (`trendcoffee/merchant.py`): a non-2xx merchant answer logs `Merchant <method> <path> rejected at HH:MM:SS
+  with HTTP <status>: <first 300 characters of the body on one line>`; a failure while reading that body keeps the
+  rejection a rejection. Test `tests/test_merchant.py::test_a_rejection_logs_the_merchant_status_and_reason` (red
+  before, green after). Root suite 796 passed, 9 skipped, 1 xfailed, 13 environment errors; ruff clean. API restarted.
+
+## Payment screen names take out / dine in under the order code (2026-11-12)
+
+- User request (screenshot of order #5FD17B85F7): under the order code on the checkout payment screen, show how the
+  order is served, in the kiosk language: "Mang đi" / "Take out", "Tại quán" / "Dine in", plus " · Bàn N" /
+  " · Table N" when a table is set. Existing translations only (`translations.ts` not changed).
+- `frontend/src/orderPlace.ts` (+ `orderPlace.test.ts`, red before, green after); `PaymentQr` takes optional
+  `fulfillment` / `tableLabel` (only `CheckoutResult` passes them; the progress view is unchanged); CSS reuses the
+  order-code style (`.payment-order-place`).
+- Checks: frontend 80 tests passed, typecheck, oxlint, prettier clean; `npm run build`; browser test
+  `tests/test_merchant_browser.py` asserts "Mang đi" under the code (2 passed; 375 px screenshot shows "MANG ĐI" under
+  "#MERCHANT-BROWSER"). The kiosk page must be reloaded to load the new assets.
+
+## Header and boot logo: Halloween → Noel (2026-11-12)
+
+- User request: replace the Halloween "Trend Coffee" logo with `frontend/public/noel_logo_trend.png` (1448×1086, content only
+  ~1404×634 inside transparent margins). A margin-cropped, 800 px wide copy is `frontend/Category/Noel Trend Coffee logo.png`
+  (the original in `public/` is untouched); `App.tsx` imports it for the top bar and the boot screen (`brandLogo`; the unused
+  `brand-halloween` class became `brand-noel`). The old `Haunted Trend Coffee logo-2.png` stays in `Category/`.
+- Checks: frontend 80 tests, typecheck, oxlint, prettier; `npm run build`. Screenshot of the live kiosk header (Chromium, 1280 and
+  375 px): logo 105×48 px, no overflow. The page must be reloaded to load the new assets.
+
+## Trend asks every new guest for fulfillment and a note before the first order (2026-11-12)
+
+- User request: each new guest (one conversation/Codex thread) is always asked how the order is served and for a note.
+- `trendcoffee/codex_voice.py` `INSTRUCTIONS`: new "FIRST ORDER OF A NEW GUEST" rule — before the first order, one short
+  question for what is still missing ("Bạn dùng tại quán hay mang đi, và có ghi chú gì cho món không ạ?"), skipping parts
+  the guest already said; the order is not placed until the answer, and the requested drinks sit in the cart on screen
+  meanwhile (`kiosk_checkout` with `hold=true`, see the follow-up below); the answer (even "không") places the order in
+  one kiosk_checkout with item notes; the note question is not repeated, later orders reuse the fulfillment.
+  The "checkout as soon as fulfillment is known" and delegated-choice rules now defer to it. `VOICE_INSTRUCTIONS`: the voice
+  delegates fulfillment and note answers, including a plain "không". Project rules updated.
+- Cost: an order that names the drink and the fulfillment but no note now takes one more guest turn before the QR.
+- Test `tests/test_voice_checkout.py::test_a_new_guest_is_always_asked_how_it_is_served_and_for_a_note` (wording only; red
+  before, green after). Root suite 804 passed, 9 skipped, 1 xfailed, 13 environment errors; ruff clean. API restarted.
+  Model behaviour not yet verified live.
+- Follow-up (13:05–13:06 live): Trend asked the question correctly, but the drinks were only shown on the menu, so the dock
+  said "Your cart is empty" (the user wants them in the cart while asked). `kiosk_checkout` gained `hold=true`: the lines go
+  into the cart and the cart view opens, nothing is ordered (`held: true`), even with a known fulfillment; the next
+  kiosk_checkout resending those lines (with notes and fulfillment) is folded like a retry (`self.unplaced`), so they are
+  counted once and the notes land on the right lines. The prompt now holds the drinks in the same turn as the question.
+  Tests: hold with and without a known fulfillment, schema; root suite 811 passed, 9 skipped, 1 xfailed, 13 environment
+  errors; ruff clean. API restarted. Not yet verified live.
+
+## Hidden voucher: TestAI replaces Testmon (2026-11-12)
+
+- User request: new voucher code `TestAI`. Public merchant read: `TestAI` active, `percent_order` 10 %, 30 uses left,
+  2026-11-12 03:36Z – 2026-11-15 03:36Z, bank transfer allowed, 124 eligible variants, slug `fa180e0df6`; `Testmon` now
+  inactive with 0 uses. `HIDDEN_VOUCHER_CODE = "TestAI"` (`trendcoffee/merchant.py`); the eligibility rules and the 10 %
+  ceiling are unchanged. A live check of `hidden_voucher` for a Trà vải đào order returned `fa180e0df6`.
+- Test `tests/test_hidden_voucher.py::test_the_kiosk_merchant_uses_the_hidden_voucher` now expects `TestAI` (red before,
+  green after). API restarted. Not yet seen on a real order: the merchant total should be 10 % below the listed total.
