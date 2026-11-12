@@ -2226,3 +2226,28 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   `flushTranscriptTailOnSessionEnd` is not used; it would hand the tail to Codex at session end only, not fix the silence.
 - Checks: root suite 814 passed, 9 skipped, 1 xfailed, 13 environment collection errors (same 13 as before); ruff check and
   format clean. API restarted (pid 275048). Not yet seen live: how many "cut" lines remain per guest turn.
+
+## Guest-turn watchdog: the kiosk hands the words of a turn the native voice left open to Codex (2026-11-12)
+
+- User go: "làm watchdog lượt khách". Cause and limits are in the entries above (V3 has no turn-detection setting and no commit
+  event; the kiosk cannot end the turn).
+- Design, test first (`tests/test_open_turn.py`, 10 tests; red 8 of 10, then green): on `thread/realtime/userTurn/started` the
+  kiosk starts a watcher in `InteractionHost._open_voice` (`watch_open_turn`). It waits `OPEN_TURN_WAIT` = 4 s without guest
+  speech accepted by the gate, new user transcript deltas or Trend speech (`self.playing`). Turns that closed by themselves did
+  so within 1.3–3.2 s in the probe, so 4 s sits above them. A user `transcript/done` or an `assistantTurn/started` ends the watch.
+  If words were heard it runs `codex.start_turn(thread, open_turn_turn(words, history))` and tells the voice with a developer
+  note (`open_turn_note`: do not delegate those words again, relay Codex's result; new requests are delegated as usual), the same
+  two steps as `take_over_promise`. The turn text asks Codex to act on a clear request, otherwise to ask one short question, and
+  never to add words. One hand-over per turn; `audio_metrics["open_turn_handoffs"]` counts them; the log line is
+  "A guest turn stayed open at …, N s after the last speech; the kiosk hands the N words heard to Codex" (numbers only).
+- No words heard: only the log line "… no words heard; nothing handed to Codex", no Codex turn (a burst nothing transcribed).
+- Words are found by role, not turn id: in the probe a delta ("Ừ") came 50 ms before `userTurn/started`, and `NativePeer`
+  keeps one id per role once a delta has arrived, so the start event's id can differ from the transcript's. Two tests cover this.
+- Tests were checked by breaking each guard in turn (done / answer do not close the turn, playing does not hold it back, new
+  words do not renew the wait): all caught; one test was tightened after a break slipped through.
+- Real Codex, synthetic speech (copy of the turn-end probe with a `!turn:` step, scratchpad): after `turn/start` the voice spoke
+  2.1 s (run 2) and 4.7 s (run 1) later while it was idle. NOT verified: the case that matters, a hand-over while the guest turn is
+  still open. In both runs the 0.32 s "Te" opened no guest turn at all (`userTurn/started` never came), so the stuck turn was not
+  reproduced; whether the voice speaks Codex's answer while its guest turn is open is unknown until a live test.
+- Checks: root suite 824 passed, 9 skipped, 1 xfailed, 13 environment collection errors (same 13); ruff check and format clean.
+  API restarted (pid 285678). To read after a live test: `rg "stayed open" .runtime/kiosk-api.log`.

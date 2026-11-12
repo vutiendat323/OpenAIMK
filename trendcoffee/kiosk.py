@@ -43,6 +43,8 @@ from .session_notices import (
     fallback_text,
     guest_situation,
     idle_nudge_turn,
+    open_turn_note,
+    open_turn_turn,
     qr_sentence,
     time_warning_turn,
 )
@@ -316,6 +318,12 @@ WARNING_POLL = 0.1
 # start up to PROMISE_ALLOWANCE before the guest's transcript arrives.
 PROMISE_WAIT = 3.0
 PROMISE_ALLOWANCE = 3.0
+# A guest turn the native voice leaves open (2026-11-12: a ~0.3 s burst, 3 of 4 probe trials; the
+# V3 session has no turn-detection setting and no commit event) is handed to Codex after this
+# long without guest speech, new words or Trend speech. Turns that closed by themselves did so
+# within 1.3-3.2 s in the probe.
+OPEN_TURN_WAIT = 4.0
+OPEN_TURN_POLL = 0.25
 # Codex's answer not yet said this long after it arrived (and after Trend stops speaking) is
 # asked for again (2026-11-07). Answers that were relayed were spoken within 4.3-6.2 s.
 RELAY_WAIT = 5.0
@@ -464,6 +472,8 @@ class InteractionHost:
         self.speaker = None
         self.discard_logged = False  # one log per reply when its audio is not played
         self.promise_wait = PROMISE_WAIT
+        self.open_turn_wait = OPEN_TURN_WAIT
+        self.open_turn_poll = OPEN_TURN_POLL
         self.relay_wait = RELAY_WAIT
         self.playback_lock = asyncio.Lock()
         self.playback_tasks = set()
@@ -1104,6 +1114,59 @@ class InteractionHost:
                     thread, "developer", takeover_note(request, promise=True)
                 )
 
+        # The guest turn now open, if any. Words are found by role, not by turn id: NativePeer
+        # numbers a turn by role once a delta has arrived, so the id in userTurn/started can
+        # differ from the transcript's, and a delta can come just before the start event.
+        open_turn = {"serial": 0, "open": False, "at": 0.0}
+        heard_key = [None]  # transcript_buffers key of the newest guest delta
+
+        async def watch_open_turn(serial):
+            """The native voice never closed this guest turn: hand the words heard so far to Codex."""
+            while True:
+                if not (
+                    open_turn["open"]
+                    and open_turn["serial"] == serial
+                    and self.active
+                    and generation == self.generation
+                ):
+                    return
+                if self.playing:
+                    open_turn["at"] = self.clock()  # Trend is speaking: not a stuck turn yet
+                last = max(open_turn["at"], self.last_accepted_audio_at or 0.0)
+                quiet = self.clock() - last
+                if quiet >= self.open_turn_wait:
+                    break
+                await asyncio.sleep(min(self.open_turn_wait - quiet, self.open_turn_poll))
+            open_turn["open"] = False  # one hand-over per turn
+            if not hasattr(self.codex, "start_turn"):
+                return
+            words = transcript_buffers.get(heard_key[0], "").strip() if heard_key[0] else ""
+            stamp = time.strftime("%H:%M:%S")
+            if not words:
+                logging.getLogger(__name__).warning(
+                    "A guest turn stayed open at %s with no words heard; nothing handed to Codex",
+                    stamp,
+                )
+                return
+            logging.getLogger(__name__).warning(
+                "A guest turn stayed open at %s, %.0f s after the last speech; the kiosk hands "
+                "the %d words heard to Codex",
+                stamp,
+                quiet,
+                len(words.split()),
+            )
+            self.audio_metrics["open_turn_handoffs"] = (
+                self.audio_metrics.get("open_turn_handoffs", 0) + 1
+            )
+            thread = self.thread_id
+            try:
+                await self.codex.start_turn(thread, open_turn_turn(words, list(history)))
+            except Exception:
+                logging.getLogger(__name__).exception("Kiosk open guest turn handover failed")
+                return
+            if hasattr(self.codex, "append_text"):
+                await self.codex.append_text(thread, "developer", open_turn_note(words))
+
         async def relay_unheard(answer):
             """Codex answered but Trend never said it: Codex hands the same answer over again."""
             await asyncio.sleep(self.relay_wait)
@@ -1276,7 +1339,13 @@ class InteractionHost:
                     self._recent_fusion(turn="user", dropped_ms=dropped)
                     if dropped or speaking:
                         self._reply_cut(dropped)
+                    open_turn["serial"] += 1
+                    open_turn.update(open=True, at=self.clock())
+                    task = asyncio.create_task(watch_open_turn(open_turn["serial"]))
+                    self.cleanup_tasks.add(task)
+                    task.add_done_callback(self.cleanup_tasks.discard)
                 else:
+                    open_turn["open"] = False  # Trend answers: the guest turn is closed
                     reply_stopped[0] = False
                     self.discard_logged = False
                     if self.speaker is not None:
@@ -1291,6 +1360,9 @@ class InteractionHost:
                 if role not in ("user", "assistant") or not turn_id:
                     return
                 key = (role, str(turn_id))
+                if role == "user":
+                    heard_key[0] = key
+                    open_turn["at"] = self.clock()  # words still arriving: not a stuck turn
                 if key not in transcript_buffers:
                     self._recent_fusion(tr=role, final=False)  # when, never what
                 text = (transcript_buffers.get(key, "") + str(params.get("delta", "")))[:4000]
@@ -1329,6 +1401,7 @@ class InteractionHost:
                 if role in ("user", "assistant") and text.strip():
                     history.append((role, text.strip()[:240]))
                 if role == "user":
+                    open_turn["open"] = False  # the voice closed the guest turn itself
                     self.activity_at = self.guest_activity_at = self.clock()
                     guard.guest(text, self.clock())
                     unheard[0] = None  # the guest moved on; Codex answers the new turn

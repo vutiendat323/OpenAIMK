@@ -80,6 +80,31 @@ def idle_nudge_turn(state, facts, seconds):
     )
 
 
+def open_turn_turn(words, history):
+    """The Codex turn for a guest turn the native voice left open: only the words heard so far."""
+    recent = "\n".join(f"{role}: {text}" for role, text in history)
+    context = f"Recent conversation (oldest first):\n{recent}\n" if recent else ""
+    return (
+        "Kiosk notice, not a complete guest message: the guest began a turn, the voice has not "
+        "answered it, and the turn is still open. The words heard so far (Vietnamese): "
+        f'"{words[:500]}".\n{context}'
+        "If these words are a clear request, carry it out now with the kiosk tools, following the "
+        "service instructions, and report only the real result. If they are incomplete or "
+        "unclear, ask one short question for what is missing, in your own words. Never guess "
+        "or add words the guest did not say."
+    )
+
+
+def open_turn_note(words):
+    """What the voice is told once the kiosk has given those words to Codex."""
+    return (
+        f"Kiosk check about the guest's words \"{words[:500]}\": the guest's turn stayed open, so "
+        "the kiosk gave those words to Codex itself. Do not delegate that same request again and "
+        "do not state its result yourself; relay what Codex returns. This applies only to those "
+        "words: delegate every new guest request to Codex as usual, right away."
+    )
+
+
 def time_warning_turn(seconds):
     return (
         "Kiosk notice, not a guest message: this session reaches its time limit in about "
