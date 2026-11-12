@@ -597,9 +597,8 @@ class CodexVoice:
                 "config": {
                     "web_search": "disabled",
                     "features.skip_host_skill_discovery": True,
-                    # User decision 2026-11-10: low (lowest level Luna offers) for faster
-                    # guest replies; was medium. See docs/PROGRESS.md for the A/B probe.
-                    "model_reasoning_effort": "low",
+                    # User decision 2026-11-12: upgrade guest reasoning from low to medium.
+                    "model_reasoning_effort": "medium",
                     # Codex would otherwise load the repo's coding AGENTS.md and the
                     # host's whole skill list (~26k chars, measured 2026-11-07) into
                     # every guest turn; neither is for serving guests.

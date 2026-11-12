@@ -82,8 +82,8 @@ def test_native_business_tools_keep_required_code_mode_host_available():
     assert "plugins" in disabled
 
 
-def test_guest_thread_uses_luna_low_without_fast_or_model_fallback():
-    """User decision 2026-11-10: low reasoning effort for faster guest replies (was medium)."""
+def test_guest_thread_uses_luna_medium_without_fast_or_model_fallback():
+    """User decision 2026-11-12: upgrade guest reasoning effort from low to medium."""
 
     async def run():
         native = CodexVoice(".")
@@ -102,7 +102,7 @@ def test_guest_thread_uses_luna_low_without_fast_or_model_fallback():
         assert method == "thread/start"
         assert params["model"] == "gpt-6-luna"
         assert "serviceTier" not in params
-        assert params["config"]["model_reasoning_effort"] == "low"
+        assert params["config"]["model_reasoning_effort"] == "medium"
         assert params["allowProviderModelFallback"] is False
 
     asyncio.run(run())
