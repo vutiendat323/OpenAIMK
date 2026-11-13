@@ -20,6 +20,8 @@ export class RtcCamera {
       direction: 'sendonly',
       // 15 fps (Visual analyses at most 15 per second). At 30 fps (2026-11-05) the server's
       // receiver stopped after about one second on every connection; back to 15.
+      // 1.5 Mbps: 600 kbps did not reduce the video pauses a laptop on the internet saw
+      // (2026-11-13, output/camera-fps-2026-11-13) and gives the lip-sync check less detail.
       sendEncodings: [{ maxFramerate: 15, maxBitrate: 1_500_000 }],
     })
     await peer.setLocalDescription(await peer.createOffer())

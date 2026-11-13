@@ -2518,6 +2518,48 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Not committed. `trendcoffee/kiosk.py` also holds another session's uncommitted "checkout pending"
   events (`emit("checkout", pending=…)`), so commit its hunks separately. `c2a1a4e`'s live-test lines are uncommitted too.
 
+## Device camera: frames lost to the pacing cap, and reconnects — 2026-11-13
+
+- Reported (user, Katana, camera "This device's camera"): the Visual console frame rate was 0, 7 or 16 fps.
+- Measured (`output/camera-fps-2026-11-13/sample.py`, one line per second from `/api/kiosk/status`; 232 s, 15:37–15:42):
+  the browser sent 14.9 fps all the time (no quality limit, 2.8 ms encode per frame), the server received 14.9 fps (median),
+  but **only 12.0 fps went to Visual**: `CameraPeer._read` kept a frame only if it arrived at least 62 ms after the previous
+  kept one, and uneven arrival dropped about 20 % of them. Three stalls in 4.5 min (15:37:50, 15:38:02, 15:40:49): received fps
+  fell to 7–12 for 4–8 s, then no frame for 2 s (`STALL_SECONDS`), the kiosk closed the connection and the browser rebuilt it:
+  about 5 s at 0 fps each (sampler gaps), meanwhile socket JPEGs. 168 stalls in the API log over the project's runs.
+- Not the host (CPU 95 % idle, API ~19 % of a core) and not the encoder. Tailscale path direct, 5–30 ms, 0 % loss in an 8 s
+  ping. NACKs: 96 in the first second of each connection, 0–9 per 4 s afterwards; PLIs 5 in 170 s. Bitrate: 1.34 Mbps in the
+  last connection (cap 1.5 Mbps), 0.34 Mbps in an earlier, quieter scene. Cause of the 2 s+ pauses is not established.
+- Fixed (tests first, red then green): the cap now paces on the frame's RTP timestamp (`frame_time`), with a 53 ms spacing
+  (`SENDER_MIN_INTERVAL`), and falls back to arrival time when a frame has none. `tests/test_camera_rtc.py`: uneven arrival
+  (88 of 150 frames reached Visual before, all after), a wobble in the camera's own timestamps, a 30 fps camera still held at 15.
+  Needs an API restart; not live-tested.
+- Live, with the cap fix (API pid 1015839) and a 5 Hz timestamped ping to the laptop (`ping.log`), and the server now keeping
+  each video pause of 0.5 s or more with its clock time (`metrics["gaps"]`, test first):
+  run A, 1.5 Mbps cap (16:14–16:19, 329 s): forwarded median 14.9 fps (was 12.0); 1 stall, at page load (the first
+  connection's first seconds, as in run B); 14 pauses of 0.59–1.04 s, one per 23 s; bitrate 1.48 Mbps; ping median 9.8 ms,
+  p95 38 ms, max 264 ms, 26 of 1,623 lost; 2 of the first 6 pauses line up with a lost or slow ping, 4 do not.
+  run B, `maxBitrate` 600 kbps (frontend test first; built while a guest session was open, page reloaded; 16:19–16:21, 98 s):
+  forwarded 14.9 fps, bitrate 0.45 Mbps, 6 pauses of 0.73–1.36 s (one per 16 s), PLI 0, 1 stall at page load.
+  A lower bitrate did not reduce the pauses. aiortc 1.15's video jitter buffer holds frames behind a lost packet until 128
+  packets pass (`JitterBuffer(capacity=128, is_video=True)`), one candidate for the pause length; not verified.
+- `maxBitrate` back to 1.5 Mbps (frontend test first; built with no guest session). Run C (16:28–16:32, 192 s) with the
+  video buffer recording each skip: **every pause had a skip in the same second, held as long as the pause** (2053/2052 ms,
+  954/954, 1111/1112, 903/903, 759/758, 705/700, 726/727, 1720/1720), many at seconds the laptop's pings were lost
+  (16:29:54–56, 16:31:44–55, 16:32:42; 35 of ~960 pings lost). Cause: packet-loss bursts on the laptop's path, the resend
+  lost too, and aiortc 1.15 holding the frames until 128 packets pass. 0 stalls; forwarded median 14.9 fps.
+- Fixed (tests first): `CameraJitterBuffer` replaces the receiver's video buffer before any packet arrives; it skips frames
+  held behind a missing packet after `HOLD_SECONDS` (0.3 s) instead of after 128 packets, the same skip and keyframe
+  request aiortc makes on overflow, and records each skip (`metrics["skips"]`). A packet resent within 0.3 s is still
+  waited for. Uses aiortc's private `_RTCRtpReceiver__jitter_buffer`, guarded by hasattr.
+- Run D, live from the Katana with the skip (API pid 1321240, 16:35–16:38, 165 s), against run C (209 s): video pauses of
+  0.5 s or more **1** (656 ms) against 13 (0.70–2.05 s); seconds under 12 fps forwarded **1** against 18; 8 skips, each
+  held 318–346 ms; forwarded median 14.9 fps, mean 14.66 (C 14.42); 0 stalls in both; bitrate 1.29 Mbps. The path lost
+  1.7 % of pings in D, 2.7 % in C, so D's network was a little better; the 8 skips show the loss bursts still came.
+- Open: a lower `maxBitrate` in `frontend/src/cameraRtc.ts` (1.5 Mbps) would
+  shrink the keyframe burst each connection starts with (needs a frontend build; `frontend/` and `static/` hold another
+  session's uncommitted work).
+
 ## Dine-in table picker follows Ctrl+Alt+S — 2026-11-13
 
 - The table list now follows the existing staff-controls shortcut: hidden after each page

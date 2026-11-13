@@ -62,6 +62,9 @@ it('sends the camera as send-only video at up to 15 frames per second', async ()
   expect(peer.transceivers[0].track).toBe(track)
   expect(peer.transceivers[0].init.direction).toBe('sendonly')
   expect(peer.transceivers[0].init.sendEncodings?.[0].maxFramerate).toBe(15)
+  // 2026-11-13: 600 kbps did not reduce the video pauses seen at 1.5 Mbps over a laptop's
+  // internet path (output/camera-fps-2026-11-13) and gives the lip-sync check less detail.
+  expect(peer.transceivers[0].init.sendEncodings?.[0].maxBitrate).toBe(1_500_000)
   expect(offers).toEqual(['browser-offer'])
   expect(peer.remote).toEqual({ type: 'answer', sdp: 'server-answer' })
 })
