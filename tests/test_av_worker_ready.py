@@ -357,17 +357,26 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     for name, module in fakes.items():
         monkeypatch.setitem(sys.modules, name, module)
 
+    from trendcoffee import gate_session
+
+    warmed = []
+    monkeypatch.setattr(
+        gate_session, "tse_executor", lambda separator: warmed.append(separator) or "pool"
+    )
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     worker = worker_module.Worker()
     worker.load()
     assert sorted(built) == ["bsrnn", "silero", "titanet"]
     assert worker.vad.args == (worker_module.ROOT / ".runtime/models/silero_vad.onnx",)
+    # One warmed TSE thread per worker, shared by every guest's gate session.
+    assert warmed == [worker.separator] and worker.tse_pool == "pool"
 
     built.clear()
     monkeypatch.delenv("TREND_VOICE_GATE")
     worker = worker_module.Worker()
     worker.load()
     assert sorted(built) == ["bsrnn", "sortformer", "titanet"]  # today's Fusion is unchanged
+    assert worker.tse_pool is None and len(warmed) == 1  # Fusion has its own TSE path
 
 
 def test_fusion_process_sends_owner_only_during_a_session():

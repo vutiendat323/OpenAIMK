@@ -2573,3 +2573,32 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Updated the table browser fixture to open the currently collapsed cart sidebar before
   accessing fulfillment controls.
 
+
+## Voice gate: Visual console, lip-sync window, VAD onset trace, shared TSE thread — 2026-11-13
+
+- Console: with `TREND_VOICE_GATE=gate` the Visual console's voice half (audio monitor, verdict, target lock) stayed "waiting":
+  only Fusion's `SpeakerStream` fed it. `trendcoffee/gate_console.py` `GateConsole` publishes the same snapshot from
+  `GateSession` (numbers only). `TargetAudioMonitor` plays what the gate forwards to Trend through `pacat`: staff only, off
+  for every guest, stopped when the guest leaves; `TREND_TARGET_AUDIO_SINK` picks the sink (use headphones: speakers feed the
+  guest's voice back into the microphone). Probe through the live Visual server: telemetry live, toggle on and off both `ok`.
+- Lip sync: lip-sync cuts over the guest's talking face (ASD >= 0.7, Trend silent) were 59 packets on 2026-11-13 and 70 on
+  2026-11-12. The score is the whole 1.52 s window, so after a pause or right after Trend spoke the window still holds the
+  sound before the phrase or Trend's echo (window classes of the cuts: playback 21-35 %, onset 9-14 %, mixed 27-35 %, pure
+  21-38 %). `GateSession._lip_sync` now gives the decisions a score only when the window lies inside the current phrase and
+  after Trend's playback; barge-in, enrolment and `sync_accept` 2.5 are unchanged. Offline on the kept logs the rule restores
+  36 % (11-13) and 46 % (11-12) of those cuts, none of them with a voice score <= 0.25. "pure" and "mixed" windows are not
+  addressed: they need the threshold, which is a user decision.
+- VAD onset trace: decision records gain `rms_dbfs`; the first speech packet of a run carries `onset` (up to 4 packets
+  before it: VAD probability and level) with `missed` true when a speech-level packet sat right before the VAD said speech.
+  `scripts/voice_gate_trace.py` reads the logs: lip-sync cuts (ms, lowest score, guest face talking), VAD onsets, overlap outcomes.
+- TSE timeouts: the first BSRNN call on a new thread takes about 940 ms, later ones about 255 ms (3 new threads, RTX 3060 at
+  19 % with the kiosk running; `output/tse-timing-2026-11-13/tse_bench.py`). Every guest got a new TSE thread, so each guest's first
+  separation missed the 1.2 s timeout and the overlap left as the raw mix. Overlap: 2026-11-12 516 packets with another face
+  talking, 2 separated; 2026-11-13 4 timeouts in `av-worker.log`. `gate_session.tse_executor` makes one thread per worker, warmed
+  on itself (953 ms at start); guests share it; each guest leaves one `TSE calls this guest` line (run ms, queue wait ms).
+- Checks: new tests in `tests/test_gate_console.py`, `tests/test_gate_session.py`, `tests/test_voice_gate_trace.py`,
+  `tests/test_av_worker_ready.py` (red before, green after); root suite 862 passed, 8 skipped, 1 xfailed, 13 environment errors;
+  ruff clean. API restarted (PID 83369).
+- Not verified live: the effect of the lip-sync rule, TSE times with two people, the onset trace and the toggle in a real
+  session. Next: staff test (one guest 3-4 s alone, a second person in view, both talking, then the second alone), read with
+  `scripts/voice_gate_trace.py` and the `TSE calls this guest` line.

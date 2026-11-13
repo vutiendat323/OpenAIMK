@@ -398,6 +398,62 @@ asyncio.run(run())
     assert report["reasons"] == ["kept_mix_tse_failed"] * 12
 
 
+def test_the_shared_tse_thread_is_warmed_on_itself_and_outlives_each_guest():
+    # 2026-11-13: BSRNN's first call on a new thread took ~940 ms (then ~255 ms), and every guest
+    # got a new TSE thread, so each guest's first separation ran into the 1.2 s timeout or the
+    # gate's 1.12 s give-up and the overlap left as the raw mix. One warmed thread now serves
+    # all guests; each guest's TSE calls are timed and summarised when it leaves.
+    report, stderr = _run_with_stderr(
+        """
+class Named(Separator):
+    def separate(self, mix, enroll):
+        self.calls.append({'thread': threading.current_thread().name,
+                           'off_loop': threading.current_thread() is not LOOP_THREAD,
+                           'mix': mix.copy(), 'enroll': enroll.copy()})
+        return mix * 0.5
+
+
+async def run():
+    separator = Named()
+    pool = module.tse_executor(separator)
+    warm = [c['thread'] for c in separator.calls]
+    faces = Faces()
+    outs = []
+
+    async def on_pcm(pcm, accepted, reason):
+        outs.append(reason)
+
+    s = GateSession(owner=7, bridge=Bridge(), faces=faces, vad=Vad(), embedder=Embedder(),
+                    separator=separator, trend_voiceprint=lambda: None, on_pcm=on_pcm,
+                    on_decision=lambda record: None, log_dir=None, tse_pool=pool)
+    await s.start()
+    for i in range(38):
+        s.push_audio(packet(i + 1))
+    await until(lambda: s.gate.tse_ready and len(outs) >= 38)
+    faces.others_mouth = 0.8
+    s.push_audio(packet(0))
+    for i in range(12):
+        s.push_audio(packet(1000 + 2 * i))
+    await until(lambda: len(outs) >= 50)
+    calls = list(s.tse_calls)
+    await s.close()
+    still_running = pool.submit(lambda: 'alive').result(timeout=2)
+    report({'warm': warm, 'threads': [c['thread'] for c in separator.calls],
+            'calls': calls, 'reasons': outs[38:], 'alive': still_running})
+
+asyncio.run(run())
+"""
+    )
+    assert len(report["warm"]) == 1 and report["warm"][0].startswith("gate-tse")
+    assert len(set(report["threads"])) == 1  # warm-up and the guest's call share one thread
+    assert report["reasons"] == ["separated"] * 12
+    assert report["alive"] == "alive"  # the guest leaving does not stop the shared thread
+    [call] = report["calls"]
+    assert call["ok"] is True and call["ms"] >= 0 and call["wait_ms"] >= 0
+    summary = [x for x in stderr.splitlines() if "TSE calls" in x]
+    assert len(summary) == 1 and "1 (ok 1, failed 0)" in summary[0]
+
+
 def test_decision_log_has_numbers_only_and_keeps_30_files(tmp_path):
     report = _run(
         """
@@ -443,9 +499,18 @@ asyncio.run(run())
     }
     assert report["name"].startswith("gate-") and report["name"].endswith("-7.jsonl")
     assert len(report["lines"]) == 6
+
+    def leaves(value):  # the onset trace nests numbers; nothing else may
+        if isinstance(value, dict):
+            return [x for v in value.values() for x in leaves(v)]
+        if isinstance(value, list):
+            return [x for v in value for x in leaves(v)]
+        return [value]
+
     for line in report["lines"]:
         assert keys <= set(line)
-        for value in line.values():
+        assert set(line.get("onset", {})) <= {"pre", "missed"}
+        for value in leaves(line):
             assert value is None or isinstance(value, (bool, int, float, str))
             assert not isinstance(value, str) or len(value) <= 40
         assert line["delay_ms"] >= 0
@@ -560,6 +625,250 @@ asyncio.run(run())
     assert [d["reason"] for d in report["decisions"]] == ["silenced_unconfirmed"] * 3
     assert all(d["late"] is True and d["accepted"] is False for d in report["decisions"])
     assert report["lines"] == report["decisions"]
+
+
+TELEMETRY_BRIDGE = """
+class TelemetryBridge(Bridge):
+    asd_late = 2
+    asd_age_ms = [40.0]
+
+    def __init__(self):
+        super().__init__()
+        self.console = None
+        self.snapshots = []
+
+    def offer_telemetry(self, snapshot):
+        self.snapshots.append(json.loads(json.dumps(snapshot, allow_nan=False)))
+
+
+class Monitor:
+    def __init__(self):
+        self.enabled = False
+        self.pushed = []
+        self.closed = False
+
+    def set_enabled(self, value):
+        self.enabled = value
+
+    def push(self, pcm, accepted):
+        self.pushed.append((any(pcm), accepted))
+
+    def snapshot(self):
+        return {'enabled': self.enabled, 'status': 'waiting' if self.enabled else 'off',
+                'error': None}
+
+    def close(self):
+        self.closed = True
+
+
+def telemetry_session(faces=None, monitor=None):
+    outs, decisions = [], []
+
+    async def on_pcm(pcm, accepted, reason):
+        outs.append((pcm, accepted, reason))
+
+    s = GateSession(
+        owner=7,
+        bridge=TelemetryBridge(),
+        faces=faces or Faces(),
+        vad=Vad(),
+        embedder=Embedder(),
+        separator=Separator(),
+        trend_voiceprint=lambda: None,
+        on_pcm=on_pcm,
+        on_decision=decisions.append,
+        log_dir=None,
+        monitor=monitor,
+    )
+    return s, outs, decisions
+"""
+
+
+def test_the_operator_console_gets_numbers_only_telemetry_from_the_gate():
+    # 2026-11-13: with TREND_VOICE_GATE=gate the Visual console's audio monitor, verdict and
+    # target lock stayed "waiting" all session: only Fusion's SpeakerStream fed that console.
+    report = _run(
+        TELEMETRY_BRIDGE
+        + """
+async def run():
+    s, outs, decisions = telemetry_session(Faces(asd=0.95))
+    attached = s.bridge.console is s.console
+    await s.start()
+    for _ in range(4):
+        s.push_audio(packet(3000))
+    s.push_audio(packet(0))
+    await until(lambda: decisions and s.bridge.snapshots
+                and s.bridge.snapshots[-1]['verdict'] is not None)
+    s.console.publish(force=True)
+    await s.close()
+    report({'attached': attached, 'last': s.bridge.snapshots[-1],
+            'loudest': max(x['audio']['rms_dbfs'] for x in s.bridge.snapshots)})
+
+asyncio.run(run())
+"""
+    )
+    assert report["attached"] is True  # the bridge announces the console to Visual
+    last = report["last"]
+    audio = last["audio"]
+    assert report["loudest"] > -96.0  # the speech packets moved the level meter
+    assert audio["rms_dbfs"] == -96.0  # the last packet was silence
+    assert audio["raw_rms_dbfs"] == audio["rms_dbfs"]
+    assert isinstance(audio["ts"], float) and audio["waveform"]
+    assert last["verdict"] in ("ACCEPT", "REJECT", "UNCERTAIN")
+    assert isinstance(last["verdict_ts"], float)
+    assert last["evidence"]["reason"].startswith(("kept_", "silenced_"))
+    assert last["locked"] is True and last["lock_state"] == "LOCKED"
+    assert last["target_track"] == 7
+    assert last["identity"] == "gate"
+    assert last["voice_ready"] is False and last["tse_ready"] is False
+    assert last["bot_speaking"] is False
+    assert last["asd_late"] == 2 and last["asd_age_ms"] == 40.0
+    assert last["target_audio_monitor"] is None  # no player in this session
+    assert last["settings"] == {} and last["bounds"] == {}
+    assert "pcm" not in json.dumps(last)
+
+
+def test_the_monitor_hears_only_what_reaches_trend_and_stops_with_the_session():
+    report = _run(
+        TELEMETRY_BRIDGE
+        + """
+async def run():
+    monitor = Monitor()
+    s, outs, decisions = telemetry_session(Faces(asd=0.95), monitor=monitor)
+    await s.start()
+    s.console.tune('target_audio_monitor', True)
+    for _ in range(4):
+        s.push_audio(packet(3000))
+    s.push_audio(packet(0))
+    await until(lambda: len(monitor.pushed) >= len(outs) >= 2)
+    s.console.publish(force=True)
+    snapshot = s.bridge.snapshots[-1]['target_audio_monitor']
+    await s.close()
+    report({'pushed': monitor.pushed, 'outs': [(any(p), a) for p, a, _ in outs],
+            'snapshot': snapshot, 'closed': monitor.closed})
+
+asyncio.run(run())
+"""
+    )
+    assert report["pushed"] == report["outs"]  # exactly the audio handed to the native voice
+    assert report["snapshot"]["enabled"] is True
+    assert report["closed"] is True  # the privacy boundary: playback ends with the guest
+
+
+STEPPER = """
+def stepper(s, faces):
+    # Steps packets one by one on a contiguous 80 ms clock; each packet's lip-sync window ends
+    # with it. Returns what the gate core saw and what enrolment saw for every packet.
+    clock = [1000.0]
+    seen, enrol = [], []
+    core_step, core_enroll = s.gate.step, s.gate.may_enroll
+
+    def watch_step(signals):
+        seen.append(signals.guest_sync)
+        return core_step(signals)
+
+    def watch_enroll(signals, **kw):
+        enrol.append(signals.guest_sync)
+        return core_enroll(signals, **kw)
+
+    s.gate.step, s.gate.may_enroll = watch_step, watch_enroll
+
+    async def step(value, playing=False, confidence=1.0):
+        start = clock[0]
+        clock[0] += 0.08
+        faces.sync = (clock[0], confidence)
+        await s._step(packet(value), AudioSpan(start, clock[0], 's1'), 0.0, playing)
+        return seen[-1]
+
+    return step, seen, enrol
+"""
+
+
+def test_a_lip_sync_window_reaching_before_the_phrase_is_not_its_score():
+    # 2026-11-13 logs: lip-sync cuts sat right after pauses; the 1.52 s window still held the
+    # sound before the phrase, so the guest's own first words scored low (18:01:53, voice 0.59).
+    report = _run(
+        STEPPER
+        + """
+async def run():
+    faces = Faces(asd=0.95)
+    s, outs, decisions = session(faces)
+    await s.start()
+    step, seen, enrol = stepper(s, faces)
+    a = [await step(3000) for _ in range(24)]  # phrase A, 1.92 s
+    for _ in range(5):
+        await step(0)  # a pause longer than a phrase gap (4 packets)
+    b = [await step(3000) for _ in range(24)]  # phrase B
+    await s.close()
+    report({'a': a, 'b': b, 'enrol_b0': enrol[29]})
+
+asyncio.run(run())
+"""
+    )
+    # A window is the phrase's score only once it lies inside the phrase (19 packets).
+    assert report["a"][:18] == [None] * 18 and report["a"][18:] == [1.0] * 6
+    assert report["b"][:18] == [None] * 18 and report["b"][18:] == [1.0] * 6
+    # Enrolment keeps the earlier rule (VAD speech share only): the voiceprint forms as fast.
+    assert report["enrol_b0"] == 1.0
+
+
+def test_after_trend_stops_a_window_holding_its_echo_is_not_the_guests_score():
+    report = _run(
+        STEPPER
+        + """
+async def run():
+    faces = Faces(asd=0.95)
+    s, outs, decisions = session(faces)
+    await s.start()
+    step, seen, enrol = stepper(s, faces)
+    trend = [await step(3000, playing=True) for _ in range(24)]  # Trend speaking: echo is speech
+    guest = [await step(3000) for _ in range(24)]  # the guest answers right after
+    await s.close()
+    report({'trend': trend, 'guest': guest})
+
+asyncio.run(run())
+"""
+    )
+    assert report["trend"] == [1.0] * 24  # during playback (barge-in) nothing changes
+    assert report["guest"][:18] == [None] * 18 and report["guest"][18:] == [1.0] * 6
+
+
+def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
+    # The log holds only speech packets, so a word whose start Silero scored below 0.5 left no
+    # trace: its first syllable went to Trend as silence. The first speech packet of a run now
+    # carries the packets just before it (VAD probability and level, numbers only).
+    report = _run(
+        """
+class MissingVad(Vad):
+    def packet(self, pcm):
+        value = int(np.frombuffer(pcm, dtype='<i2')[0])
+        self.last_probability = 0.3 if value == 2000 else (0.9 if value else 0.05)
+        return value not in (0, 2000)
+
+
+async def run():
+    s, outs, decisions = session(Faces(asd=0.95))
+    s.vad = MissingVad()
+    await s.start()
+    for value in (0, 0, 0, 2000, 2000, 3000, 3000, 3000, 0, 0, 0, 0, 0, 0, 3000, 3000, 0):
+        s.push_audio(packet(value))
+    await until(lambda: len(decisions) >= 5)
+    await asyncio.sleep(0.05)
+    await s.close()
+    report({'decisions': decisions})
+
+asyncio.run(run())
+"""
+    )
+    first, second = report["decisions"][0], report["decisions"][3]
+    assert all(isinstance(d["rms_dbfs"], float) for d in report["decisions"])
+    onset = first["onset"]
+    assert [p["vad"] for p in onset["pre"]] == [0.05, 0.05, 0.3, 0.3]  # newest last, at most 4
+    assert onset["pre"][-1]["rms_dbfs"] > -40.0
+    assert onset["missed"] is True  # speech-level sound just before the VAD said speech
+    assert "onset" not in report["decisions"][1]  # only the first packet of a run
+    assert second["onset"]["missed"] is False  # quiet before it: nothing was missed
+    assert len(second["onset"]["pre"]) == 4
 
 
 def test_the_tse_timeout_fits_inside_the_cores_wait_cap():

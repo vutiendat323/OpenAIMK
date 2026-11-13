@@ -74,6 +74,7 @@ class Worker:
         # Read once per worker process: the API restarts the worker to change it.
         self.mode = voice_gate_mode()
         self.session = self.vad = None  # gate mode: one GateSession per guest, Silero VAD
+        self.tse_pool = None  # gate mode: one warmed TSE thread shared by every guest
 
     def new_bot_voice(self):
         """Trend's voiceprint for this guest, from its first 3 s of speech (the voice may
@@ -113,6 +114,10 @@ class Worker:
             "TREND_TSE_MODEL", str(ROOT / ".runtime/models/bsrnn_spk_emb_100.ts")
         )
         self.separator = TseSeparator(checkpoint, device=device)
+        if self.mode == "gate":
+            from .gate_session import tse_executor
+
+            self.tse_pool = tse_executor(self.separator)
 
     async def begin(self, message):
         if self.mode == "gate":
@@ -242,6 +247,7 @@ class Worker:
         from audio.domain.evidence import FaceTrackBuffer
         from audio.infrastructure.vision.asd_bridge import VisionAudioBridge
 
+        from .gate_console import TargetAudioMonitor
         from .gate_session import GateSession
 
         await self.end()
@@ -302,6 +308,9 @@ class Worker:
             on_pcm=on_pcm,
             on_decision=on_decision,
             log_dir=GATE_LOG_DIR,
+            # The Visual console's "listen to target audio" toggle: off for every new guest.
+            monitor=TargetAudioMonitor(),
+            tse_pool=self.tse_pool,
         )
         self.faces_task = asyncio.create_task(self.listen_faces(url, generation))
         await self.session.start()

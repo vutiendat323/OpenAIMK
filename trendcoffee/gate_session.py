@@ -22,13 +22,15 @@ import math
 import os
 import sys
 import time
+from array import array
 from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .gate_console import GateConsole
 from .voice_gate import (
     PACKET_BYTES,
     PHRASE_GAP_PACKETS,
@@ -60,6 +62,9 @@ NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
 SYNC_WINDOW_S = 1.52  # the lip-sync window Vision scores (19 packets)
 SYNC_FRESH_S = 0.6  # a lip-sync result may end this long before the packet it is used for
 SYNC_MIN_SPEECH = 0.7  # speech share of its window below which a confidence is not a score
+ONSET_PRE_PACKETS = 4  # non-speech packets traced before the first speech packet of a run
+ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS, speech -18..-30)
+ONSET_NEAR_DB = 10.0  # a pre-onset packet this close to the onset's level sounds like the word
 
 
 @dataclass
@@ -71,6 +76,8 @@ class _Pending:
     vad: float
     owner: int | None
     sync_raw: float | None = None  # Vision's newest lip-sync confidence, unfiltered
+    rms_dbfs: float | None = None  # the packet's level as it arrived
+    onset: dict | None = None  # first speech packet of a run: the packets just before it
 
 
 class GateSession:
@@ -92,6 +99,8 @@ class GateSession:
         on_pcm: Callable[[bytes, bool, str], Awaitable[None]],
         on_decision: Callable[[dict], None],
         log_dir: Path | None,
+        monitor: Any = None,
+        tse_pool: Any = None,
     ) -> None:
         self.owner = owner
         self.bridge = bridge
@@ -112,6 +121,15 @@ class GateSession:
         self._speech_log: deque[tuple[float, bool]] = deque(maxlen=HISTORY_PACKETS)
         self._lip_sync_failed = False
         self._lip_sync_seen = False  # Vision scored lip sync in this session
+        # Where the current phrase began, and where Trend's latest playback ended: a lip-sync
+        # window reaching back past either scored other sound, not this phrase's lips.
+        self._phrase_start: float | None = None
+        self._play_end: float | None = None
+        self._was_playing = False
+        self._non_speech_run = 0
+        # VAD onset trace: (probability, level) of the latest non-speech packets.
+        self._pre_onset: deque[tuple[float, float]] = deque(maxlen=ONSET_PRE_PACKETS)
+        self._in_speech = False
         self._last_t = -math.inf
         self._playing = False
         self._playing_until = -math.inf
@@ -136,12 +154,22 @@ class GateSession:
         self._enrolment = 0  # generation: a chunk embedded before a reset is stale
         self._contradictions = 0
         self.enrol_resets = 0  # voiceprints discarded as not the guest's
-        self._tse_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-tse")
+        # The worker's shared, warmed TSE thread (`tse_executor`); a session without one makes
+        # its own and pays BSRNN's slow first call on that thread (~940 ms, 2026-11-13).
+        self._owns_tse_pool = tse_pool is None
+        self._tse_pool = tse_pool or ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="gate-tse"
+        )
+        self.tse_calls: list[dict] = []  # this guest's separations: ok, run ms, queue wait ms
         self._tasks: set[asyncio.Task] = set()
         self._runner: asyncio.Task | None = None
         self._forwarder: asyncio.Task | None = None
         self._log = None
         self._capture = None
+        # The Visual console's voice half (numbers only) and its staff playback toggle. Set on
+        # the bridge before it connects: the bridge announces a console only when it has one.
+        self.console = GateConsole(self, monitor)
+        bridge.console = self.console
 
     @property
     def enrolled_s(self) -> float:
@@ -165,6 +193,15 @@ class GateSession:
         arrival = time.monotonic()
         playing = self._playing or arrival <= self._playing_until
         self._inbox.put_nowait((pcm, span, arrival, playing))
+        try:
+            self.console.audio(pcm)
+        except Exception:  # noqa: BLE001 - telemetry must not stop the audio
+            logger.exception("voice gate console audio observation failed")
+
+    @property
+    def playing(self) -> bool:
+        """Trend is speaking now, or its echo tail has not passed."""
+        return self._playing or time.monotonic() <= self._playing_until
 
     def playback(self, playing: bool) -> None:
         if not playing and self._playing:
@@ -196,9 +233,15 @@ class GateSession:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Staff playback ends with the guest (the player is stopped off the event loop).
+        await asyncio.to_thread(self.console.close)
         self._runner = self._forwarder = None
         self._tasks.clear()
-        self._tse_pool.shutdown(wait=False, cancel_futures=True)
+        if self._owns_tse_pool:
+            self._tse_pool.shutdown(wait=False, cancel_futures=True)
+        # A shared pool keeps running: cancelling the tasks above cancelled this guest's
+        # separations that had not started; a running one finishes and is discarded.
+        self._report_tse()
         if self._log is not None:
             self._log.close()
             self._log = None
@@ -227,7 +270,10 @@ class GateSession:
         guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
         guest_voice, trend_voice = self._voice_scores(pcm, speech)
         self._speech_log.append((span.start, speech))
-        guest_sync, sync_raw = self._lip_sync(owner, span)
+        self._track_phrase(span.start, speech, playing)
+        rms = _rms_dbfs(pcm)
+        onset = self._trace_onset(speech, probability, rms)
+        guest_sync, enrol_sync, sync_raw = self._lip_sync(owner, span, playing)
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         self._last_t = t
         signals = Signals(
@@ -244,11 +290,14 @@ class GateSession:
         )
         self._record(signals)
         self._history.append(pcm)
-        self._pending.append(_Pending(signals, arrival, probability, owner, sync_raw))
+        self._pending.append(_Pending(signals, arrival, probability, owner, sync_raw, rms, onset))
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
         if sync_raw is not None:
             self._lip_sync_seen = True
-        if self.gate.may_enroll(signals, lip_sync_running=self._lip_sync_seen):
+        # Enrolment keeps the earlier score rule (VAD speech share only), so the voiceprint
+        # forms as fast as before; only the decisions use the phrase-bounded score.
+        enrol_signals = replace(signals, guest_sync=enrol_sync)
+        if self.gate.may_enroll(enrol_signals, lip_sync_running=self._lip_sync_seen):
             self._enrol(pcm)
         if self.gate.contradicts_voiceprint(signals):
             self._contradictions += 1
@@ -282,11 +331,54 @@ class GateSession:
                     break
         return guest_asd, bool(guest_visible), others_talking
 
-    def _lip_sync(self, owner: int | None, span: Any) -> tuple[float | None, float | None]:
-        """(confidence usable for this packet, Vision's newest confidence) for the guest's face.
+    def _track_phrase(self, t: float, speech: bool, playing: bool) -> None:
+        """Phrase onsets (speech after a pause longer than a phrase gap) and playback ends."""
+        if self._was_playing and not playing:
+            self._play_end = t
+        self._was_playing = playing
+        if not speech:
+            self._non_speech_run += 1
+            return
+        if self._phrase_start is None or self._non_speech_run > PHRASE_GAP_PACKETS:
+            self._phrase_start = t
+        self._non_speech_run = 0
 
-        Usable: the scored window ends at or shortly before this packet and at least
+    def _trace_onset(self, speech: bool, probability: float, rms: float) -> dict | None:
+        """The packets just before a run's first speech packet (VAD probability and level).
+
+        Silero can score a word's first syllable below its threshold: that audio leaves as
+        silence and, being non-speech, has no decision record. `missed` flags a speech-level
+        packet right before the onset (at least `ONSET_SPEECH_DBFS` and within `ONSET_NEAR_DB`
+        of the onset's level). Numbers only.
+        """
+        onset = None
+        if speech and not self._in_speech:
+            onset = {
+                "pre": [{"vad": round(p, 3), "rms_dbfs": level} for p, level in self._pre_onset],
+                "missed": any(
+                    level >= max(ONSET_SPEECH_DBFS, rms - ONSET_NEAR_DB)
+                    for _, level in self._pre_onset
+                ),
+            }
+        if not speech:
+            self._pre_onset.append((probability, rms))
+        self._in_speech = speech
+        return onset
+
+    def _lip_sync(
+        self, owner: int | None, span: Any, playing: bool
+    ) -> tuple[float | None, float | None, float | None]:
+        """(score for the decisions, score for enrolment, Vision's newest confidence).
+
+        Enrolment score: the scored window ends at or shortly before this packet and at least
         `SYNC_MIN_SPEECH` of it is speech (a window of mostly pause says little about the voice).
+        Decision score: also the window lies inside the current phrase and, once Trend has
+        stopped, after its playback. A window reaching back past the phrase's onset or into
+        Trend's echo scored that other sound against the guest's lips: on 2026-11-12/13 those
+        windows were most of the low scores over the guest's moving lips, and they cut the guest's
+        first words after a pause or after Trend spoke. The 2026-11-11 staff capture that set
+        `sync_accept` measured isolated windows of one kind each. During playback (barge-in) the
+        earlier rule holds.
         """
         stream_id = self.bridge.stream_id
         if (
@@ -295,23 +387,28 @@ class GateSession:
             or stream_id is None
             or span.stream_id != stream_id
         ):
-            return None, None
+            return None, None, None
         try:
             result = self.faces.lip_sync(owner, stream_id=stream_id, now=time.time())
         except Exception:  # noqa: BLE001 - a logged-only signal must never stop the audio
             if not self._lip_sync_failed:
                 self._lip_sync_failed = True
                 logger.exception("voice gate lip-sync read failed; logging it stops")
-            return None, None
+            return None, None, None
         if result is None:
-            return None, None
+            return None, None, None
         end, confidence = result
         if not span.end - SYNC_FRESH_S <= end <= span.end + 1e-3:
-            return None, confidence
+            return None, None, confidence
         inside = [s for t, s in self._speech_log if end - SYNC_WINDOW_S - 1e-3 <= t < end - 1e-3]
         if not inside or sum(inside) / len(inside) < SYNC_MIN_SPEECH:
-            return None, confidence
-        return confidence, confidence
+            return None, None, confidence
+        if playing:
+            return confidence, confidence, confidence
+        bounds = [b for b in (self._phrase_start, self._play_end) if b is not None]
+        if bounds and end - SYNC_WINDOW_S < max(bounds) - 1e-3:
+            return None, confidence, confidence
+        return confidence, confidence, confidence
 
     # Voice scores ------------------------------------------------------------------------------
 
@@ -445,21 +542,41 @@ class GateSession:
         import numpy as np
 
         pcm = None
-        started = time.monotonic()
+        submitted = time.monotonic()
+        began: list[float] = []  # when the TSE thread took the call (queue wait before it)
+
+        def call() -> Any:
+            began.append(time.monotonic())
+            return self.separator.separate(mix, enroll)
+
+        error_name = None
         try:
-            future = asyncio.get_running_loop().run_in_executor(
-                self._tse_pool, self.separator.separate, mix, enroll
-            )
+            future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
             out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             part = np.asarray(out, dtype=np.float32)[skip : skip + n]
             pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - the stretch leaves as the mix instead
+            error_name = type(error).__name__
+        finally:
+            now = time.monotonic()
+            start = began[0] if began else now
+            self.tse_calls.append(
+                {
+                    "ok": pcm is not None,
+                    "ms": round((now - start) * 1000.0),
+                    "wait_ms": round((start - submitted) * 1000.0),
+                    "error": error_name,
+                }
+            )
+        if error_name is not None:
+            call_info = self.tse_calls[-1]
             logger.warning(
-                "voice gate TSE failed after %.0f ms: %s",
-                (time.monotonic() - started) * 1000.0,
-                type(error).__name__,
+                "voice gate TSE failed after %d ms (waited %d ms for the TSE thread): %s",
+                call_info["ms"] + call_info["wait_ms"],
+                call_info["wait_ms"],
+                error_name,
             )
         self._emit(self.gate.separated(request_id, pcm))
 
@@ -487,6 +604,10 @@ class GateSession:
             handed = time.monotonic()
             if out.forward:
                 await self.on_pcm(out.pcm, out.accepted, out.reason)
+                try:
+                    self.console.forwarded(out.pcm, out.accepted)
+                except Exception:  # noqa: BLE001 - staff playback must not stop the audio
+                    logger.exception("voice gate monitor playback failed")
             if pending is not None and pending.signals.speech:
                 self._decided(out, pending, handed)
 
@@ -512,7 +633,10 @@ class GateSession:
             "delay_ms": round(max(0.0, handed - pending.arrival) * 1000.0, 1),
             "late": out.late,  # held or queued: its delay is not the live delay
             "dropped": self.dropped,
+            "rms_dbfs": pending.rms_dbfs,
         }
+        if pending.onset is not None:
+            record["onset"] = pending.onset
         if self._log is not None:
             try:
                 self._log.write(json.dumps(record) + "\n")
@@ -522,6 +646,10 @@ class GateSession:
             self.on_decision(record)
         except Exception:  # noqa: BLE001 - telemetry must not stop the audio
             logger.exception("voice gate decision consumer failed")
+        try:
+            self.console.decided(record)
+        except Exception:  # noqa: BLE001 - telemetry must not stop the audio
+            logger.exception("voice gate console decision failed")
 
     # Housekeeping ------------------------------------------------------------------------------
 
@@ -597,6 +725,19 @@ class GateSession:
             flush=True,
         )
 
+    def _report_tse(self) -> None:
+        """One av-worker.log line per guest with every separation's times (numbers only)."""
+        if not self.tse_calls:
+            return
+        ok = sum(c["ok"] for c in self.tse_calls)
+        print(
+            f"[gate_session] TSE calls this guest: {len(self.tse_calls)} (ok {ok}, failed "
+            f"{len(self.tse_calls) - ok}); run ms: {[c['ms'] for c in self.tse_calls]}; "
+            f"queue wait ms: {[c['wait_ms'] for c in self.tse_calls]}",
+            file=sys.stderr,
+            flush=True,
+        )
+
     def _record(self, s: Signals) -> None:
         if self._capture is None:
             return
@@ -628,6 +769,33 @@ class GateSession:
             logger.error("voice gate task %s failed", task.get_name(), exc_info=task.exception())
 
 
+def tse_executor(separator: Any) -> ThreadPoolExecutor:
+    """The worker's one TSE thread, warmed by a call on itself, shared by every guest.
+
+    BSRNN's first call on a thread costs ~940 ms against ~255 ms after (2026-11-13, RTX 3060 with
+    the kiosk running): a warm-up on another thread does not carry over, and a new thread per
+    guest made each guest's first separation miss the 1.2 s timeout.
+    """
+    import numpy as np
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-tse")
+    started = time.monotonic()
+    try:
+        pool.submit(
+            separator.separate,
+            np.zeros(SAMPLE_RATE, dtype=np.float32),
+            np.zeros(int(ENROL_S * SAMPLE_RATE), dtype=np.float32),
+        ).result()
+        print(
+            f"[gate_session] TSE thread warmed in {(time.monotonic() - started) * 1000:.0f} ms",
+            file=sys.stderr,
+            flush=True,
+        )
+    except Exception:  # noqa: BLE001 - an unwarmed thread still works, only slower once
+        logger.exception("voice gate TSE warm-up failed")
+    return pool
+
+
 def _unit(vector: Any) -> Any:
     import numpy as np
 
@@ -652,3 +820,15 @@ def _cosine(a: Any, b: Any) -> float | None:
 
 def _round(value: float | None) -> float | None:
     return None if value is None else round(value, 3)
+
+
+def _rms_dbfs(pcm: bytes) -> float:
+    """Level of a little-endian int16 packet in dBFS (floor -96), without numpy."""
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return -96.0
+    mean = sum(x * x for x in samples) / len(samples)
+    return round(max(-96.0, 10 * math.log10(max(mean, 1e-12) / 32768.0**2)), 1)
