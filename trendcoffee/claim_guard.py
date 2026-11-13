@@ -186,17 +186,36 @@ def takeover_note(request, *, promise=False):
 # A promise to act ("mình ghi liền cho bạn") is not a result, but if no Codex turn follows,
 # the guest waits for nothing (2026-11-06: 16:07, 20:38, 20:44; the guest had to repeat).
 # "xem" added 2026-11-07 09:11: "mình xem ngay nhé" and no delegation; nothing was run.
+# 2026-11-12: 263 of 779 replies that day acknowledged an action in words the list above missed
+# ("có ngay", "để em thêm ngay", "mình thêm món đó liền", "mình ghi nhận liền", "mình đang xử
+# lý"), so the first-person pattern is wider. OpenAI's live-prompting guide: a spoken promise does
+# not confirm that backend work started, so the check is on events (a Codex turn), not words. It
+# is measured on that day's replies: no earlier hit lost, 207 added. Not promises: a question, a
+# condition ("khi", "nếu"), an invitation ("muốn … cứ nói mình thêm"), or the past tense ("đã").
+PROMISE_ACTION = r"(?:thêm|ghi nhận|ghi chú|ghi|chuẩn bị|chốt|chuyển|gửi|đặt|tạo|lên đơn|làm|xử lý|kiểm tra|xem|mở|cập nhật)"
+PROMISE_SELF = r"(?<!muốn )(?<!nói )(?:mình|em)"
 PROMISE = re.compile(
-    r"(làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)\s*(ngay|liền)"
-    r"|để mình (làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)"
-    r"|đang chờ hệ thống",
+    r"(?:làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)\s*(?:ngay|liền)"
+    r"|để (?:mình|em) (?:làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)"
+    r"|đang chờ hệ thống"
+    r"|\bcó ngay\b"
+    rf"|\bđể (?:mình|em) {PROMISE_ACTION}\b"
+    rf"|{PROMISE_SELF} (?:sẽ |đang ){PROMISE_ACTION}\b"
+    rf"|{PROMISE_SELF} {PROMISE_ACTION}\b[^?.!]{{0,40}}?\b(?:ngay|liền|luôn)\b"
+    r"|(?<!muốn )(?<!nói )(?:mình|em) ghi nhận\b",
     re.IGNORECASE,
 )
+_CONDITIONAL = re.compile(r"\b(?:khi|nếu|hễ)\b", re.IGNORECASE)
 
 
 def promises(text):
     """True when Trend says it is about to act on a request (an acknowledgement, not a result)."""
-    return bool(PROMISE.search(str(text)))
+    for sentence in re.split(r"(?<=[.!?])\s+", str(text)):
+        if sentence.rstrip().endswith("?") or _CONDITIONAL.search(sentence):
+            continue
+        if PROMISE.search(sentence):
+            return True
+    return False
 
 
 # Codex's answer reaches the guest only if the voice says it. On 2026-11-07 (08:32, 09:09,

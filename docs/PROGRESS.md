@@ -2330,6 +2330,36 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   worktree (1 / 10) as with these changes (1 / 10): an older flaky test, not caused here.
 - Checks: root suite 821 passed, 9 skipped, 1 xfailed, 13 environment collection errors; ruff check and format clean.
 - Roll back (to the long voice prompt of before 2026-11-12): `git revert` the commit that holds this entry and restart the API.
+
+## "Promised but did nothing": the promise check recognises how Trend really words it — 2026-11-12
+
+- User: fix "hứa mà không làm" the way OpenAI recommends. Official guidance read (web fetch, partly summarized, quotes in
+  the chat of that day): OpenAI documents **no server-side detector**; the guidance is prompt-side. GPT-Live prompting: "A
+  spoken promise such as 'I'm checking that' does not confirm that backend work has started"; voice prompting: "Only say an
+  action was completed after the tool call succeeds"; Codex's own realtime `BACKEND_PROMPT` (`codex-rs/prompts/templates/
+  realtime/backend_prompt.md`, `rust-v0.167.2`): "For any actions/tasks, always use the backend" and "Do not claim that you
+  cannot perform some actions. ALWAYS delegate". The kiosk already keeps that prompt (config E) and its `VOICE_CONTEXT` says to
+  hand every request to Codex and claim nothing before Codex says so; the kiosk check stays the safety net, based on events
+  (a Codex turn started or not) as the guidance implies, with words only deciding whether a reply promised an action.
+- Measured on today's 779 Trend replies (rollouts): `promises()` matched 99; **263 more were acknowledgements of an action**
+  in words the pattern lacked ("Dạ, có ngay" ×40, "để em thêm ngay", "mình thêm món đó liền", "mình ghi nhận liền", "mình đang
+  xử lý yêu cầu"). 70 of 390 guest turns (≥3 words) had no Codex task within −3…+10 s; clear cases among them: "Cho mình xem
+  thực đơn" → "Dạ, có ngay ạ." (13:19, 13:26, 13:28), "Cho mình món strawberry latte" → "Dạ, mình thêm món đó liền cho bạn."
+  (Others are chit-chat, greetings or noise.) Note the kiosk's own takeovers also create Codex tasks, so this under-counts
+  the unkept promises.
+- `trendcoffee/claim_guard.py`: `PROMISE` widened (first-person "mình/em" + an action verb + ngay/liền/luôn, "để mình/em +
+  action", "mình/em sẽ/đang + action", "có ngay", "mình/em ghi nhận"); `promises()` now tests sentence by sentence and skips a
+  question, a conditional ("khi/nếu/hễ"), an invitation ("muốn/nói mình thêm …") and the past tense ("đã …"). On the same 779
+  replies: old hits lost 0, 207 added; the added ones with "?" or result wording are real promises followed by a question.
+  Known cost: "Dạ, có ngay! Ví dụ như trà nhài…" (a story, no kiosk action) also matches; the takeover then asks Codex about that
+  request, which only happens when no Codex turn started.
+- Tests first (red, then green): `test_promise_wording_from_the_2026_11_12_logs_is_recognised` (14 real phrases that must
+  match, 11 that must not) and `test_a_plain_acknowledgement_with_no_codex_turn_makes_the_kiosk_run_the_request`. Six
+  mutations of the pattern all caught (one test tightened after a break slipped through). Root suite 823 passed, 9 skipped,
+  1 xfailed, 13 environment errors; ruff clean. API restarted (pid 380504). Committed on its own 2026-11-13.
+- Not done: a purely structural check (no Codex turn within N s of a guest request, whatever Trend said) would need to tell
+  chit-chat from requests, so it would also start Codex turns for greetings; not built. User, 2026-11-13: handling the
+  promise the way Codex/ChatGPT/OpenAI do is enough; no further promise check planned.
 - Live test 15:50:33–15:52:00 (user "xong", rollout `01a1cef3-9880`): 7 guest turns, **none handed to Codex** (no delegation in
   the rollout), so no menu, cart or order. The voice acted as a language tutor: guest "Cho mình một trà vải đào mang đi" →
   "Câu đó ổn rồi, rõ ràng và lịch sự. Bạn cứ dùng y như vậy là được."; guest: "Xong rồi nói nhiều vậy". First words heard as

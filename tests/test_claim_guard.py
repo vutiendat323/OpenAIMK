@@ -684,6 +684,57 @@ def test_promise_wording_is_recognised():
         assert not promises(text), text
 
 
+def test_promise_wording_from_the_2026_11_12_logs_is_recognised():
+    """263 of 779 Trend replies that day acknowledged an action in words the pattern missed
+    ("có ngay", "để em thêm ngay", "mình thêm món đó liền", "mình ghi nhận liền", …). The
+    kiosk can only take over a request it recognises as promised; OpenAI's live-prompting
+    guide: a spoken promise does not confirm backend work started."""
+    from trendcoffee.claim_guard import promises
+
+    for text in (
+        "Dạ, có ngay ạ.",
+        "Dạ, có ngay!",
+        "Dạ, để mình thêm ngay cho bạn nha.",
+        "Dạ, để em thêm cà phê sữa cho bạn ngay ạ.",
+        "ok bạn, em thêm cà phê đen ít đường nhiều đá ngay ạ.",
+        "Dạ, mình thêm món đó liền cho bạn.",
+        "Dạ, mình ghi nhận liền.",
+        "Dạ, mình ghi nhận mang đi nha.",
+        "Dạ, vậy mình chốt món đó luôn nhé. Mình đang gửi yêu cầu đặt món đây.",
+        "Dạ, mình sẽ chuyển nguyên mô tả của bạn để họ kiểm tra đúng món “cam tươi” nhé.",
+        "mình xem lại liền cho bạn nha.",
+        "Dạ, để em chuẩn bị cho bạn nhé.",
+        # a promise followed by a question is still a promise
+        "Dạ, để mình thêm Matcha Latte liền nhé. Được nè, Matcha Latte thì có rồi. Bạn dùng tại "
+        "quán hay mang đi vậy?",
+        "Dạ, mình kiểm tra và thêm ngay cho bạn. À, bạn muốn ghi chú gì cho ly cà phê đen vậy ạ?",
+    ):
+        assert promises(text), text
+    for text in (
+        "Dạ, chào bạn! Trend đang nghe bạn đây.",
+        "Bạn muốn hai món gì ạ? Cho mình tên món hoặc loại đồ uống nhé.",
+        # a question that only states a purpose
+        "Bạn muốn dùng tại quán hay mang đi để mình hoàn tất đơn nha?",
+        # asking whether to act is not acting (only the question rule rejects this one)
+        "Để mình thêm Matcha Latte cho bạn nhé?",
+        # an invitation, not an action started
+        "Dạ, menu Trend đã hiện trên màn hình rồi đó. Bạn xem thoải mái nha, muốn món nào cứ "
+        "nói mình thêm giúp liền.",
+        # a conditional promise inside a clarification
+        "Mình thấy có Affogato, kem cà phê, chưa chắc đúng món bạn muốn. Bạn xác nhận giúp mình "
+        "đúng món này không? Việc ít đá mình sẽ ghi chú khi đặt nhé.",
+        # comparing words is not a kiosk action
+        "Đã, để mình đối chiếu hai từ đó cho chuẩn nè. Bạn đang nói chữ “Bắc” bị nhận thành "
+        "“kem” đúng không?",
+        # past tense: a result (ClaimGuard's job), not a promise
+        "Mình đã xóa cà phê sữa và ghi chú 'không đường, ít đá' cho cà phê đen rồi nha.",
+        "Mình đã chuyển yêu cầu kèm ghi chú “kem tươi” rồi, nhưng quán chưa phản hồi.",
+        "Dạ, mình sẵn sàng nghe đây, cần gì cứ gọi nha.",
+        "Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 12.",
+    ):
+        assert not promises(text), text
+
+
 async def promise_host(svc):
     host, speaker, events, on_tool, on_event = await delegating_host(svc)
     host.promise_wait = 0.05
@@ -712,6 +763,23 @@ def test_a_promise_with_no_codex_turn_makes_the_kiosk_run_the_request(svc, caplo
         assert "promised" in caplog.text
         notes = [note for _, role, note in host.codex.notes if role == "developer"]
         assert any("running" in note for note in notes)
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_a_plain_acknowledgement_with_no_codex_turn_makes_the_kiosk_run_the_request(svc):
+    """Live 13:19, 13:26, 13:28: "Cho mình xem thực đơn" -> "Dạ, có ngay ạ." and nothing ran."""
+
+    async def run():
+        host, on_event = await promise_host(svc)
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "assistant", "text": "Dạ, có ngay ạ.", "turnId": "a1"},
+        )
+        await asyncio.sleep(0.2)
+        ((thread, text),) = host.codex.turns
+        assert thread == host.thread_id and REQUEST in text
         await host.close()
 
     asyncio.run(run())
