@@ -2602,3 +2602,11 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Not verified live: the effect of the lip-sync rule, TSE times with two people, the onset trace and the toggle in a real
   session. Next: staff test (one guest 3-4 s alone, a second person in view, both talking, then the second alone), read with
   `scripts/voice_gate_trace.py` and the `TSE calls this guest` line.
+- Live read 19:10:58-19:14:18 (one guest, no second face, so no TSE call): lip-sync cuts 0; the guest's face talking with
+  Trend silent: 255 packets, 232 kept (91 %), 23 cut as `silenced_uncertain`. Those 23 were the first version's fault: after
+  Trend spoke, an ASD distrust was on and the guest's clear answers scored 2.5-8.3, but their windows still held Trend's
+  echo, so they had no score, could not release and were cut. Fixed: a window holding other sound keeps a score of at least
+  `sync_accept` (such sound can only lower it); only a lower score is dropped. On that log every one of those packets now
+  has a score >= 2.5 from the first or a later packet of its phrase. VAD onsets: 56 traced, 45 began during Trend's
+  playback (its echo, now left out by `scripts/voice_gate_trace.py`); of the 11 while Trend was silent one missed ~80 ms
+  (19:11:23.82, a -22.5 dBFS packet at VAD 0.03). Root suite 863 passed; API restarted (PID 106042).

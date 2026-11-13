@@ -372,13 +372,15 @@ class GateSession:
 
         Enrolment score: the scored window ends at or shortly before this packet and at least
         `SYNC_MIN_SPEECH` of it is speech (a window of mostly pause says little about the voice).
-        Decision score: also the window lies inside the current phrase and, once Trend has
-        stopped, after its playback. A window reaching back past the phrase's onset or into
-        Trend's echo scored that other sound against the guest's lips: on 2026-11-12/13 those
-        windows were most of the low scores over the guest's moving lips, and they cut the guest's
-        first words after a pause or after Trend spoke. The 2026-11-11 staff capture that set
-        `sync_accept` measured isolated windows of one kind each. During playback (barge-in) the
-        earlier rule holds.
+        Decision score: a window reaching back past the current phrase's onset or, once Trend has
+        stopped, into its playback scored that other sound against the guest's lips. Such sound
+        can only lower a score, so from such a window only a score of at least `sync_accept` is
+        kept (it still confirms the guest); a lower one is no score. On 2026-11-12/13 those windows
+        held most of the low scores over the guest's moving lips and cut the guest's first words
+        after a pause or after Trend spoke; dropping their high scores too (first version) held the
+        guest's clear answer during an ASD distrust and cut it (live 19:11:37). The 2026-11-11
+        staff capture that set `sync_accept` measured isolated windows of one kind each. During
+        playback (barge-in) the earlier rule holds.
         """
         stream_id = self.bridge.stream_id
         if (
@@ -406,7 +408,8 @@ class GateSession:
         if playing:
             return confidence, confidence, confidence
         bounds = [b for b in (self._phrase_start, self._play_end) if b is not None]
-        if bounds and end - SYNC_WINDOW_S < max(bounds) - 1e-3:
+        mixed = bool(bounds) and end - SYNC_WINDOW_S < max(bounds) - 1e-3
+        if mixed and confidence < self.gate.thresholds.sync_accept:
             return None, confidence, confidence
         return confidence, confidence, confidence
 

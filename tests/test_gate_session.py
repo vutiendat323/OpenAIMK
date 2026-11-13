@@ -833,6 +833,36 @@ asyncio.run(run())
     assert report["guest"][:18] == [None] * 18 and report["guest"][18:] == [1.0] * 6
 
 
+def test_a_high_score_from_a_window_holding_other_sound_still_confirms_the_guest():
+    # Live 19:11:37 (2026-11-13): after Trend spoke the guest's own phrase scored 2.5-8.3, but the
+    # window still held Trend's echo, so the phrase had no score. During the ASD distrust started
+    # while Trend spoke, an onset needs its own score >= 2.5: 22 packets of clear guest speech were
+    # held and cut as silenced_uncertain. Other sound in the window can only lower a score, so
+    # only a low score from such a window is not evidence.
+    report = _run(
+        STEPPER
+        + """
+async def run():
+    faces = Faces(asd=0.95)
+    s, outs, decisions = session(faces)
+    await s.start()
+    step, seen, enrol = stepper(s, faces)
+    for _ in range(24):
+        await step(3000, playing=True)
+    high = [await step(3000, confidence=4.0) for _ in range(6)]  # the guest answers, lips match
+    for _ in range(5):
+        await step(0)
+    low = [await step(3000, confidence=1.0) for _ in range(6)]  # a low score in a mixed window
+    await s.close()
+    report({'high': high, 'low': low})
+
+asyncio.run(run())
+"""
+    )
+    assert report["high"] == [4.0] * 6
+    assert report["low"] == [None] * 6
+
+
 def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
     # The log holds only speech packets, so a word whose start Silero scored below 0.5 left no
     # trace: its first syllable went to Trend as silence. The first speech packet of a run now

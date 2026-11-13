@@ -67,7 +67,9 @@ def lip_sync_cuts(rows: list[dict]) -> list[dict]:
 
 
 def onsets(rows: list[dict]) -> dict:
-    runs = [r for r in rows if isinstance(r.get("onset"), dict)]
+    traced = [r for r in rows if isinstance(r.get("onset"), dict)]
+    # A run that starts while Trend plays is its own echo, not a guest word the VAD missed.
+    runs = [r for r in traced if not r.get("playing")]
     missed = []
     for r in runs:
         onset = r["onset"]
@@ -88,7 +90,12 @@ def onsets(rows: list[dict]) -> dict:
                 "reason": r.get("reason"),
             }
         )
-    return {"runs": len(runs), "missed": len(missed), "missed_runs": missed}
+    return {
+        "runs": len(runs),
+        "missed": len(missed),
+        "missed_runs": missed,
+        "during_playback": len(traced) - len(runs),
+    }
 
 
 OVERLAP_REASONS = ("separated", "kept_mix_tse_failed", "kept_mix_overlap", "silenced_overlap")
@@ -135,7 +142,10 @@ def show(result: dict) -> None:
         f"{ov['outcomes'] or 'none'} (separated = TSE worked, kept_mix_* = raw mix sent)"
     )
     o = result["onsets"]
-    print(f"  VAD onsets: {o['runs']} runs traced, word start missed in {o['missed']}")
+    print(
+        f"  VAD onsets while Trend is silent: {o['runs']} runs, word start missed in "
+        f"{o['missed']} ({o['during_playback']} runs during Trend's playback not counted)"
+    )
     for m in o["missed_runs"]:
         pairs = zip(m["pre_vad"], m["pre_rms_dbfs"], strict=True)
         pre = ", ".join(f"{vad}/{level}" for vad, level in pairs)

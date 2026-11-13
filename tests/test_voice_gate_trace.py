@@ -46,6 +46,16 @@ def test_it_reports_lip_sync_cuts_and_missed_word_starts(tmp_path):
             },
         ),
     ]
+    # Trend's own echo starting a run is not a guest word the VAD missed (live 19:11, 13 of 14).
+    lines.append(
+        row(
+            1004.00,
+            "silenced_echo",
+            False,
+            playing=True,
+            onset={"pre": [{"vad": 0.4, "rms_dbfs": -24.0}], "missed": True},
+        )
+    )
     log.write_text("".join(json.dumps(x) + "\n" for x in lines))
     result = subprocess.run(
         [sys.executable, "-I", str(ROOT / "scripts/voice_gate_trace.py"), "--json", str(log)],
@@ -58,7 +68,8 @@ def test_it_reports_lip_sync_cuts_and_missed_word_starts(tmp_path):
     assert len(cut) == 1 and cut[0]["packets"] == 2 and cut[0]["ms"] == 160
     assert cut[0]["min_sync"] == 1.2 and cut[0]["guest_face"] is True
     onsets = report["onsets"]
-    assert onsets["runs"] == 2 and onsets["missed"] == 1
+    assert onsets["runs"] == 2 and onsets["missed"] == 1  # runs while Trend is silent
+    assert onsets["during_playback"] == 1
     missed = onsets["missed_runs"][0]
     assert missed["ms"] == 160  # the two speech-level packets before the VAD said speech
     assert missed["pre_vad"] == [0.05, 0.31, 0.42]
