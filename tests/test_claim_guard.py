@@ -735,6 +735,29 @@ def test_promise_wording_from_the_2026_11_12_logs_is_recognised():
         assert not promises(text), text
 
 
+def test_promise_wording_from_the_2026_11_12_13_logs_that_the_list_still_missed():
+    """2026-11-13 10:54: the guest asked for "món phô mai", Trend said it would ask, no Codex turn
+    followed and the guest waited 66 s and left. The same gap on 2026-11-12 (12:07, 13:26, 15:03)."""
+    from trendcoffee.claim_guard import promises
+
+    for text in (
+        "Dạ, để em hỏi lại thông tin giúp mình ạ.",
+        "Dạ, mình bổ sung yêu cầu ngay đây ạ.",
+        "Dạ, mình chọn matcha latte liền đây. Dạ, Matcha latte có trong menu.",
+        "Dạ, bạn đợi mình một chút nhé.",
+    ):
+        assert promises(text), text
+    for text in (
+        # asking the guest, not acting
+        "Cho em hỏi lại, bạn muốn size nào ạ?",
+        "Bạn muốn mình chọn món nào ạ?",
+        "Bạn cứ chọn thoải mái nha, cần gì cứ hỏi em.",
+        # past tense: a result, not a promise
+        "Dạ, em đã bổ sung ghi chú ít đá rồi ạ.",
+    ):
+        assert not promises(text), text
+
+
 async def promise_host(svc):
     host, speaker, events, on_tool, on_event = await delegating_host(svc)
     host.promise_wait = 0.05

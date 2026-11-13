@@ -2424,4 +2424,39 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   watchdog). The "reply audio … not played" line fired 10 times.
 - Operations: since the login autostart (`b5a8217`) the fullscreen kiosk page on this host takes the single controller after
   every API restart, so a remote browser gets `kiosk_busy` and stays at "connecting"; the host page was closed for this test.
-- Not committed.
+- Committed `125553a`. Step 2 (quantity correction) set aside on re-counting by day: Codex turns that edit the cart took 2.6
+  model calls on 11-13 (8 turns; 2 is the floor: one tool call and the reply), 3.7 on 11-12, 4.4–5.0 earlier. The 12.4 s turn
+  (16:05:57 on 11-12) called `kiosk_checkout` with `hold` to set quantities, but it adds them; once in the month.
+
+## The promise check recognises "để em hỏi lại" and three other missed wordings — 2026-11-13
+
+- Bug (live, Katana, 10:54:46): the guest said "Cho mình món phô mai. Nó đâu được bán vậy"; the voice said "Dạ, để em hỏi lại
+  thông tin giúp mình ạ." (10:54:49) and handed nothing to Codex (rollout `01a1d30a-fcb8`: no Codex turn); the guest waited 66 s
+  and left (10:55:55).
+- Cause: three layers, none acted. The voice did not delegate (model behaviour); `promises()` returned False because its
+  word list has no "hỏi", so no takeover after `PROMISE_WAIT`; `watch_open_turn` does not apply, as the voice closed the turn
+  by answering it.
+- Same gap in the 11-12 logs: "Dạ, mình bổ sung yêu cầu ngay đây ạ." (13:26), "Dạ, mình chọn matcha latte liền đây." (12:07),
+  "Dạ, bạn đợi mình một chút nhé." (15:03; part of that afternoon was the scripted A/B probe without the kiosk guard).
+- Change (`trendcoffee/claim_guard.py`): `PROMISE_ACTION` adds "bổ sung" and "chọn"; `PROMISE` adds "để mình/em hỏi lại"
+  (only after "để": "cho em hỏi lại, …?" asks the guest) and "đợi mình/em (một) chút/lát/xíu". Test first:
+  `test_promise_wording_from_the_2026_11_12_13_logs_that_the_list_still_missed` (red on the 10:54 sentence, then green;
+  questions, "cứ hỏi em" and "em đã bổ sung" stay not-promises). `test_claim_guard.py` + `test_unspoken_answer.py` 77 passed;
+  ruff clean.
+- Measured on all 979 Trend replies of 11-12 and 11-13: no earlier hit lost, 7 added: the 4 above, "đợi mình chút nha",
+  "đợi em chút ạ", and "Mình đã chuyển yêu cầu … rồi … Bạn đợi mình một chút nhé." The last one is harmless: the takeover
+  still needs no Codex turn or tool for that request (`delegated()`), and one had run.
+- Not live-tested. Not committed.
+
+## Dine-in table picker follows Ctrl+Alt+S — 2026-11-13
+
+- The table list now follows the existing staff-controls shortcut: hidden after each page
+  load, available through the Dine in button after Ctrl+Alt+S. Hiding staff controls closes
+  an open list; enabling them again leaves it closed until Dine in is pressed.
+- Dine in remains usable while the list is hidden and retains the existing live first-free
+  table selection. An available table explicitly chosen by staff remains selected.
+- Built frontend assets. Frontend suite: 80 passed; table API/browser and staff-visibility
+  regressions: 32 passed. Lint, scoped formatting and whitespace checks passed. Browser
+  tests use isolated merchant fixtures and place no real orders.
+- Updated the table browser fixture to open the currently collapsed cart sidebar before
+  accessing fulfillment controls.

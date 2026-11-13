@@ -192,12 +192,17 @@ def takeover_note(request, *, promise=False):
 # not confirm that backend work started, so the check is on events (a Codex turn), not words. It
 # is measured on that day's replies: no earlier hit lost, 207 added. Not promises: a question, a
 # condition ("khi", "nếu"), an invitation ("muốn … cứ nói mình thêm"), or the past tense ("đã").
-PROMISE_ACTION = r"(?:thêm|ghi nhận|ghi chú|ghi|chuẩn bị|chốt|chuyển|gửi|đặt|tạo|lên đơn|làm|xử lý|kiểm tra|xem|mở|cập nhật)"
+# 2026-11-13 10:54: "để em hỏi lại thông tin giúp mình" with no Codex turn; the guest waited 66 s
+# and left. "Hỏi lại" counts only after "để": "cho em hỏi lại, …?" asks the guest. "Bổ sung",
+# "chọn … liền" and "bạn đợi mình một chút" missed the same way on 2026-11-12.
+PROMISE_ACTION = r"(?:thêm|bổ sung|ghi nhận|ghi chú|ghi|chuẩn bị|chốt|chọn|chuyển|gửi|đặt|tạo|lên đơn|làm|xử lý|kiểm tra|xem|mở|cập nhật)"
 PROMISE_SELF = r"(?<!muốn )(?<!nói )(?:mình|em)"
 PROMISE = re.compile(
     r"(?:làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)\s*(?:ngay|liền)"
     r"|để (?:mình|em) (?:làm|gửi|ghi|đặt|tạo|lên đơn|xử lý|kiểm tra|xem)"
     r"|đang chờ hệ thống"
+    r"|\bđể (?:mình|em) hỏi lại\b"
+    r"|\bđợi (?:mình|em) (?:một )?(?:chút|lát|xíu)\b"
     r"|\bcó ngay\b"
     rf"|\bđể (?:mình|em) {PROMISE_ACTION}\b"
     rf"|{PROMISE_SELF} (?:sẽ |đang ){PROMISE_ACTION}\b"
