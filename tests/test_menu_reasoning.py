@@ -57,6 +57,33 @@ def test_meaning_based_selection_displays_ids_without_text_matching(catalog):
     asyncio.run(run())
 
 
+def test_codex_gets_a_vague_menu_search_without_a_second_copy_of_the_menu(catalog):
+    """2026-11-12 16:03: a vague query sent the whole menu to Codex again (26k chars) though the
+    snapshot is in its instructions; the context doubled for the rest of the guest's session."""
+
+    async def run():
+        host = InteractionHost(catalog, codex=FakeCodex())
+        await host.attach(catalog.new_session(), lambda event: asyncio.sleep(0))
+        await host.begin(manual=True)
+        try:
+            call, _ = host.codex.callbacks[host.thread_id]
+            result = await call({"tool": "kiosk_menu", "arguments": {"query": "trái cây"}})
+            assert result["requires_catalog_review"] is True
+            assert "catalog" not in result
+            for item in result["items"]:
+                assert {"id", "name", "price_vnd"} <= set(item)
+                assert not {"source_url", "evidence", "branch_id", "verified_at"} & set(item)
+            full = catalog.menu_search("trái cây")
+            assert (
+                len(json.dumps(result, ensure_ascii=False))
+                < len(json.dumps(full, ensure_ascii=False)) / 4
+            )
+        finally:
+            await host.close()
+
+    asyncio.run(run())
+
+
 def test_selected_menu_ids_are_validated_atomically(catalog):
     with pytest.raises(ServiceError, match="item_not_found"):
         catalog.menu_search(item_ids=["03d9fe8299", "invented-fruit"])

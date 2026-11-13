@@ -2401,3 +2401,27 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   fired 7 times (the old noisy line). The voice did not call itself Codex.
 - All three test orders got card 12: by design (a card moves on only past a paid order, `service.py` `_next_card`); the three
   orders were not paid.
+
+## Codex's menu search no longer sends the menu a second time — 2026-11-13
+
+- Goal (user): a smarter, faster harness for Trend, following the Codex pattern (the voice hands requests to Codex). Measured
+  first, per Codex turn, from rollouts (`output/voice-config-ab-2026-11-12/turn_latency.py`): the E live test of 11-12 had a
+  median of 8.4 s from the hand-over to Codex's answer (max 14.2 s); each model call took 1.4–3 s, 2–4 per turn; a merchant
+  checkout 3.8–6.9 s (`initiate` ~2 s); a quantity correction took 4 model calls (12.4 s).
+- Cause found: for a vague name (`requires_clarification`) `Service.menu_search` adds `catalog` = the whole menu (26,283 of
+  30,517 chars for "bánh lạnh, tiramisu"), though Codex's instructions already hold the compact snapshot. Codex's input went
+  from 11k to 22k tokens and stayed there for the rest of the guest's session; the next turn took 14.2 s.
+- Change: the kiosk voice tool returns `menu_for_codex(result)` (`trendcoffee/kiosk.py`): no `catalog`, items cut to id, name,
+  category, price, options, availability, stale. HTTP, MCP and the screen are unchanged. `INSTRUCTIONS` now says to review the
+  menu snapshot below instead of "its returned catalog". Test first: `test_codex_gets_a_vague_menu_search_without_a_second_copy
+  _of_the_menu` (red, then green); 83 related tests pass; ruff clean. On the live database: 30,517 → 2,559 chars.
+- Live test from the Katana laptop (10:52–10:59, 2 sessions, 14 guest turns): after the vague "tiramisu" (3 candidates)
+  Codex's input grew by 1.1k tokens (11-12: +11.4k). 13 Codex turns: median 4.4 s (max 11.5 s), 2 model calls (max 3); menu
+  turns 3.1–6.2 s; checkout turns 7.4 and 11.5 s (merchant 3.8 and 4.1 s, unchanged). Two orders placed (card 16). Not
+  comparable turn for turn with 11-12: today had many "Tìm …" searches.
+- Seen, not changed: "Cho mình món phô mai. Nó đâu được bán vậy" (10:54:46) was not handed to Codex; the voice said "Dạ, để
+  em hỏi lại thông tin giúp mình ạ." and nothing followed (`promises()` has no "hỏi"; the voice closed the turn, so no
+  watchdog). The "reply audio … not played" line fired 10 times.
+- Operations: since the login autostart (`b5a8217`) the fullscreen kiosk page on this host takes the single controller after
+  every API restart, so a remote browser gets `kiosk_busy` and stays at "connecting"; the host page was closed for this test.
+- Not committed.

@@ -361,6 +361,22 @@ LINES = {
 }
 PRICE = {"type": "integer", "minimum": 0, "maximum": 10000000}
 MENU_FILTERS = ("category", "min_price_vnd", "max_price_vnd", "sort")
+# What Codex can use of a menu item; source URLs, merchant ids and evidence are for the screen
+# and staff. Codex's instructions already hold the whole menu snapshot, so a vague search does not
+# send it again (2026-11-12 16:03: 26k chars, the context doubled for the rest of the session and
+# the next turn took 14.2 s).
+MENU_ITEM_FIELDS = ("id", "name", "category", "price_vnd", "options", "availability", "stale")
+
+
+def menu_for_codex(result):
+    slim = {key: value for key, value in result.items() if key != "catalog"}
+    slim["items"] = [
+        {key: item[key] for key in MENU_ITEM_FIELDS if key in item}
+        for item in result.get("items", [])
+    ]
+    return slim
+
+
 TOOLS = [
     _tool(
         "kiosk_tables",
@@ -1679,7 +1695,7 @@ class InteractionHost:
                 query=(query or ", ".join(args.get("queries", []))) if ids else "",
                 item_ids=ids or None,
             )
-            return result
+            return menu_for_codex(result)
         if name == "kiosk_cart":
             action = args.get("action")
             if "lines" in args:
