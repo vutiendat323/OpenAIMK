@@ -2446,7 +2446,77 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Measured on all 979 Trend replies of 11-12 and 11-13: no earlier hit lost, 7 added: the 4 above, "đợi mình chút nha",
   "đợi em chút ạ", and "Mình đã chuyển yêu cầu … rồi … Bạn đợi mình một chút nhé." The last one is harmless: the takeover
   still needs no Codex turn or tool for that request (`delegated()`), and one had run.
-- Not live-tested. Not committed.
+- Committed `c2a1a4e`. Live test from the Katana (API pid 383595, 13:54–14:00, user "xong"; rollouts from `01a1d3af-079f`):
+  12 guest turns, **12 handed to Codex**, no "promised but handed nothing" line, no unbacked result, no wrong card. The voice
+  said "để em xem giúp mình / em kiểm tra liền / em cập nhật ngay" and delegated each time, so the new wording was not
+  exercised: the 10:54 failure did not recur, and this run does not show the takeover fixing it. Codex turns: median 5.05 s
+  (max 7.57), at most 2 model calls; 1 checkout (merchant 3.4 s). First live fire of the open-turn watchdog: "Xui" (1 word,
+  13:55:35) was handed to Codex, which asked what the guest meant. Seen, not changed: "Em" / "không ạ?" at 14:00:21 (a guest
+  turn of one word inside Trend's own sentence; unconfirmed whether the guest or an echo); the device camera stalled twice
+  (13:58:40, 13:58:50).
+
+## Trend asks before paying; checkout lines name each drink in full; INSTRUCTIONS regrouped — 2026-11-13
+
+- Measured first with a text harness (`output/instructions-ab-2026-11-13/instr_ab.py`): the guest's lines go to a real
+  Codex thread as delegations, tools are `InteractionHost._tool` on a copy of the live database, the merchant is a mock.
+  INSTRUCTIONS at HEAD (OLD, 1,820 words) vs the working tree (NEW), 3 runs each, alternated.
+- Found with OLD, run 1: "À đổi thành hai latte nhé" after "một latte với một trà vải đào" was answered with
+  `kiosk_checkout hold=true` latte 2 (lines add: latte 3), then the cart cleared, and the order went out without the trà
+  vải đào. OLD resent hold=true with the new total to change a quantity in 6 of 6 runs. (That script line was ambiguous;
+  run 2 uses "Latte cho mình hai ly nha".)
+- Kiosk bug (both prompts, 5 of 6 runs): after a `kiosk_cart set` on a held first order, the answer resent the drinks and
+  the order had each drink twice (latte 2 + latte 2 ít đường + trà vải đào 2). The fold of a resend (`unplaced`) worked
+  only on a cart untouched since the hold. `kiosk_checkout` now treats each line as the drink in full: a drink waiting in
+  the cart is replaced (quantity, options, note), other drinks stay; `unplaced` is removed. A resend after an error is
+  harmless the same way. Behaviour change: a resend after a later cart change no longer adds (test renamed
+  `test_a_resend_after_the_cart_changed_gives_the_drink_its_named_quantity`).
+- `kiosk_cart`'s description now says set/remove take an item_id (the code already accepted it; Codex viewed the cart
+  for line keys in 7 of 17 cart-edit turns this month).
+- INSTRUCTIONS regrouped (SPEECH, QR, PAYMENT STATUS, MENU, ORDERING, SCREEN, TABLES, RESULTS), one rule per behaviour:
+  one lookup rule (a clear name uses its ID, only uncertain names go to kiosk_menu with queries) instead of both "add
+  directly" and "resolve EACH drink with kiosk_menu"; repeated QR/checkout/merchant rules stated once. 1,278 words.
+  Speed with the fixed kiosk, run 2: OLD 41.8 s, NEW 41.9 s per 8 turns (no gain; run 1's 20 % came from repair turns).
+- User decision (asked, "Cả hai"): ASK BEFORE PAYING: every add or change of drinks, quantities, notes or fulfillment is
+  held (`kiosk_checkout hold=true`) and Trend asks "Bạn có muốn thanh toán luôn không ạ?"; the order is placed only on a
+  yes or a request to pay. PLACED ORDERS ARE LOCKED: a change gets "Dạ, đơn này đã chốt rồi ạ. Bạn có muốn thanh toán đơn
+  này trước không ạ?" and added drinks go into a new order. The first-order question (tại quán/mang đi, note) stays.
+  Replaces "no order confirmation questions" (`docs/workflows/kiosk-project-rules.md` updated) and the tool description's
+  "No approval or second customer turn is needed".
+- Harness on the new flow (11 turns, NEW × 3): runs 1–2 passed 11/11 checks each (held, quantity replaced, notes, asked
+  to pay, one order on yes with the exact QR sentence, locked-order answer, second order on "Thanh toán luôn", "trà bắc"
+  clarified); 52–55 s, 2 model calls per turn. Run 3 failed throughout: Codex passed names ("Latte") as item_id
+  (`item_not_found`), its own script printed nothing (it never read any tool result), so it never saw the error and told
+  the guest the drinks were added; ClaimGuard counted any tool call, failed or not.
+- Fixed (tests first, all red then green): `InteractionHost._item_id` lets a drink name stand for its id when exactly one
+  menu item has it (case, accents and a trailing dot ignored; two items with the name give `ambiguous_item_name`; no
+  match stays `item_not_found`), in `kiosk_cart` and `kiosk_checkout`; and `ClaimGuard.tool` is called only after a tool
+  call returned, so a failed call backs no "đã thêm" claim (`test_a_tool_call_that_failed_does_not_back_a_result`).
+  Harness again, 5 runs of the same 11 turns: 4 passed 11/11; 1 passed 9/11 (twice Codex worded the QR sentence itself,
+  "Dạ, đơn đã được gửi đi rồi ạ. Bạn quét mã QR trên màn hình …", instead of copying `qr_reply`; the old prompt did the
+  same once in 3 runs, with an empty reply). In the kiosk the voice also says `qr_reply` itself when the tool returns
+  (`say_qr`), which this text harness does not have. No name errors. Not fixed: Codex's habit of printing no tool result.
+- Tests first: 2 prompt/tool-description tests, 3 held-answer cases and a second-hold test were red, then green.
+  Non-browser suite: 828 passed, 8 collection errors (missing avatar ML deps, as before). Browser suite: 54 failed, all
+  waiting for UI the other session is changing (uncommitted `frontend/` and rebuilt `static/`: "Cài đặt" behind
+  Ctrl+Alt+S, collapsed cart, "Mang đi"/"Tại quán"); none goes through voice checkout.
+- Live test from the Katana (API pid 698994, 15:07–15:11, user "xong"; rollouts `01a1d3f2-6964`, `01a1d3f3-ad2d`): 9 Codex
+  turns in the second guest session (the first ended at 15:08:39 after 3 turns), all tool calls OK, no unbacked-result,
+  promise or watchdog line. Drinks and notes were held and Trend asked about paying; the order was placed once, on "Ok mình
+  thanh toán" (card 16, merchant 4.0 s), with 10 bánh lạnh and 2 yaourt xoài đá xay with its note: nothing doubled.
+  "Số lượng lên thành mười…" replaced both lines; "không muốn mua tiramisu nữa" removed it. Codex turns: median 6.4 s
+  (max 8.5), 2 model calls (3 once, with a kiosk_menu first). Gap: "đổi bánh tiramisu, bánh lạnh" got `hold` with only the
+  bánh lạnh, so the tiramisu stayed in the cart while Trend said "em đã đổi sang bánh lạnh" (the guest then removed it);
+  the kiosk replaces only the drinks a call names. Not exercised: the locked-order answer, "phô mai", a name as item_id.
+  The device camera stalled 3 times (15:07:23, 15:08:42, 15:08:54).
+- Swap gap fixed in INSTRUCTIONS (test first, red then green): "SWAPPING a drink for another: call kiosk_cart
+  action=remove for the old drink and put the new drink in the lines; a line never removes another drink", and check the
+  returned cart before saying a drink was changed or removed. 3 duplicated ordering sentences cut to stay under 1,300
+  words (1,292). Harness, scenario `SCENARIO=swap` (tiramisu + yaourt, "mang đi", swap tiramisu for bánh lạnh, swap the
+  yaourt for 2 cà phê muối, pay), 4 runs: 4 passed 5/5 (cart without the old drink at each step, final order bánh lạnh 1 +
+  cà phê muối 2, exact QR sentence); 28–36 s per 5 turns, a swap turn 5.5–10.6 s (cart remove + checkout hold in one script,
+  3 model calls). Live restart and test not done after this change.
+- Not committed. `trendcoffee/kiosk.py` also holds another session's uncommitted "checkout pending"
+  events (`emit("checkout", pending=…)`), so commit its hunks separately. `c2a1a4e`'s live-test lines are uncommitted too.
 
 ## Dine-in table picker follows Ctrl+Alt+S — 2026-11-13
 
@@ -2460,3 +2530,4 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   tests use isolated merchant fixtures and place no real orders.
 - Updated the table browser fixture to open the currently collapsed cart sidebar before
   accessing fulfillment controls.
+

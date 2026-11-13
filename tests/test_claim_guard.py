@@ -10,6 +10,7 @@ import pytest
 from test_speaker import native_audio, speaker_host
 
 from trendcoffee.claim_guard import ClaimGuard
+from trendcoffee.kiosk import KioskError
 
 FABRICATED = [
     "Bạn quét QR trên màn hình để thanh toán nhé.",
@@ -173,6 +174,41 @@ def test_the_kiosk_lets_a_tool_backed_result_play(svc):
         await asyncio.sleep(0.01)
         assert host.codex.notes == []
         assert host.audio_metrics.get("unbacked_claims", 0) == 0
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_a_tool_call_that_failed_does_not_back_a_result(svc):
+    """2026-11-13 (output/instructions-ab-2026-11-13, run 3): Codex passed drink names as item_id,
+    every call failed with item_not_found, its own script printed nothing, and the voice told the
+    guest "đã thêm vào giỏ" with an empty cart. Only a call that returned backs a result."""
+
+    async def run():
+        host, speaker, _, on_tool, on_event = await voice_host(svc)
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "user", "text": "Cho mình một latte với một trà vải đào", "turnId": "u1"},
+        )
+        with pytest.raises(KioskError):
+            await on_tool(
+                {
+                    "tool": "kiosk_checkout",
+                    "arguments": {
+                        "hold": True,
+                        "lines": [{"item_id": "no-such-id", "quantity": 1}],
+                    },
+                    "callId": "c1",
+                }
+            )
+        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a1"})
+        speaker.calls.clear()
+        await on_event(
+            "thread/realtime/transcript/delta",
+            {"role": "assistant", "delta": "Mình đã thêm một latte vào giỏ rồi ạ.", "turnId": "a1"},
+        )
+        assert speaker.calls == ["interrupt"], "the failed call is no tool behind this result"
+        assert host.audio_metrics["unbacked_claims"] == 1
         await host.close()
 
     asyncio.run(run())

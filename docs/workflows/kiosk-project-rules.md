@@ -39,7 +39,8 @@ and test counts describe their recorded runs, not current runtime state.
   'Bạn quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
   2026-11-05): Trend words it naturally (1–2 friendly sentences, may mention the order) only after a
   tool reports paid; `claim_guard.PAID` recognises free wording;
-  no order confirmation questions before placing; at most two drink names spoken; never claim checkout/payment success before tool verification.
+  ask whether the guest wants to pay before placing an order (user decision 2026-11-13, replacing "no order
+  confirmation questions"); at most two drink names spoken; never claim checkout/payment success before tool verification.
 - Speaker playout (added 2026-11-03): Pet character uses browser WebRTC audio via `SpeakerTrack`
   (`trendcoffee/speaker.py`) with a steady 20ms clock and ~500ms startup playout buffer to prevent
   NetEQ time-stretching and concealment inside words. Buffer is corrected only during ≥60ms pauses;
@@ -64,12 +65,18 @@ and test counts describe their recorded runs, not current runtime state.
   a separate Realtime API/key path on 2026-10-24; do not request API credentials.
 - Keep the complete menu available for reasoning; only real tool results authorize
   business success. Enforce freshness, backend pricing and guest capability boundaries.
-- Submit a specified order with known fulfillment once; ask only for missing information.
-  Explicit “chọn giúp/chọn cho mình ... mang đi” authorizes selecting a fitting real item
-  and placing it without a second confirmation. Advice-only/view-only stays read-only.
-  Exception (user, 2026-11-12): before a new guest's first order Trend always asks once, in
-  one question, for what is not yet said of fulfillment (tại quán/mang đi) and a drink note,
-  then places the order on the answer; later orders in the session reuse the fulfillment.
+- Ask before paying (user decision 2026-11-13, replacing "place a specified order without a second
+  confirmation"): every add or change of drinks, quantities, notes or fulfillment puts the drinks in
+  the cart only (`kiosk_checkout` hold=true) and Trend asks whether the guest wants to pay
+  ("Bạn có muốn thanh toán luôn không ạ?"); the order is placed only on a yes, or on a request to pay.
+  A placed order is locked: a change or addition gets "Dạ, đơn này đã chốt rồi ạ. Bạn có muốn thanh
+  toán đơn này trước không ạ?" and added drinks go into a new order, asked about the same way.
+  Before a new guest's first order Trend still asks once, in one question, for what is not yet said
+  of fulfillment (tại quán/mang đi) and a drink note (user, 2026-11-12), then asks about paying;
+  later orders reuse the fulfillment. “chọn giúp/chọn cho mình …” authorizes choosing a fitting real
+  item; advice-only/view-only stays read-only.
+- `kiosk_checkout` lines name each drink in full (2026-11-13): a drink already waiting in the cart is
+  replaced (new total quantity, note), other drinks stay; resends no longer order a drink twice.
   When the requested order has a pending QR, final speech is only the tool's `qr_reply`
   (“Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.”). Verified paid status
   gets a paid answer. Pickup cards: every new order gets card 1–16, rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant

@@ -12,7 +12,7 @@ import struct
 import time
 import wave
 from array import array
-from collections import Counter, OrderedDict, deque
+from collections import OrderedDict, deque
 from functools import lru_cache
 from pathlib import Path
 
@@ -38,7 +38,7 @@ from .claim_guard import (
 )
 from .codex_voice import CodexVoice
 from .kiosk_timing import KioskTiming
-from .service import ServiceError
+from .service import ServiceError, normalize
 from .session_notices import (
     fallback_text,
     guest_situation,
@@ -398,7 +398,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_cart",
-        "Show/add/set/remove/clear cart. For multiple drinks use action=add, lines=[{item_id,quantity,options,note},...]; item notes are requests and may not be possible. Never concatenate names into one item_id. Exact catalog IDs/options only.",
+        "Show/add/set/remove/clear cart. For multiple drinks use action=add, lines=[{item_id,quantity,options,note},...]; added lines add to what the cart holds. set/remove take the item_id of a drink already in the cart (line_key only when it has several lines) and set its quantity or drop it. Item notes are requests and may not be possible. Never concatenate names into one item_id. Exact catalog IDs/options only.",
         {
             "action": {"enum": ["view", "add", "set", "remove", "clear"]},
             "item_id": TEXT,
@@ -424,7 +424,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_checkout",
-        "Place the requested cart now and display the returned payment QR inline. No approval or second customer turn is needed. Pass newly requested drinks as lines=[{item_id,quantity,options,note},...] to add them to the cart and order them in this one call (same rules as kiosk_cart add). Supply fulfillment here when known; at-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order. hold=true only puts the lines in the cart on screen without ordering (held=true); the next kiosk_checkout resending those same lines, with notes and fulfillment, replaces them instead of adding them twice.",
+        "Put the guest's drinks in the cart and, without hold, place the cart as the order and display its payment QR inline. Place an order only after the guest said yes to paying. Each line names a drink in full, lines=[{item_id,quantity,options,note},...]: a drink already waiting in the cart replaces that drink's line (give the new total quantity), a new drink is added, drinks not named stay. hold=true puts the lines in the cart on screen without ordering (held=true). Supply fulfillment here when known; at-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order.",
         {
             "lines": LINES,
             "fulfillment": {"enum": ["takeaway", "at_table"]},
@@ -526,9 +526,6 @@ class InteractionHost:
         self.token = ""
         self.active = False
         self.cart = []
-        # The cart before a kiosk_checkout that added lines and then failed, the cart it left,
-        # and what it added; see kiosk_checkout.
-        self.unplaced = None
         self.fulfillment = ""
         self.table_label = ""
         self.order_note = ""
@@ -1267,13 +1264,15 @@ class InteractionHost:
                 spec = next((t for t in TOOLS if t["name"] == name), None)
                 if not spec or not Draft202012Validator(spec["inputSchema"]).is_valid(args):
                     raise KioskError("invalid_tool_arguments")
-                guard.tool(self.clock())
                 reads = name in PAYMENT_TOOLS
                 if reads:
                     self.payment_reads += 1
                     self.payment_reads_idle.clear()
                 try:
                     result = await self._tool(name, args)
+                    # A call that failed backs no result: 2026-11-13 every call failed with
+                    # item_not_found, Codex never saw it and the voice said "đã thêm vào giỏ".
+                    guard.tool(self.clock())
                 finally:
                     if reads:
                         self.payment_reads -= 1
@@ -1674,6 +1673,20 @@ class InteractionHost:
         self.quote = None
         self.activity_at = self.guest_activity_at = self.clock()
 
+    def _item_id(self, value, menu):
+        """The id a line names: an id, or a drink name that exactly one menu item has.
+
+        2026-11-13 (output/instructions-ab-2026-11-13, run 3): Codex passed "Latte" as item_id
+        and every call failed. Case, accents and a trailing dot are ignored; a name two items
+        share is not guessed."""
+        if not isinstance(value, str) or any(item["id"] == value for item in menu):
+            return value
+        wanted = normalize(value).strip().rstrip(".")
+        found = [i["id"] for i in menu if normalize(i["name"]).strip().rstrip(".") == wanted]
+        if len(found) > 1:
+            raise KioskError("ambiguous_item_name")
+        return found[0] if found else value
+
     async def _tool(self, name, args):
         self.activity_at = self.clock()
         if name == "kiosk_tables":
@@ -1704,9 +1717,10 @@ class InteractionHost:
                 ):
                     raise KioskError("invalid_cart_action")
                 candidate = [dict(line) for line in self.cart]
-                menu = {i["id"]: i for i in self.service.menu()}
+                items = self.service.menu()
+                menu = {i["id"]: i for i in items}
                 for line in args["lines"]:
-                    item = menu.get(line["item_id"])
+                    item = menu.get(self._item_id(line["item_id"], items))
                     if item is None:
                         raise KioskError("item_not_found")
                     options = {
@@ -1775,7 +1789,9 @@ class InteractionHost:
                     item_id = self.cart[selected_index]["item"]["id"]
                 if not isinstance(item_id, str):
                     raise KioskError("invalid_cart_action")
-                item = next((item for item in self.service.menu() if item["id"] == item_id), None)
+                items = self.service.menu()
+                item_id = self._item_id(item_id, items)
+                item = next((item for item in items if item["id"] == item_id), None)
                 if item is None:
                     raise KioskError("item_not_found")
                 provided_options = args.get("options")
@@ -1908,29 +1924,28 @@ class InteractionHost:
             await self.state()
             return self.snapshot()
         if name == "kiosk_checkout":
-            # A call that adds lines and then fails (e.g. no fulfillment yet) keeps them on
-            # screen, but Codex resends the same lines after the error and they were added twice
-            # (2026-11-12 10:27; 26 of 27 such retries 2026-11-06..12). A resend into the cart
-            # that call left, untouched since, starts again from the cart before it.
+            # Each line names a drink in full: a drink already waiting in the cart is replaced by
+            # it (quantity, options, note), other drinks stay, an empty cart just gets the lines.
+            # Lines used to be added, and resends ordered drinks twice: a retry after an error
+            # (2026-11-12 10:27; 26 of 27 retries 2026-11-06..12), the answer to a held order after
+            # one cart change (2026-11-13, 5 of 6 runs) and a resend with the new total to change a
+            # quantity (6 of 6 runs with the earlier prompt; output/instructions-ab-2026-11-13).
             # The cart list is replaced on every change, never mutated in place.
-            unplaced, self.unplaced = self.unplaced, None
             lines = args.get("lines") or []
-            requested = Counter()
-            for line in lines:
-                requested[line["item_id"]] += line["quantity"]
-            rebased = bool(
-                unplaced
-                and lines
-                and self.cart is unplaced["cart"]
-                and all(requested[i] >= n for i, n in unplaced["added"].items())
-            )
-            if rebased:
-                self.cart = unplaced["base"]
+            if lines:
+                items = self.service.menu()
+                lines = [
+                    {**line, "item_id": self._item_id(line["item_id"], items)} for line in lines
+                ]
+            named = {line["item_id"] for line in lines}
             base = self.cart
+            added = False
             try:
                 if lines:
+                    self.cart = [line for line in base if line["item"]["id"] not in named]
                     # Add and order in one call: one model round trip less per spoken order.
                     await self._tool("kiosk_cart", {"action": "add", "lines": lines})
+                    added = True
                 if args.get("fulfillment"):
                     await self._tool(
                         "kiosk_fulfillment",
@@ -1939,19 +1954,12 @@ class InteractionHost:
                 if self.cart and not self.fulfillment and not args.get("hold"):
                     raise KioskError("fulfillment_required")
             except Exception:
-                if lines and self.cart is not base:
-                    self.unplaced = {"base": base, "cart": self.cart, "added": requested}
-                elif rebased:  # nothing was added: the cart stays as shown
-                    self.cart, self.unplaced = unplaced["cart"], unplaced
+                if lines and not added:
+                    self.cart = base  # a line was rejected: the cart stays as it was
                 raise
             if args.get("hold"):
-                # Shown in the cart while Trend asks the new guest how it is served and for a
-                # note (2026-11-12 13:05: the dock said the cart was empty); the answer resends
-                # these lines with their notes and is folded like a retry.
-                if lines and self.cart is not base:
-                    self.unplaced = {"base": base, "cart": self.cart, "added": requested}
-                elif rebased:
-                    self.cart, self.unplaced = unplaced["cart"], unplaced
+                # Shown in the cart, not ordered, while Trend asks how it is served, for a note or
+                # whether the guest wants to pay (2026-11-12 13:05: the dock said the cart was empty).
                 await self.emit("view", view="cart")
                 return {**self.snapshot(), "held": True}
             if not self.cart and self.submitted:
