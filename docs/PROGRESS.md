@@ -2610,3 +2610,36 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   has a score >= 2.5 from the first or a later packet of its phrase. VAD onsets: 56 traced, 45 began during Trend's
   playback (its echo, now left out by `scripts/voice_gate_trace.py`); of the 11 while Trend was silent one missed ~80 ms
   (19:11:23.82, a -22.5 dBFS packet at VAD 0.03). Root suite 863 passed; API restarted (PID 106042).
+
+## Stage 0 result: TIGER separate-then-select — NO-GO (2026-11-14)
+
+Plan `docs/superpowers/plans/2026-11-14-stage0-separate-then-select.md`; harness and outputs in
+`output/separate-select-2026-11-14/` (git-ignored). 72 cases (12 staff order utterances x TTS /
+real people / same person x 0 and +6 dB), TIGER-speech (MIT code, Apache-2.0 weights) on rolling
+windows, guest stream picked per hop by voiceprint, mouth/loudness correlation, SyncNet, or a mix;
+design C (the mix outside detected overlap). Scored with PhoWhisper-large as before.
+
+| Method | Trend understood (ok) | CER | wrong stream | false overlap (solo) | delay |
+|---|---|---|---|---|---|
+| mix | 0.21 | 0.55 | — | — | 0 |
+| BSRNN (today) | 0.26 | 0.46 | — | — | ~1.2 s |
+| Falcon-Big (34 cases) | 0.38 | 0.43 | — | — | — |
+| TIGER w4/h0.48, voice+mouth+SyncNet | **0.38** | 0.40 | 0.26 | 0.47 | 1.19 s |
+| TIGER w2/h0.24, voice | 0.35 | 0.42 | 0.23 | 0.49 | 0.59 s |
+| TIGER w2/h0.24, SyncNet only | 0.24 | 0.50 | 0.04 (abstains 91 %) | 0.49 | 0.59 s |
+
+Limits: ok >= BSRNN + 0.10 (0.364), wrong stream <= 5 %, false overlap <= 2 %, delay <= 0.6 s.
+No configuration met all four (VERDICT: NO-GO).
+- Picking the guest's stream helps understanding: the best configurations reach Falcon-Big's
+  0.38 (+12 points over BSRNN) with lower CER and leak.
+- The overlap detector (two TIGER streams within 10 dB) fires on about half of solo speech
+  (0.47-0.51): TIGER always returns two streams and the second holds café noise and residue.
+  Under design C that would replace the guest's own audio half the time.
+- Wrong picks are 23-30 % of judged decisions, mostly with the same-voice talker (~59 %); the
+  voiceprint works for different voices (~4 % on TTS). SyncNet is rarely decisive (abstains up
+  to 91 %); the mouth/loudness cue alone is the weakest.
+- TIGER takes 228 ms per 2 s window (465 ms per 4 s) on the RTX 3060: the only configuration
+  within 0.6 s keeps the GPU ~95 % busy if it runs continuously.
+- What would have to change for a retry: a real overlap detector (e.g. a separator that reports
+  who speaks when, such as pyannote PixIT, gated), a stronger lip cue for same-voice talkers, and
+  a separator several times faster. Evidence limits: one speaker, synthetic other voices.
