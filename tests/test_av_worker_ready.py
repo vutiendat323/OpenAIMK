@@ -411,6 +411,92 @@ def test_the_gate_separates_with_mossformer2_unless_bsrnn_is_chosen(monkeypatch)
     assert worker.separator.name == "mossformer2"
 
 
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, level):
+        return lambda message, *args: self.lines.append((level, message % args))
+
+    def __getattr__(self, level):
+        return self._add(level)
+
+
+def _failing_mossformer2(monkeypatch, error):
+    def build(*args, **kwargs):
+        raise error
+
+    monkeypatch.setitem(
+        sys.modules,
+        "audio.infrastructure.tse.mossformer2_separator",
+        SimpleNamespace(MossFormer2Separator=build),
+    )
+
+
+def test_a_mossformer2_load_failure_falls_back_to_bsrnn_and_says_so(monkeypatch):
+    # Final review 2026-11-16: a missing checkpoint or rotary_embedding_torch stopped voice.
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    log = _Log()
+    monkeypatch.setattr(worker_module, "logger", log)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    monkeypatch.setenv("TREND_TSE_MODEL", "/models/missing.pt")  # MossFormer2's override
+    for error in (
+        FileNotFoundError("/models/missing.pt"),
+        ModuleNotFoundError("No module named 'rotary_embedding_torch'"),
+    ):
+        _failing_mossformer2(monkeypatch, error)
+        log.lines.clear()
+        worker = worker_module.Worker()
+        worker.load()
+        assert worker.separator.name == "bsrnn" and warmed[-1] is worker.separator
+        # BSRNN's own default checkpoint, not the override meant for MossFormer2
+        assert worker.separator.args == (
+            str(worker_module.ROOT / ".runtime/models/bsrnn_spk_emb_100.ts"),
+        )
+        errors = [line for level, line in log.lines if level == "error"]
+        assert len(errors) == 1 and str(error) in errors[0] and "BSRNN" in errors[0]
+
+
+def test_a_mossformer2_checkpoint_that_fails_its_manifest_falls_back_to_bsrnn(
+    monkeypatch, tmp_path
+):
+    import hashlib
+    import json
+
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    log = _Log()
+    monkeypatch.setattr(worker_module, "logger", log)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    checkpoint = tmp_path / "last_best_checkpoint.pt"
+    checkpoint.write_bytes(b"weights")
+    monkeypatch.setenv("TREND_TSE_MODEL", str(checkpoint))
+    manifest = tmp_path / "last_best_checkpoint.pt.json"
+
+    manifest.write_text(json.dumps({"sha256": "0" * 64}))
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "bsrnn" and "mossformer2" not in built
+    assert any(level == "error" and "sha256" in line for level, line in log.lines)
+
+    manifest.write_text(json.dumps({"sha256": hashlib.sha256(b"weights").hexdigest()}))
+    log.lines.clear()
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert worker.separator.args[0] == str(checkpoint)
+    (loaded,) = [line for level, line in log.lines if level in ("info", "warning")]
+    assert "MossFormer2" in loaded and str(checkpoint) in loaded and "sha256 verified" in loaded
+
+    manifest.unlink()  # no manifest: loaded, and the log says it was not verified
+    log.lines.clear()
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert any(level == "warning" and "no manifest" in line for level, line in log.lines)
+
+
 def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     worker_module = _worker_module()
     built, warmed = _fake_models(monkeypatch, worker_module)
