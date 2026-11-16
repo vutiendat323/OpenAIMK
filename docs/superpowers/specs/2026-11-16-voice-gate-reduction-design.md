@@ -63,6 +63,10 @@ guest's sentences whole and on time, while the gate still blocks everyone else.
 ### Kept
 
 - VAD (Silero) per packet; `PHRASE_GAP_PACKETS` pauses do not end a phrase.
+- Lead-in (user decision 2026-11-16, commit 5ace7a8; corrected into this design the same day — the first
+  version listed it as removable without knowing it was a same-day user decision): up to `LEAD_IN_PACKETS` (2)
+  non-speech packets with VAD ≥ `lead_vad` (0.03) before an onset, Trend silent and nobody else talking, leave
+  with the utterance as `kept_lead_in` when it is released, as late silence otherwise.
 - Rule 1, echo: while Trend plays (+0.3 s tail) a packet passes only as a barge-in: high guest ASD, not Trend's
   voice (`trend_match`), and, with a voiceprint, not a voice reject.
 - Ownership by face: no guest → silence; guest visible with ASD ≤ `asd_reject` → silence (silent-face veto).
@@ -79,7 +83,7 @@ guest's sentences whole and on time, while the gate still blocks everyone else.
    - **hold limit `HOLD_MAX_PACKETS` = 6 (0.48 s)** with neither → release if the held speech has high guest ASD on
      any packet and no veto, otherwise drop.
    Gone: waiting for a voice score before an ASD release (`SCORE_WAIT_PACKETS`, `_awaits_score` gating), the
-   `kept_asd_short` path, the preroll/lead-in machinery (`LEAD_IN_PACKETS`, `_PREROLL_PACKETS`, `lead_vad`).
+   `kept_asd_short` path, the preroll machinery (`_PREROLL_PACKETS`). The lead-in stays (see Kept).
 2. **After the release: continuous check.** Each packet passes unless: silent-face veto; voice reject
    (`guest_voice ≤ voice_reject`, available from ~1 s into the phrase); companion over a low-ASD guest face
    (`others_talking` and ASD ≤ `asd_reject`); lip-sync veto (see 3). A rejected packet becomes silence; a voice
