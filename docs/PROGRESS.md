@@ -2722,7 +2722,10 @@ No configuration met all four (VERDICT: NO-GO).
 
   Newly cut: `silenced_unconfirmed` 6, `silenced_guest_silent` 14 (main passed them over a silent face), `silenced_echo` 7
   (unscored playback tail). Newly accepted: 175.
-- Tests (this worktree): see the verification block in the Task 5 report; ruff check and format pass.
+- Tests (this worktree): root suite 778 passed, 9 skipped, 1 xfailed, 4 failed, 99 errors. The failures and errors come from
+  the missing `trendcoffee/data/trendcoffee-public.json` in the worktree (86 fixture errors, 4 failures) and the 13 numpy/cv2
+  collection errors of the root venv; none is in the gate, session, worker or separator. Visual-venv gate tests (voice_gate,
+  gate_session, av_worker_ready, counterfactual): 140 passed, 1 xfailed. Separator tests: 6 passed. Ruff check and format clean.
 - Known limits: a hidden guest before the voiceprint after a release is now `silenced_hidden_unknown`; a NaN from the separator
   would silence a stretch instead of sending the mix; separator embeds queue behind gate embeds (not measured with a live
   guest); Fusion mode keeps BSRNN. The counterfactual cannot say whether a newly accepted packet was the guest.

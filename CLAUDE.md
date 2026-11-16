@@ -26,7 +26,8 @@
   as one `initialItems` entry; a `prompt` parameter replaces Codex's and lost delegation live.
   Evidence: `docs/workflows/kiosk-voice.md` (protocol section), `output/voice-config-ab-2026-11-12/`.
   `kiosk.py` `watch_open_turn` hands the words of a guest turn the native voice left open to Codex.
-- Voice gate (`TREND_VOICE_GATE=gate`): `voice_gate.py` decides per 80 ms packet, `gate_session.py` drives it; overlap is
+- Voice gate (`TREND_VOICE_GATE=gate`): `voice_gate.py` decides per 80 ms packet, `gate_session.py` drives it.
+  (feat/voice-gate-reduction, 2026-11-16; live after merge and API restart) Overlap is
   separated by MossFormer2 (Fusion mode keeps BSRNN); SyncNet is for enrolment only (2026-11-16, kiosk-project-rules).
 - `merchant.py`, `invoices.py`, `printer.py` handle merchant checkout and official invoices.
 - `scripts/kiosk.py` manages recorded owned processes; `.runtime/` holds local state.

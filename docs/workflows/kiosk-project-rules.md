@@ -109,6 +109,11 @@ and test counts describe their recorded runs, not current runtime state.
   (`curl -s http://127.0.0.1:8080/api/kiosk/status`). `TREND_VOICE_GATE_CAPTURE` stays off while real guests are served.
 - User decisions (2026-11-11): never make the guest repeat on overlap; keep Visual/ASD/TitaNet, no Sortformer, no
   AV-SepFormer for now. Rule 2 (every utterance held until confirmed) stays, with a shorter hold (below).
+- Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
+  root `.venv` lacks numpy/cv2/torch (13 collection errors), `Visual/.venv/bin/python` has them. Run from the tree you edit.
+
+### Reduction (feat/voice-gate-reduction, 2026-11-16; live after merge and API restart)
+
 - Reduction, approach C (user decisions 2026-11-16; spec `docs/superpowers/specs/2026-11-16-voice-gate-reduction-design.md`):
   an onset is held at most 0.48 s (`HOLD_MAX_PACKETS` 6), counted from its first packet with a guest ASD value; before
   any evidence it waits up to 1.9 s (`HOLD_WAIT_MAX_PACKETS` 24). It is released by the first of: voice match, 2 ASD
@@ -126,6 +131,4 @@ and test counts describe their recorded runs, not current runtime state.
   default mossformer2; `TREND_TSE_MODEL` overrides the checkpoint `.runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt`);
   context 1.04 s + 0.96 s stretch, the guest stream picked by TitaNet cosine. Fusion mode still uses BSRNN. It needs
   `rotary-embedding-torch` and `einops` in `Visual/requirements.txt`. Never separate solo speech.
-- Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
-  root `.venv` lacks numpy/cv2/torch (13 collection errors), `Visual/.venv/bin/python` has them. Run from the tree you edit.
 
