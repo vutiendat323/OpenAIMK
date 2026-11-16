@@ -5,7 +5,7 @@ Pure Python (no numpy), so it runs in the root environment with a stand-in for t
 
 import pytest
 
-from trendcoffee.gate_console import GateConsole, TargetAudioMonitor
+from trendcoffee.gate_console import EVIDENCE, GateConsole, TargetAudioMonitor
 
 SPEECH = b"\x10\x00" * 1280  # one 80 ms packet of 16 kHz mono int16
 SILENCE = bytes(2560)
@@ -165,3 +165,10 @@ def test_without_a_monitor_the_toggle_is_refused():
     console = GateConsole(Session(), None)
     with pytest.raises(ValueError):
         console.tune("target_audio_monitor", True)
+
+
+def test_the_reduced_gate_release_reasons_are_face_evidence():
+    # Voice gate reduction 2026-11-16: the hold limit and the phrase end release on the guest's
+    # face (high ASD); `kept_asd_short` stays for older decision logs.
+    for reason in ("kept_asd", "kept_hold_limit", "kept_phrase_end", "kept_asd_short"):
+        assert EVIDENCE[reason] == "asd"

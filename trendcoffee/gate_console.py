@@ -30,7 +30,9 @@ SINK_ENV = "TREND_TARGET_AUDIO_SINK"  # a PulseAudio/PipeWire sink, e.g. headpho
 # A kept packet's evidence, in the console's own labels (asd = "Audio + face", voice = voiceprint).
 EVIDENCE = {
     "kept_asd": "asd",
-    "kept_asd_short": "asd",
+    "kept_asd_short": "asd",  # decision logs before 2026-11-16
+    "kept_hold_limit": "asd",
+    "kept_phrase_end": "asd",
     "kept_barge_in": "asd",
     "kept_voice": "voice",
     "kept_confirmed": "voice",
