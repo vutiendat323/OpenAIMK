@@ -78,6 +78,7 @@ def replay(
             t=float(packet["t"]),
             pcm=pcm,
             speech=bool(vad.packet(pcm)),
+            vad=getattr(vad, "last_probability", None),
             guest_asd=packet["guest_asd"],
             guest_visible=bool(packet["guest_visible"]),
             others_talking=bool(packet["others_talking"]),

@@ -88,7 +88,7 @@ class Vad:
     last_probability = 0.0
 
     def packet(self, pcm):
-        self.last_probability = 0.9 if any(pcm) else 0.1
+        self.last_probability = 0.9 if any(pcm) else 0.0  # digital silence is no word start
         return any(pcm)
 
     def reset(self):
@@ -882,21 +882,29 @@ async def run():
     await s.start()
     for value in (0, 0, 0, 2000, 2000, 3000, 3000, 3000, 0, 0, 0, 0, 0, 0, 3000, 3000, 0):
         s.push_audio(packet(value))
-    await until(lambda: len(decisions) >= 5)
+    await until(lambda: len([d for d in decisions if d['reason'] != 'kept_lead_in']) >= 5)
     await asyncio.sleep(0.05)
     await s.close()
-    report({'decisions': decisions})
+    report({'decisions': decisions, 'outs': [(int(np.frombuffer(p, dtype='<i2')[0]), a, r)
+                                             for p, a, r in outs]})
 
 asyncio.run(run())
 """
     )
-    first, second = report["decisions"][0], report["decisions"][3]
+    # The two packets the VAD scored 0.3 leave with the utterance (user decision 2026-11-16).
+    lead_in = report["decisions"][:2]
+    assert [[d["reason"], d["accepted"], d["vad"]] for d in lead_in] == [
+        ["kept_lead_in", True, 0.3]
+    ] * 2
+    assert [o for o in report["outs"] if o[0] == 2000] == [[2000, True, "kept_lead_in"]] * 2
+    speech = [d for d in report["decisions"] if d["reason"] != "kept_lead_in"]
+    first, second = speech[0], speech[3]
     assert all(isinstance(d["rms_dbfs"], float) for d in report["decisions"])
     onset = first["onset"]
     assert [p["vad"] for p in onset["pre"]] == [0.05, 0.05, 0.3, 0.3]  # newest last, at most 4
     assert onset["pre"][-1]["rms_dbfs"] > -40.0
     assert onset["missed"] is True  # speech-level sound just before the VAD said speech
-    assert "onset" not in report["decisions"][1]  # only the first packet of a run
+    assert "onset" not in speech[1]  # only the first packet of a run
     assert second["onset"]["missed"] is False  # quiet before it: nothing was missed
     assert len(second["onset"]["pre"]) == 4
 

@@ -1313,3 +1313,104 @@ def test_a_releasing_packet_without_a_score_does_not_cover_the_onset():
     onset = [lips(0, guest_sync=1.5), lips(1, guest_sync=1.5)]
     outs = run(gate, [*onset, lips(2), lips(3)])
     assert [o.reason for o in outs] == ["silenced_lip_sync"] * 2 + ["kept_confirmed"] * 2
+
+
+# Word start before the VAD onset (user decision 2026-11-16). Silero can score a word's first
+# syllable under 0.5; that audio left as silence ("Thanh toán" heard as "Toán", 09:55:54 and
+# 13:01:55 on 2026-11-14). Up to two non-speech packets with VAD >= `lead_vad`, Trend silent and
+# nobody else talking, wait; they leave with the utterance when its first packet is accepted.
+def quiet(i, vad, **kw):
+    return sig(i, speech=False, vad=vad, **kw)
+
+
+def test_a_word_start_the_vad_scored_low_leaves_with_the_released_utterance():
+    gate = VoiceGate()
+    gate.reset(7)
+    first = run(gate, [quiet(0, 0.01), quiet(1, 0.2), quiet(2, 0.1)])
+    assert [(o.t, o.accepted, o.reason) for o in first] == [(0.0, False, "silenced_no_voice")]
+    outs = run(gate, [sig(3 + i, guest_asd=0.9) for i in range(3)])
+    assert [o.pcm for o in outs] == [pcm(i) for i in range(1, 6)]  # in microphone order
+    assert [o.reason for o in outs[:2]] == ["kept_lead_in"] * 2
+    assert all(o.accepted and o.forward for o in outs)
+    assert outs[0].late and outs[1].late
+
+
+def test_at_most_two_packets_before_the_onset_are_kept():
+    gate = VoiceGate()
+    gate.reset(7)
+    held = run(gate, [quiet(0, 0.2), quiet(1, 0.2), quiet(2, 0.2)])
+    assert [(o.t, o.accepted, o.late, o.forward) for o in held] == [(0.0, False, True, False)]
+    outs = run(gate, [sig(3 + i, guest_asd=0.9) for i in range(3)])
+    assert [o.pcm for o in outs] == [pcm(i) for i in range(1, 6)]
+    assert [o.reason for o in outs[:2]] == ["kept_lead_in"] * 2
+
+
+def test_the_word_start_is_silence_when_the_utterance_is_not_released():
+    gate = VoiceGate()
+    gate.reset(7)
+    run(gate, [quiet(0, 0.2), quiet(1, 0.2)])
+    outs = run(gate, [sig(2, guest_asd=0.4), sig(3, guest_asd=0.4), quiet(4, 0.0)])
+    assert not any(o.accepted for o in outs)
+    assert [o.t for o in outs if o.forward] == [0.32]  # only the on-time pause is sent on
+
+
+def test_low_vad_trend_playing_or_another_face_talking_keeps_on_time_silence():
+    for kw in (dict(vad=0.02), dict(vad=0.2, playing=True), dict(vad=0.2, others_talking=True)):
+        gate = VoiceGate()
+        gate.reset(7)
+        (out,) = gate.step(quiet(0, **kw))
+        assert (out.t, out.accepted, out.late, out.reason) == (
+            0.0,
+            False,
+            False,
+            "silenced_no_voice",
+        )
+
+
+def test_a_packet_without_a_vad_probability_is_on_time_silence_as_before():
+    gate = VoiceGate()
+    gate.reset(7)
+    (out,) = gate.step(sig(0, speech=False))
+    assert (out.late, out.reason) == (False, "silenced_no_voice")
+
+
+def test_the_word_start_is_silence_before_trends_barge_in_or_an_overlap():
+    gate = VoiceGate()
+    gate.reset(7)
+    run(gate, [quiet(0, 0.2), quiet(1, 0.2)])
+    outs = run(gate, [sig(2, guest_asd=0.9, playing=True)])
+    assert [(o.t, o.accepted) for o in outs[:2]] == [(0.0, False), (0.08, False)]
+    other = VoiceGate()
+    other.reset(7)
+    ready(other, tse=True)
+    run(other, [quiet(0, 0.2), quiet(1, 0.2)])
+    outs = run(other, [sig(2, guest_asd=0.9, guest_voice=0.6, others_talking=True)])
+    assert [(o.t, o.accepted) for o in outs] == [(0.0, False), (0.08, False)]
+
+
+def test_a_changed_owner_silences_the_waiting_word_start():
+    gate = VoiceGate()
+    gate.reset(7)
+    run(gate, [quiet(0, 0.2)])
+    outs = gate.set_owner(9)
+    assert [(o.t, o.accepted, o.forward) for o in outs] == [(0.0, False, False)]
+    outs = run(gate, [sig(1 + i, guest_asd=0.9) for i in range(3)])
+    assert "kept_lead_in" not in [o.reason for o in outs]
+
+
+def test_with_a_voiceprint_the_word_start_follows_the_held_onset():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    run(gate, [quiet(0, 0.1)])
+    outs = run(gate, [sig(1, guest_asd=0.9, guest_voice=0.8)])
+    assert [(o.t, o.accepted, o.reason) for o in outs] == [
+        (0.0, True, "kept_lead_in"),
+        (0.08, True, "kept_voice"),
+    ]
+    rejected = VoiceGate()
+    rejected.reset(7)
+    ready(rejected)
+    run(rejected, [quiet(0, 0.1)])
+    outs = run(rejected, [sig(1, guest_asd=0.9, guest_voice=0.1)])
+    assert not any(o.accepted for o in outs)

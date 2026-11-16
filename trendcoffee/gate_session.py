@@ -287,6 +287,7 @@ class GateSession:
             guest_voice=guest_voice,
             trend_voice=trend_voice,
             guest_sync=guest_sync,
+            vad=probability,  # a non-speech packet may still be a word's start (`lead_vad`)
         )
         self._record(signals)
         self._history.append(pcm)
@@ -611,7 +612,8 @@ class GateSession:
                     self.console.forwarded(out.pcm, out.accepted)
                 except Exception:  # noqa: BLE001 - staff playback must not stop the audio
                     logger.exception("voice gate monitor playback failed")
-            if pending is not None and pending.signals.speech:
+            # Speech packets, and a word start the VAD scored low that left with its utterance.
+            if pending is not None and (pending.signals.speech or out.accepted):
                 self._decided(out, pending, handed)
 
     def _decided(self, out: Out, pending: _Pending, handed: float) -> None:

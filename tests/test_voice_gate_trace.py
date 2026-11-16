@@ -97,3 +97,24 @@ def test_it_counts_what_happened_to_overlapped_speech(tmp_path):
         "kept_mix_tse_failed": 12,
         "silenced_overlap": 2,
     }
+
+
+def test_it_counts_word_starts_the_gate_sent_with_their_utterance(tmp_path):
+    # User decision 2026-11-16: packets before the VAD onset leave as `kept_lead_in`.
+    log = tmp_path / "gate-180000-9.jsonl"
+    lines = [
+        row(1000.00, "kept_lead_in", True, vad=0.2),
+        row(1000.08, "kept_lead_in", True, vad=0.1),
+        row(1000.16, "kept_confirmed", True, onset={"pre": [], "missed": False}),
+        row(1002.00, "kept_lead_in", True, vad=0.05),
+        row(1002.08, "kept_confirmed", True, onset={"pre": [], "missed": False}),
+    ]
+    log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    result = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "scripts/voice_gate_trace.py"), "--json", str(log)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    onsets = json.loads(result.stdout)["onsets"]
+    assert onsets["lead_in"] == {"utterances": 2, "packets": 3, "ms": 240}

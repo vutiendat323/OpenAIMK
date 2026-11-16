@@ -2643,3 +2643,51 @@ No configuration met all four (VERDICT: NO-GO).
 - What would have to change for a retry: a real overlap detector (e.g. a separator that reports
   who speaks when, such as pyannote PixIT, gated), a stronger lip cue for same-voice talkers, and
   a separator several times faster. Evidence limits: one speaker, synthetic other voices.
+
+## Voice gate: word start before the VAD onset is sent with its utterance — 2026-11-16
+
+- User decision (2026-11-16): send up to 2 packets (160 ms) from just before the VAD onset with the
+  utterance, never while Trend plays. Only the VAD sign is used, not the level sign of the approved
+  text: the level 320 ms before an onset is -25.3 dBFS median (onset -17.3), so 40 of 63 level hits
+  in the live logs are steady room sound; it would withhold most idle packets.
+- Measured before the change:
+  - 83 live onsets while Trend was silent (30 logs): VAD >= 0.03 just before the onset in 44 (14 one
+    packet, 30 two). Both live "Toán" turns had VAD 0.04-0.24 in the two packets before the onset.
+  - The gate already releases held onsets late: 67 releases, 5 packets median (400 ms), p90 12.
+- Change: `Signals.vad` (Silero probability), `Thresholds.lead_vad` 0.03, `LEAD_IN_PACKETS` 2 in
+  `trendcoffee/voice_gate.py`. A non-speech packet with VAD >= 0.03, Trend silent, nobody else
+  talking, nothing held, queued or in a TSE stretch waits without an on-time `Out` (the native input
+  plays its own silence, as for held packets). The waiting packets leave just before the
+  utterance's first packet: `kept_lead_in` (late, forwarded, counted as debt) when that packet is
+  accepted, late silence otherwise, and late silence before Trend's playback, an overlap, an owner
+  change or a third waiting packet. `gate_session.py` passes the probability and writes a decision
+  record for an accepted lead-in packet; `scripts/voice_gate_replay.py` passes it too;
+  `scripts/voice_gate_trace.py` reports `lead_in` (utterances, packets, ms).
+- Tests first: 7 core cases, the session onset-trace test (the fake VAD now scores digital silence
+  0.0, not 0.1) and 1 trace case failed, then passed; the 100 earlier core cases are unchanged.
+- Offline check with the kiosk Silero and the real gate core on the 60 labelled clips (4 packet
+  alignments, guest face speaking; `output/asr-eval-2026-11-14/lead_in_replay.py`, `.json`):
+
+  | room noise | speech lost before the first sent packet, p90 | lost > 80 ms (of 240) | noise sent |
+  |---|---|---|---|
+  | -50 dBFS, off → on | 40 → 0 ms | 2 → 0 | 0 → 0 |
+  | -30 dBFS, off → on | 60 → 40 ms | 6 → 2 | 0 → 0 |
+
+  Clean synthetic speech never lost 160 ms; the live 160-320 ms lag is not reproduced offline.
+- Regression: 886 passed, 9 skipped, 1 xfailed, 13 existing collection errors; 2 failures not from
+  this change: `test_api.py::test_real_faq_routing_does_not_treat_how_to_order_as_an_order` and
+  `test_runtime.py::test_actual_public_bundle_import` find no knowledge because
+  `data/trendcoffee-public.json` was verified 2026-10-16 and knowledge expires after 30 days
+  (2026-11-15). Ruff lint/format passed.
+- Verify live: `scripts/voice_gate_trace.py .runtime/voice-gate/gate-*.jsonl` shows `word starts
+  sent with their utterance`; "Thanh toán" should no longer reach Codex as "Toán".
+- Applied by restarting only the owned API (gate mode `gate`): PID 64949, health ok, merchant API
+  connected, 23 voices; the Fusion worker warmed TitaNet, BSRNN and the TSE thread without errors.
+  Visual PID 2581 kept. Not yet heard by a guest.
+- First live read (Katana, 09:21 and 09:34, `voice_gate_trace.py`): 2 word starts sent with their
+  utterance (80 ms; 160 ms at 09:35:18, VAD 0.38/0.24) and both turns were heard whole ("Mình dùng
+  mang đi, không ghi chú"; "Không đường"). "Thanh toán giúp mình" at 09:22:39 was heard whole.
+  Still "Toán" at 09:35:34, another cause: the guest spoke over Trend's playback; the first speech
+  packet (09:35:31.89, VAD 0.72) was `silenced_echo` because the guest's ASD was 0.09 (it rose to
+  0.77 one packet later, `kept_barge_in`). Rule 1 cuts a barge-in's first packet while ASD lags;
+  the lead-in is off during playback by design. Changing rule 1 needs a user decision.

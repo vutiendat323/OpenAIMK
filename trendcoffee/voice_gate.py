@@ -25,6 +25,13 @@ An `Out` returned later than the `step` call of its own packet is `late`. Late s
 (`native_peer.FilteredTrack`) already played its own silence for that time and would queue the
 late zeros as a backlog. Late accepted audio is forwarded; the gate counts it as debt and drops
 on-time silence until the native input has caught up.
+
+Word start before the VAD onset (user decision 2026-11-16): Silero can score a word's first
+syllable under its threshold, and that audio left as silence ("Thanh toán" heard as "Toán"). Up to
+`LEAD_IN_PACKETS` non-speech packets with VAD probability >= `lead_vad`, while Trend is silent,
+nobody else talks and nothing is held or queued, wait without an on-time `Out`; they leave just
+before the utterance's first packet, as `kept_lead_in` when that packet is accepted and as late
+silence otherwise (also before Trend's playback, an overlap or an owner change).
 """
 
 from collections import deque
@@ -48,6 +55,9 @@ _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that d
 _PREROLL_PACKETS = 8  # rule 2: held audio released from before the confirming packet (0.64 s)
 _SILENT_FACE_END_PACKETS = 4  # rule 2: consecutive silent-face packets that end a release
 _ASD_ONLY = ("kept_asd", "kept_asd_short", "kept_barge_in")  # releases a low lip sync vetoes
+# Non-speech packets kept before a VAD onset (0.16 s). Live 2026-11-14: the two "Toán" turns had
+# VAD 0.04-0.24 in the two packets before the onset; 3+ packets back is mostly room sound.
+LEAD_IN_PACKETS = 2
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,10 @@ class Thresholds:
     # capture 2026-11-11 at 2.5: keeps 99 % of guest speech, rejects 90 % of silent mouthing over
     # other speech; replay of the 2026-11-12 lip tests: all still stopped.
     sync_accept: float = 2.5
+    # VAD probability of a non-speech packet that may be a word's start (Silero's threshold is
+    # 0.5). Kiosk Silero on 60 labelled clips: "VAD >= 0.03, at most 2 packets" leaves no word
+    # start over 80 ms lost at -50 dBFS room noise (2 of 240 at -30 dBFS).
+    lead_vad: float = 0.03
 
 
 @dataclass(frozen=True)
@@ -81,6 +95,7 @@ class Signals:
     # Lip-sync confidence of the guest's face for the last 1.52 s (Vision's SyncNet), when that
     # window is mostly speech; None when there is no such score (short phrase, model off).
     guest_sync: float | None = None
+    vad: float | None = None  # Silero's speech probability of the packet; None: not known
 
 
 @dataclass(frozen=True)
@@ -134,6 +149,8 @@ class VoiceGate:
         self._requests: list[TseRequest] = []
         self._next_request_id = 1  # never reset, so a stale result cannot match a new request
         self._step_t: float | None = None  # the packet being stepped: its Out is on time
+        self._lead_in: deque[Signals] = deque()  # non-speech packets that may be a word's start
+        self._lead_in_onset: float | None = None  # t of the speech packet that follows them
 
     def reset(self, owner: int | None) -> None:
         """New guest: clears everything, including enrolment."""
@@ -148,11 +165,14 @@ class VoiceGate:
         self._queue.clear()
         self._open = None
         self._requests.clear()
+        self._lead_in.clear()
+        self._lead_in_onset = None
 
     def set_owner(self, owner: int | None) -> list[Out]:
         if owner == self.owner:
             return []
         outs: list[Out] = []
+        self._release_lead_in(outs, accepted=False)
         for entry in self._queue:  # the previous guest's waiting audio leaves as silence
             for w in entry.signals if isinstance(entry, _Stretch) else [entry]:
                 if isinstance(w, Signals) or w.accepted:
@@ -201,8 +221,20 @@ class VoiceGate:
                 self._hold(outs, s)
                 return
             self._end_utterance(outs)
+            if self._may_lead_in(s):
+                self._lead_in.append(s)  # no on-time Out: the native input plays its own silence
+                if len(self._lead_in) > LEAD_IN_PACKETS:
+                    old = self._lead_in.popleft()
+                    self._send(outs, Out(old.t, bytes(len(old.pcm)), False, "silenced_no_voice"))
+                return
+            self._release_lead_in(outs, accepted=False)
             self._silence(outs, s, "silenced_no_voice")
             return
+        if self._lead_in and self._lead_in_onset is None:
+            if s.playing:  # Trend's playback started: its echo is no word start
+                self._release_lead_in(outs, accepted=False)
+            else:
+                self._lead_in_onset = s.t
         self._gap = 0
         if not self._held and not self._confirmed:  # a new utterance
             self._known = self.voiceprint_ready
@@ -217,6 +249,32 @@ class VoiceGate:
             self._hold(outs, s)
             if self._confirmations() >= self.thresholds.confirm_packets:
                 self._release(outs)
+
+    def _may_lead_in(self, s: Signals) -> bool:
+        return (
+            s.vad is not None
+            and s.vad >= self.thresholds.lead_vad
+            and not s.playing
+            and not s.others_talking
+            and not self._held
+            and not self._confirmed
+            and self._open is None
+            and not self._queue
+        )
+
+    def _release_lead_in(self, outs: list[Out], *, accepted: bool) -> None:
+        """The waiting word start leaves, before the packet that ended its wait."""
+        lead_in, self._lead_in_onset = list(self._lead_in), None
+        self._lead_in.clear()
+        for s in lead_in:
+            if accepted:
+                out = Out(s.t, s.pcm, True, "kept_lead_in")
+            else:
+                out = Out(s.t, bytes(len(s.pcm)), False, "silenced_no_voice")
+            if self._queue:
+                self._queue.append(out)
+            else:
+                self._send(outs, out)
 
     def take_tse_requests(self) -> list[TseRequest]:
         """Closed overlap stretches for the driver to separate, oldest first."""
@@ -434,6 +492,7 @@ class VoiceGate:
             self._silence(outs, s, "silenced_uncertain")
 
     def _overlap(self, outs: list[Out], s: Signals) -> None:
+        self._release_lead_in(outs, accepted=False)  # a word start is not separated
         if not self.tse_ready:  # rule 6: the mix on high guest ASD, otherwise silence
             if self._high_asd(s) and not self._overlap_vetoed(s):
                 self._accept(outs, s, "kept_mix_overlap")
@@ -641,7 +700,9 @@ class VoiceGate:
 
     def _emit(self, outs: list[Out], out: Out, s: Signals) -> None:
         """A non-overlap packet joins an open TSE stretch (at most two in a row) or closes it, and
-        waits behind a pending one."""
+        waits behind a pending one. The utterance's first packet takes the waiting word start along."""
+        if self._lead_in and out.t == self._lead_in_onset:
+            self._release_lead_in(outs, accepted=out.accepted)
         stretch = self._open
         if stretch is not None:
             if out.t == self._step_t and stretch.joined < _TSE_JOIN_PACKETS:

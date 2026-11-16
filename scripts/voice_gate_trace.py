@@ -8,7 +8,9 @@ Lip-sync cuts: runs of `silenced_lip_sync` packets (80 ms each) with their lengt
 score and whether the guest's face was talking (ASD >= 0.7, Trend silent): a cut over a talking
 face is the suspect kind. VAD onsets: the first speech packet of each run carries the packets just
 before it (`onset`, written by trendcoffee/gate_session.py); a speech-level packet there means the
-VAD said "speech" late and the word's start went to Trend as silence. Numbers only; reads files.
+VAD said "speech" late and the word's start went to Trend as silence. Since 2026-11-16 the gate
+sends up to two such packets with their utterance (`kept_lead_in`); they are counted per utterance.
+Numbers only; reads files.
 """
 
 from __future__ import annotations
@@ -90,11 +92,20 @@ def onsets(rows: list[dict]) -> dict:
                 "reason": r.get("reason"),
             }
         )
+    lead = [r for r in rows if r.get("reason") == "kept_lead_in"]
+    utterances = sum(
+        1 for i, r in enumerate(lead) if i == 0 or r["t"] - lead[i - 1]["t"] > PACKET_S * 1.5
+    )
     return {
         "runs": len(runs),
         "missed": len(missed),
         "missed_runs": missed,
         "during_playback": len(traced) - len(runs),
+        "lead_in": {
+            "utterances": utterances,
+            "packets": len(lead),
+            "ms": round(len(lead) * PACKET_S * 1000),
+        },
     }
 
 
@@ -145,6 +156,11 @@ def show(result: dict) -> None:
     print(
         f"  VAD onsets while Trend is silent: {o['runs']} runs, word start missed in "
         f"{o['missed']} ({o['during_playback']} runs during Trend's playback not counted)"
+    )
+    lead = o["lead_in"]
+    print(
+        f"  word starts sent with their utterance: {lead['utterances']} utterances, "
+        f"{lead['packets']} packets ({lead['ms']} ms)"
     )
     for m in o["missed_runs"]:
         pairs = zip(m["pre_vad"], m["pre_rms_dbfs"], strict=True)
