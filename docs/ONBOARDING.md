@@ -133,9 +133,11 @@ setup is separate from root sync; see [voice workflow](workflows/kiosk-voice.md)
 
 ## Evidence and unknowns
 
-Latest progress records SyncNet actively vetoing ASD-only audio below lip sync 2.5 (user,
-2026-11-12; it was 3.0); it is no longer shadow-only. Short phrases without a sync score still
-pass on ASD; missing ASD with a visible face remains unexplained. Root sync does not provision
+Latest progress (2026-11-16, branch feat/voice-gate-reduction; live after merge and API restart):
+SyncNet is used for enrolment only; the gate releases an onset on a voice match, two ASD
+confirmations, the phrase end or the 0.48 s hold limit (counted from the first evidence packet;
+up to 1.9 s before any ASD), and separates real overlap with MossFormer2. Missing ASD with a
+visible face remains unexplained. Root sync does not provision
 all worker environments, so the root suite has 13 collection errors from missing ML dependencies
 (re-run 2026-11-12: 821 passed, 9 skipped, 1 xfailed, 13 errors, ruff clean).
 `tests/test_kiosk_socket.py` fails about 1 run in 10 with a `CancelledError`, also on a clean

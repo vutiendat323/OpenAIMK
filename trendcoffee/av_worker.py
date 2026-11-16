@@ -7,6 +7,7 @@ prints go to stderr so they cannot corrupt or masquerade as protocol messages.
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -22,6 +23,10 @@ sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
 GATE_LOG_DIR = ROOT / ".runtime/voice-gate"
 SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
+MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
+BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
+# Named, not __name__: run as `python -m`, this module is __main__.
+logger = logging.getLogger("trendcoffee.av_worker")
 
 
 def voice_gate_mode():
@@ -40,6 +45,55 @@ def voice_gate_mode():
     return "fusion"
 
 
+def tse_choice():
+    """`TREND_TSE`: the gate's overlap separator, "mossformer2" (the default) or "bsrnn".
+
+    `TREND_TSE_MODEL` overrides the chosen separator's checkpoint. Any other value keeps
+    MossFormer2 and says so.
+    """
+    value = os.environ.get("TREND_TSE", "").strip()
+    if value in ("", "mossformer2", "bsrnn"):
+        return value or "mossformer2"
+    print(
+        f"[av_worker] TREND_TSE={value[:32]!r} is neither 'mossformer2' nor 'bsrnn'; "
+        "using mossformer2",
+        file=sys.stderr,
+        flush=True,
+    )
+    return "mossformer2"
+
+
+def check_manifest(checkpoint):
+    """True when `<checkpoint>.json` exists and its "sha256" matches the file (as SyncNet's
+    loader checks), False without a manifest; a mismatch raises ValueError."""
+    manifest = Path(f"{checkpoint}.json")
+    if not manifest.is_file():
+        return False
+    expected = json.loads(manifest.read_text(encoding="utf-8")).get("sha256")
+    digest = hashlib.sha256()
+    with open(checkpoint, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    if expected != digest.hexdigest():
+        raise ValueError(f"{checkpoint} does not match the sha256 in {manifest}")
+    return True
+
+
+class SerialEmbedder:
+    """TitaNet for the separator, called on the embedding thread like every other embed.
+
+    TitaNet is not thread-safe and `EMBEDDING_EXECUTOR` serialises it; the separator runs on
+    the TSE thread, so its embeds queue there instead of running beside the gate's voice scores.
+    """
+
+    def __init__(self, embedder, executor):
+        self.embedder = embedder
+        self.executor = executor
+
+    def embed(self, pcm):
+        return self.executor.submit(self.embedder.embed, pcm).result()
+
+
 def configure_logging():
     """The Audio library's INFO evidence (speaker_lock, speaker_identity, separated) to stderr.
 
@@ -50,10 +104,11 @@ def configure_logging():
     handler.setFormatter(
         logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S")
     )
-    library = logging.getLogger("audio")
-    library.setLevel(logging.INFO)
-    library.addHandler(handler)
-    library.propagate = False
+    for name in ("audio", logger.name):  # the worker's own lines: which separator loaded
+        library = logging.getLogger(name)
+        library.setLevel(logging.INFO)
+        library.addHandler(handler)
+        library.propagate = False
 
 
 def write(event):
@@ -110,14 +165,53 @@ class Worker:
         else:
             self.diarizer = SortformerDiarizer(device=device)
         self.embedder = TitaNetEmbedder(device=device)
-        checkpoint = os.environ.get(
-            "TREND_TSE_MODEL", str(ROOT / ".runtime/models/bsrnn_spk_emb_100.ts")
-        )
-        self.separator = TseSeparator(checkpoint, device=device)
+        # Fusion's stream holds stretches up to BSRNN's 8 s window: it keeps BSRNN.
+        self.separator = None
+        if self.mode == "gate" and tse_choice() == "mossformer2":
+            self.separator = self.load_mossformer2(device)
+            checkpoint = str(ROOT / BSRNN_MODEL)  # the fallback: BSRNN's own checkpoint
+        else:
+            checkpoint = os.environ.get("TREND_TSE_MODEL", str(ROOT / BSRNN_MODEL))
+        if self.separator is None:
+            self.separator = TseSeparator(checkpoint, device=device)
+            if self.mode == "gate":
+                logger.info("gate separator: BSRNN from %s", checkpoint)
         if self.mode == "gate":
             from .gate_session import tse_executor
 
             self.tse_pool = tse_executor(self.separator)
+
+    def load_mossformer2(self, device):
+        """The gate's MossFormer2 separator, or None after an ERROR line: a missing or corrupt
+        checkpoint, a checkpoint that fails its manifest, or a missing dependency
+        (rotary_embedding_torch) degrades to BSRNN (today's separator), never stops voice."""
+        checkpoint = os.environ.get("TREND_TSE_MODEL", str(ROOT / MOSSFORMER2_MODEL))
+        try:
+            verified = check_manifest(checkpoint)
+            from audio.application.embedding import EMBEDDING_EXECUTOR
+            from audio.infrastructure.tse.mossformer2_separator import MossFormer2Separator
+
+            separator = MossFormer2Separator(
+                checkpoint, SerialEmbedder(self.embedder, EMBEDDING_EXECUTOR), device=device
+            )
+        except Exception as error:  # noqa: BLE001 - voice goes on with BSRNN
+            logger.error(
+                "gate separator: MossFormer2 from %s failed to load (%s: %s); falling back "
+                "to BSRNN. Set TREND_TSE=bsrnn in .runtime/kiosk.env to choose it outright.",
+                checkpoint,
+                type(error).__name__,
+                error,
+            )
+            return None
+        if verified:
+            logger.info("gate separator: MossFormer2 from %s (sha256 verified)", checkpoint)
+        else:
+            logger.warning(
+                "gate separator: MossFormer2 from %s (no manifest %s.json: sha256 not checked)",
+                checkpoint,
+                checkpoint,
+            )
+        return separator
 
     async def begin(self, message):
         if self.mode == "gate":

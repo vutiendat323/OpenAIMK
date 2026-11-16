@@ -26,7 +26,7 @@ from array import array
 from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ EMBED_WINDOW_S = 1.0  # voice scores use TitaNet on the newest second of the utt
 EMBED_EVERY_PACKETS = 4  # ≈0.32 s between voice-score embeddings
 MIN_SCORE_PACKETS = 12  # speech a phrase needs before its first score (shorter ones mislead)
 CONTRADICTION_PACKETS = 12  # enrolled-voice packets over a silent guest face that reset it
-TSE_CONTEXT_S = 1.5  # earlier raw audio given to BSRNN before an overlapped stretch
+TSE_CONTEXT_S = 1.5  # earlier raw audio before an overlapped stretch, unless the separator says
 TSE_TIMEOUT_S = 1.2  # ≈5× the measured 217 ms call; the core gives up at ≈1.12 s anyway
 VOICEPRINT_S = 1.5  # enrolled audio that makes the guest voiceprint usable
 ENROL_S = 3.0  # enrolled audio that makes the TSE enrolment (and ends enrolment)
@@ -121,12 +121,6 @@ class GateSession:
         self._speech_log: deque[tuple[float, bool]] = deque(maxlen=HISTORY_PACKETS)
         self._lip_sync_failed = False
         self._lip_sync_seen = False  # Vision scored lip sync in this session
-        # Where the current phrase began, and where Trend's latest playback ended: a lip-sync
-        # window reaching back past either scored other sound, not this phrase's lips.
-        self._phrase_start: float | None = None
-        self._play_end: float | None = None
-        self._was_playing = False
-        self._non_speech_run = 0
         # VAD onset trace: (probability, level) of the latest non-speech packets.
         self._pre_onset: deque[tuple[float, float]] = deque(maxlen=ONSET_PRE_PACKETS)
         self._in_speech = False
@@ -270,10 +264,9 @@ class GateSession:
         guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
         guest_voice, trend_voice = self._voice_scores(pcm, speech)
         self._speech_log.append((span.start, speech))
-        self._track_phrase(span.start, speech, playing)
         rms = _rms_dbfs(pcm)
         onset = self._trace_onset(speech, probability, rms)
-        guest_sync, enrol_sync, sync_raw = self._lip_sync(owner, span, playing)
+        guest_sync, sync_raw = self._lip_sync(owner, span)
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         self._last_t = t
         signals = Signals(
@@ -295,10 +288,7 @@ class GateSession:
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
         if sync_raw is not None:
             self._lip_sync_seen = True
-        # Enrolment keeps the earlier score rule (VAD speech share only), so the voiceprint
-        # forms as fast as before; only the decisions use the phrase-bounded score.
-        enrol_signals = replace(signals, guest_sync=enrol_sync)
-        if self.gate.may_enroll(enrol_signals, lip_sync_running=self._lip_sync_seen):
+        if self.gate.may_enroll(signals, lip_sync_running=self._lip_sync_seen):
             self._enrol(pcm)
         if self.gate.contradicts_voiceprint(signals):
             self._contradictions += 1
@@ -332,18 +322,6 @@ class GateSession:
                     break
         return guest_asd, bool(guest_visible), others_talking
 
-    def _track_phrase(self, t: float, speech: bool, playing: bool) -> None:
-        """Phrase onsets (speech after a pause longer than a phrase gap) and playback ends."""
-        if self._was_playing and not playing:
-            self._play_end = t
-        self._was_playing = playing
-        if not speech:
-            self._non_speech_run += 1
-            return
-        if self._phrase_start is None or self._non_speech_run > PHRASE_GAP_PACKETS:
-            self._phrase_start = t
-        self._non_speech_run = 0
-
     def _trace_onset(self, speech: bool, probability: float, rms: float) -> dict | None:
         """The packets just before a run's first speech packet (VAD probability and level).
 
@@ -366,22 +344,13 @@ class GateSession:
         self._in_speech = speech
         return onset
 
-    def _lip_sync(
-        self, owner: int | None, span: Any, playing: bool
-    ) -> tuple[float | None, float | None, float | None]:
-        """(score for the decisions, score for enrolment, Vision's newest confidence).
+    def _lip_sync(self, owner: int | None, span: Any) -> tuple[float | None, float | None]:
+        """(enrolment score, Vision's newest confidence for the log).
 
-        Enrolment score: the scored window ends at or shortly before this packet and at least
-        `SYNC_MIN_SPEECH` of it is speech (a window of mostly pause says little about the voice).
-        Decision score: a window reaching back past the current phrase's onset or, once Trend has
-        stopped, into its playback scored that other sound against the guest's lips. Such sound
-        can only lower a score, so from such a window only a score of at least `sync_accept` is
-        kept (it still confirms the guest); a lower one is no score. On 2026-11-12/13 those windows
-        held most of the low scores over the guest's moving lips and cut the guest's first words
-        after a pause or after Trend spoke; dropping their high scores too (first version) held the
-        guest's clear answer during an ASD distrust and cut it (live 19:11:37). The 2026-11-11
-        staff capture that set `sync_accept` measured isolated windows of one kind each. During
-        playback (barge-in) the earlier rule holds.
+        The gate core reads the score only to enrol the voiceprint (`may_enroll`); no decision
+        uses lip sync. The score is Vision's confidence when its window ends at or shortly before
+        this packet and at least `SYNC_MIN_SPEECH` of the window is speech (a window of mostly
+        pause says little about the voice); otherwise there is no score.
         """
         stream_id = self.bridge.stream_id
         if (
@@ -390,29 +359,23 @@ class GateSession:
             or stream_id is None
             or span.stream_id != stream_id
         ):
-            return None, None, None
+            return None, None
         try:
             result = self.faces.lip_sync(owner, stream_id=stream_id, now=time.time())
         except Exception:  # noqa: BLE001 - a logged-only signal must never stop the audio
             if not self._lip_sync_failed:
                 self._lip_sync_failed = True
                 logger.exception("voice gate lip-sync read failed; logging it stops")
-            return None, None, None
+            return None, None
         if result is None:
-            return None, None, None
+            return None, None
         end, confidence = result
         if not span.end - SYNC_FRESH_S <= end <= span.end + 1e-3:
-            return None, None, confidence
+            return None, confidence
         inside = [s for t, s in self._speech_log if end - SYNC_WINDOW_S - 1e-3 <= t < end - 1e-3]
         if not inside or sum(inside) / len(inside) < SYNC_MIN_SPEECH:
-            return None, None, confidence
-        if playing:
-            return confidence, confidence, confidence
-        bounds = [b for b in (self._phrase_start, self._play_end) if b is not None]
-        mixed = bool(bounds) and end - SYNC_WINDOW_S < max(bounds) - 1e-3
-        if mixed and confidence < self.gate.thresholds.sync_accept:
-            return None, confidence, confidence
-        return confidence, confidence, confidence
+            return None, confidence
+        return confidence, confidence
 
     # Voice scores ------------------------------------------------------------------------------
 
@@ -517,9 +480,13 @@ class GateSession:
     # Target speaker extraction -----------------------------------------------------------------
 
     def _request_tse(self, request: TseRequest) -> None:
-        """Builds the BSRNN input now (the history moves on) and separates it off the loop."""
+        """Builds the separator's input now (the history moves on) and separates it off the loop.
+
+        The separator may name its own context length (MossFormer2: 1.04 s, for a 2 s window).
+        """
         import numpy as np
 
+        context_s = getattr(self.separator, "context_s", TSE_CONTEXT_S)
         try:
             history = list(self._history)
             n = len(request.packets)
@@ -528,7 +495,7 @@ class GateSession:
                 for i in range(len(history), n - 1, -1)
                 if all(a is b for a, b in zip(history[i - n : i], request.packets, strict=True))
             )
-            context = b"".join(history[: end - n])[-int(TSE_CONTEXT_S * SAMPLE_RATE) * 2 :]
+            context = b"".join(history[: end - n])[-int(context_s * SAMPLE_RATE) * 2 :]
             stretch = b"".join(request.packets)
             mix = np.frombuffer(context + stretch, dtype="<i2").astype(np.float32) / 32768.0
             enrolment = b"".join(self._enrolled)[-int(ENROL_S * SAMPLE_RATE) * 2 :]
@@ -558,6 +525,8 @@ class GateSession:
             future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
             out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             part = np.asarray(out, dtype=np.float32)[skip : skip + n]
+            if not np.isfinite(part).all():  # NaN survives np.clip and casts to garbage
+                raise ValueError("non-finite separation")
             pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
         except asyncio.CancelledError:
             raise
@@ -623,6 +592,7 @@ class GateSession:
             "owner": pending.owner,
             "reason": out.reason,
             "accepted": out.accepted,
+            "speech": s.speech,  # the VAD's decision, for an offline replay of the core
             "vad": round(pending.vad, 3),
             "guest_asd": _round(s.guest_asd),
             "guest_visible": s.guest_visible,

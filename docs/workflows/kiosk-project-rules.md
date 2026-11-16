@@ -107,16 +107,36 @@ and test counts describe their recorded runs, not current runtime state.
 - Switch: `TREND_VOICE_GATE=gate` in `.runtime/kiosk.env` (default `fusion`). To roll back, delete the line, then
   `scripts/kiosk.py stop --service api` and `start --service api`. Never restart while `session_active` is true
   (`curl -s http://127.0.0.1:8080/api/kiosk/status`). `TREND_VOICE_GATE_CAPTURE` stays off while real guests are served.
-- User decisions: rule 2 holds every utterance until the voiceprint exists; never make the guest repeat on overlap;
-  TSE (BSRNN) only for overlaps; keep Visual/ASD/TitaNet/BSRNN, no Sortformer, no AV-SepFormer for now.
-- Rule 3 changed 2026-11-11 (user decision, commit 7f7ac98): with a voiceprint, lip movement (ASD) alone does not open
-  an utterance; the onset waits for a voice score on ≥ 12 speech packets of a phrase; short words pass on ASD after the
-  phrase ends; `voice_reject` 0.35. Barge-in onsets wait for the score too (34c0355). Open: lip bug remains before the
-  voiceprint exists; ASD goes missing with a visible face. See the latest `docs/PROGRESS.md`.
-- Lip sync (2026-11-11, 72e10cb): Visual runs SyncNet beside Light-ASD (`.runtime/models/syncnet_v2.model`, weights'
-  licence unstated, accepted by the user). The gate vetoes ASD-only audio below lip sync 2.5 (was 3.0; user, 2026-11-12) and
-  enrols the voiceprint only from packets ≥ 2.5; `voice_reject` is 0.25 and lips moving with low lip
-  sync start a 10 s ASD distrust (2026-11-12); voice-score decisions and phrases < 1.52 s are unchanged. Off: `TREND_LIP_SYNC=0`.
+  Separator recovery (gate mode): if `av-worker.log` shows `gate separator: MossFormer2 ... failed to load` or the
+  separator misbehaves, set `TREND_TSE=bsrnn` in `.runtime/kiosk.env`, then restart the API as above.
+- User decisions (2026-11-11): never make the guest repeat on overlap; keep Visual/ASD/TitaNet, no Sortformer, no
+  AV-SepFormer for now. Rule 2 (every utterance held until confirmed) stays, with a shorter hold (below).
 - Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
   root `.venv` lacks numpy/cv2/torch (13 collection errors), `Visual/.venv/bin/python` has them. Run from the tree you edit.
+
+### Reduction (feat/voice-gate-reduction, 2026-11-16; live after merge and API restart)
+
+- Reduction, approach C (user decisions 2026-11-16; spec `docs/superpowers/specs/2026-11-16-voice-gate-reduction-design.md`):
+  an onset is held at most 0.48 s (`HOLD_MAX_PACKETS` 6), counted from its first packet with a guest ASD value; before
+  any evidence it waits up to 1.9 s (`HOLD_WAIT_MAX_PACKETS` 24). It is released by the first of: voice match, 2 ASD
+  confirmations (nobody else talking), phrase end (`kept_phrase_end`) or the hold limit (`kept_hold_limit`, needs high ASD
+  on some packet). After the release each packet is checked (silent face, voice reject, companion over a low-ASD face).
+  Replaces the 2026-11-11 rule 3 (voice score on ≥ 12 packets before an ASD release), `kept_asd_short`, the pre-roll, the
+  lip-sync veto and ASD distrust; gone reasons: `silenced_lip_sync`, `silenced_preroll_limit`, `silenced_uncertain`.
+- SyncNet leaves the per-packet decisions: short windows failed (0.6 s ±4 rejects 16 % of moving-lip negatives, 0.8 s 49 %;
+  `output/voice-gate-sync-2026-11-11/result-window-2026-11-16.txt`). It is scored only for enrolment (`may_enroll`: 1.52 s,
+  ≥ 2.5); the decision log's `guest_sync` is that enrolment score. Off: `TREND_LIP_SYNC=0`. SyncNet still runs in Visual
+  for enrolment with weights `.runtime/models/syncnet_v2.model` (licence of the weights unstated, accepted by the user
+  2026-11-11); the voice reject threshold `voice_reject` stays 0.25.
+- Lead-in (user decision 2026-11-16, 5ace7a8) stays, with a silent-face check. A held packet Trend played over leaves with a
+  released onset only if it passes rule 1 (else `silenced_echo`). Hidden guest before the voiceprint after a release is
+  `silenced_hidden_unknown`.
+- Overlap: MossFormer2 (ClearVoice 0.1.2 model, vendored, Apache-2.0) is the gate separator (`TREND_TSE=mossformer2|bsrnn`,
+  default mossformer2; `TREND_TSE_MODEL` overrides the checkpoint `.runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt`);
+  context 1.04 s + 0.96 s stretch, the guest stream picked by TitaNet cosine. Fusion mode still uses BSRNN. It needs
+  `rotary-embedding-torch` (0.8-0.9, tested 0.9.2) and `einops` in `Visual/requirements.txt`. Never separate solo speech.
+  The checkpoint is checked against `<checkpoint>.json` (sha256) when that manifest exists; a load failure logs an ERROR
+  and falls back to BSRNN. No stream with TitaNet cosine > 0.25 (`voice_reject`) to the enrolment: silence. An overlapped
+  packet that would leave as the raw mix (no TSE yet, or a failed separation) is `silenced_other_voice` when its
+  `guest_voice` <= 0.25 (final review 2026-11-16).
 

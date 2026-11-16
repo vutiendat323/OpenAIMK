@@ -359,8 +359,52 @@ asyncio.run(run())
     assert report["separated_audio"] is True
 
 
-@pytest.mark.parametrize("failure", ["raises", "slow"])
+def test_the_separator_sets_its_own_context_length():
+    # MossFormer2 sees the newest 2 s: 1.04 s of context before the 0.96 s stretch.
+    report = _run(
+        """
+async def run():
+    faces = Faces()
+    s, outs, _ = session(faces)
+    s.separator.context_s = 1.04
+    await s.start()
+    raw = []
+    for i in range(38):
+        raw.append(packet(i + 1))
+        s.push_audio(raw[-1])
+    await until(lambda: s.gate.voiceprint_ready and s.gate.tse_ready and len(outs) >= 38)
+    faces.others_mouth = 0.8
+    raw.append(packet(0))
+    s.push_audio(raw[-1])
+    stretch = []
+    for i in range(12):
+        stretch.append(packet(1000 + 2 * i))
+        s.push_audio(stretch[-1])
+    await until(lambda: len(outs) >= 50)
+    await s.close()
+    call = s.separator.calls[0]
+    context = np.frombuffer(b''.join(raw), dtype='<i2')[-16640:]
+    expected = np.frombuffer(b''.join(stretch), dtype='<i2') // 2
+    report({
+        'mix_len': len(call['mix']),
+        'context_matches': bool(np.allclose(call['mix'][:16640] * 32768, context)),
+        'reasons': [reason for _, _, reason in outs[38:]],
+        'separated_audio': bool(np.array_equal(
+            np.frombuffer(b''.join(pcm for pcm, _, _ in outs[38:]), dtype='<i2'), expected)),
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["mix_len"] == 16640 + 12 * 1280
+    assert report["context_matches"] is True
+    assert report["reasons"] == ["separated"] * 12
+    assert report["separated_audio"] is True
+
+
+@pytest.mark.parametrize("failure", ["raises", "slow", "nan"])
 def test_a_failed_or_late_separation_releases_the_stretch_as_the_mix(failure):
+    # "nan": a non-finite separation is a failure, not accepted silence (final review 2026-11-16).
     report = _run(
         """
 import time
@@ -374,10 +418,16 @@ class Slow(Separator):
         time.sleep(0.3)
         return mix
 
+class NaNs(Separator):
+    def separate(self, mix, enroll):
+        out = mix.copy()
+        out[-100] = np.nan
+        return out
+
 async def run():
     faces = Faces()
     s, outs, _ = session(faces)
-    s.separator = Slow() if sys.argv[1] == 'slow' else Broken()
+    s.separator = {'slow': Slow, 'nan': NaNs}.get(sys.argv[1], Broken)()
     module.TSE_TIMEOUT_S = 0.05
     await s.start()
     for i in range(38):
@@ -389,13 +439,18 @@ async def run():
         s.push_audio(packet(1000 + i))
     await until(lambda: len(outs) >= 50)
     await s.close()
-    report({'reasons': [reason for _, _, reason in outs[38:]]})
+    report({
+        'reasons': [reason for _, _, reason in outs[38:]],
+        'errors': [call['error'] for call in s.tse_calls],
+    })
 
 asyncio.run(run())
 """,
         failure,
     )
     assert report["reasons"] == ["kept_mix_tse_failed"] * 12
+    if failure == "nan":
+        assert report["errors"] == ["ValueError"]
 
 
 def test_the_shared_tse_thread_is_warmed_on_itself_and_outlives_each_guest():
@@ -784,35 +839,10 @@ def stepper(s, faces):
 """
 
 
-def test_a_lip_sync_window_reaching_before_the_phrase_is_not_its_score():
-    # 2026-11-13 logs: lip-sync cuts sat right after pauses; the 1.52 s window still held the
-    # sound before the phrase, so the guest's own first words scored low (18:01:53, voice 0.59).
-    report = _run(
-        STEPPER
-        + """
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    await s.start()
-    step, seen, enrol = stepper(s, faces)
-    a = [await step(3000) for _ in range(24)]  # phrase A, 1.92 s
-    for _ in range(5):
-        await step(0)  # a pause longer than a phrase gap (4 packets)
-    b = [await step(3000) for _ in range(24)]  # phrase B
-    await s.close()
-    report({'a': a, 'b': b, 'enrol_b0': enrol[29]})
-
-asyncio.run(run())
-"""
-    )
-    # A window is the phrase's score only once it lies inside the phrase (19 packets).
-    assert report["a"][:18] == [None] * 18 and report["a"][18:] == [1.0] * 6
-    assert report["b"][:18] == [None] * 18 and report["b"][18:] == [1.0] * 6
-    # Enrolment keeps the earlier rule (VAD speech share only): the voiceprint forms as fast.
-    assert report["enrol_b0"] == 1.0
-
-
-def test_after_trend_stops_a_window_holding_its_echo_is_not_the_guests_score():
+def test_a_lip_sync_window_reaching_into_trends_playback_still_scores_enrolment_only():
+    # The gate core reads the lip-sync score only to enrol the voiceprint (`may_enroll`), so the
+    # session scores a fresh window with enough speech whatever the phrase onset or the end of
+    # Trend's playback inside it; only freshness and the speech share make it no score.
     report = _run(
         STEPPER
         + """
@@ -822,45 +852,34 @@ async def run():
     await s.start()
     step, seen, enrol = stepper(s, faces)
     trend = [await step(3000, playing=True) for _ in range(24)]  # Trend speaking: echo is speech
-    guest = [await step(3000) for _ in range(24)]  # the guest answers right after
-    await s.close()
-    report({'trend': trend, 'guest': guest})
-
-asyncio.run(run())
-"""
-    )
-    assert report["trend"] == [1.0] * 24  # during playback (barge-in) nothing changes
-    assert report["guest"][:18] == [None] * 18 and report["guest"][18:] == [1.0] * 6
-
-
-def test_a_high_score_from_a_window_holding_other_sound_still_confirms_the_guest():
-    # Live 19:11:37 (2026-11-13): after Trend spoke the guest's own phrase scored 2.5-8.3, but the
-    # window still held Trend's echo, so the phrase had no score. During the ASD distrust started
-    # while Trend spoke, an onset needs its own score >= 2.5: 22 packets of clear guest speech were
-    # held and cut as silenced_uncertain. Other sound in the window can only lower a score, so
-    # only a low score from such a window is not evidence.
-    report = _run(
-        STEPPER
-        + """
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    await s.start()
-    step, seen, enrol = stepper(s, faces)
-    for _ in range(24):
-        await step(3000, playing=True)
-    high = [await step(3000, confidence=4.0) for _ in range(6)]  # the guest answers, lips match
+    guest = [await step(3000, confidence=4.0) for _ in range(24)]  # the guest answers at once
     for _ in range(5):
+        await step(0)  # a pause longer than a phrase gap (4 packets)
+    after_pause = [await step(3000, confidence=2.0) for _ in range(6)]  # a new phrase
+    # A window ending after the packet or more than SYNC_FRESH_S before it is no score.
+    spans = []
+    for end_offset in (0.2, -0.7):
+        start = 1000.0 + 0.08 * 60
+        faces.sync = (start + 0.08 + end_offset, 4.0)
+        await s._step(packet(3000), AudioSpan(start, start + 0.08, 's1'), 0.0, False)
+        spans.append(seen[-1])
+    # A window of mostly pause (speech share below 70 %) is no score, but is still logged.
+    for _ in range(20):
         await step(0)
-    low = [await step(3000, confidence=1.0) for _ in range(6)]  # a low score in a mixed window
+    quiet = await step(0, confidence=3.0)
     await s.close()
-    report({'high': high, 'low': low})
+    report({'trend': trend, 'guest': guest, 'after_pause': after_pause, 'enrol': enrol,
+            'seen': seen, 'spans': spans, 'quiet': quiet})
 
 asyncio.run(run())
 """
     )
-    assert report["high"] == [4.0] * 6
-    assert report["low"] == [None] * 6
+    assert report["trend"] == [1.0] * 24  # playback does not change the score
+    assert report["guest"] == [4.0] * 24  # no phrase-onset or playback-end rule
+    assert report["after_pause"] == [2.0] * 6
+    assert report["spans"] == [None, None]
+    assert report["quiet"] is None
+    assert report["enrol"][: len(report["seen"])] == report["seen"]  # one score for both
 
 
 def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
@@ -900,6 +919,9 @@ asyncio.run(run())
     speech = [d for d in report["decisions"] if d["reason"] != "kept_lead_in"]
     first, second = speech[0], speech[3]
     assert all(isinstance(d["rms_dbfs"], float) for d in report["decisions"])
+    # The VAD's own speech decision is logged: the offline replay need not re-derive it.
+    assert [d["speech"] for d in lead_in] == [False, False]
+    assert all(d["speech"] is True for d in speech)
     onset = first["onset"]
     assert [p["vad"] for p in onset["pre"]] == [0.05, 0.05, 0.3, 0.3]  # newest last, at most 4
     assert onset["pre"][-1]["rms_dbfs"] > -40.0

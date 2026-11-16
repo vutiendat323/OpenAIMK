@@ -326,16 +326,15 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
     asyncio.run(run())
 
 
-def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+def _fake_models(monkeypatch, worker_module):
     from types import ModuleType
 
-    worker_module = _worker_module()
     built = []
 
     def model(name):
         def build(*args, **kwargs):
             built.append(name)
-            return SimpleNamespace(name=name, args=args)
+            return SimpleNamespace(name=name, args=args, kwargs=kwargs)
 
         return build
 
@@ -344,6 +343,8 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     fakes = {
         "audio": audio,
         "torch": SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)),
+        "audio.application": ModuleType("audio.application"),
+        "audio.application.embedding": SimpleNamespace(EMBEDDING_EXECUTOR="embedding-thread"),
         "audio.infrastructure": ModuleType("audio.infrastructure"),
         "audio.infrastructure.nemo": ModuleType("audio.infrastructure.nemo"),
         "audio.infrastructure.nemo.sortformer": SimpleNamespace(
@@ -352,6 +353,9 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
         "audio.infrastructure.nemo.titanet": SimpleNamespace(TitaNetEmbedder=model("titanet")),
         "audio.infrastructure.tse": ModuleType("audio.infrastructure.tse"),
         "audio.infrastructure.tse.bsrnn": SimpleNamespace(TseSeparator=model("bsrnn")),
+        "audio.infrastructure.tse.mossformer2_separator": SimpleNamespace(
+            MossFormer2Separator=model("mossformer2")
+        ),
         "trendcoffee.vad": SimpleNamespace(SileroVad=model("silero")),
     }
     for name, module in fakes.items():
@@ -363,10 +367,143 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     monkeypatch.setattr(
         gate_session, "tse_executor", lambda separator: warmed.append(separator) or "pool"
     )
+    monkeypatch.delenv("TREND_TSE", raising=False)
+    monkeypatch.delenv("TREND_TSE_MODEL", raising=False)
+    return built, warmed
+
+
+def test_the_gate_separates_with_mossformer2_unless_bsrnn_is_chosen(monkeypatch):
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     worker = worker_module.Worker()
     worker.load()
-    assert sorted(built) == ["bsrnn", "silero", "titanet"]
+    separator = worker.separator
+    assert separator.name == "mossformer2" and warmed == [separator]
+    checkpoint, embedder = separator.args
+    assert checkpoint == str(
+        worker_module.ROOT / ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
+    )
+    assert separator.kwargs == {"device": "cpu"}
+    # TitaNet is not thread-safe: the separator's embeds (on the TSE thread) run on the
+    # embedding thread, beside the gate's voice scores.
+    assert embedder.embedder is worker.embedder
+    assert embedder.executor == "embedding-thread"
+
+    monkeypatch.setenv("TREND_TSE_MODEL", "/models/other.pt")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert worker.separator.args[0] == "/models/other.pt"
+
+    monkeypatch.setenv("TREND_TSE", "bsrnn")
+    monkeypatch.delenv("TREND_TSE_MODEL")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "bsrnn" and warmed[-1] is worker.separator
+    assert worker.separator.args == (
+        str(worker_module.ROOT / ".runtime/models/bsrnn_spk_emb_100.ts"),
+    )
+
+    monkeypatch.setenv("TREND_TSE", "sepformer")  # unknown: the default, said on stderr
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, level):
+        return lambda message, *args: self.lines.append((level, message % args))
+
+    def __getattr__(self, level):
+        return self._add(level)
+
+
+def _failing_mossformer2(monkeypatch, error):
+    def build(*args, **kwargs):
+        raise error
+
+    monkeypatch.setitem(
+        sys.modules,
+        "audio.infrastructure.tse.mossformer2_separator",
+        SimpleNamespace(MossFormer2Separator=build),
+    )
+
+
+def test_a_mossformer2_load_failure_falls_back_to_bsrnn_and_says_so(monkeypatch):
+    # Final review 2026-11-16: a missing checkpoint or rotary_embedding_torch stopped voice.
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    log = _Log()
+    monkeypatch.setattr(worker_module, "logger", log)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    monkeypatch.setenv("TREND_TSE_MODEL", "/models/missing.pt")  # MossFormer2's override
+    for error in (
+        FileNotFoundError("/models/missing.pt"),
+        ModuleNotFoundError("No module named 'rotary_embedding_torch'"),
+    ):
+        _failing_mossformer2(monkeypatch, error)
+        log.lines.clear()
+        worker = worker_module.Worker()
+        worker.load()
+        assert worker.separator.name == "bsrnn" and warmed[-1] is worker.separator
+        # BSRNN's own default checkpoint, not the override meant for MossFormer2
+        assert worker.separator.args == (
+            str(worker_module.ROOT / ".runtime/models/bsrnn_spk_emb_100.ts"),
+        )
+        errors = [line for level, line in log.lines if level == "error"]
+        assert len(errors) == 1 and str(error) in errors[0] and "BSRNN" in errors[0]
+
+
+def test_a_mossformer2_checkpoint_that_fails_its_manifest_falls_back_to_bsrnn(
+    monkeypatch, tmp_path
+):
+    import hashlib
+    import json
+
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    log = _Log()
+    monkeypatch.setattr(worker_module, "logger", log)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    checkpoint = tmp_path / "last_best_checkpoint.pt"
+    checkpoint.write_bytes(b"weights")
+    monkeypatch.setenv("TREND_TSE_MODEL", str(checkpoint))
+    manifest = tmp_path / "last_best_checkpoint.pt.json"
+
+    manifest.write_text(json.dumps({"sha256": "0" * 64}))
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "bsrnn" and "mossformer2" not in built
+    assert any(level == "error" and "sha256" in line for level, line in log.lines)
+
+    manifest.write_text(json.dumps({"sha256": hashlib.sha256(b"weights").hexdigest()}))
+    log.lines.clear()
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert worker.separator.args[0] == str(checkpoint)
+    (loaded,) = [line for level, line in log.lines if level in ("info", "warning")]
+    assert "MossFormer2" in loaded and str(checkpoint) in loaded and "sha256 verified" in loaded
+
+    manifest.unlink()  # no manifest: loaded, and the log says it was not verified
+    log.lines.clear()
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert any(level == "warning" and "no manifest" in line for level, line in log.lines)
+
+
+def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    worker = worker_module.Worker()
+    worker.load()
+    assert sorted(built) == ["mossformer2", "silero", "titanet"]
     assert worker.vad.args == (worker_module.ROOT / ".runtime/models/silero_vad.onnx",)
     # One warmed TSE thread per worker, shared by every guest's gate session.
     assert warmed == [worker.separator] and worker.tse_pool == "pool"
