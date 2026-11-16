@@ -2696,7 +2696,7 @@ No configuration met all four (VERDICT: NO-GO).
 
 - User decisions (2026-11-16): reduce the gate to what is needed (approach C: lips + voice); keep the lead-in;
   overlap is separated, never answered by dialogue. Spec `docs/superpowers/specs/2026-11-16-voice-gate-reduction-design.md`.
-  Branch `feat/voice-gate-reduction`, not yet merged or live.
+  Merged to `main` (13cd7d1) and applied on 2026-11-16 at 12:24 (see the last bullets).
 - `trendcoffee/voice_gate.py`: an onset is held at most 0.48 s, counted from its first packet with a guest ASD value
   (`HOLD_MAX_PACKETS` 6); before any evidence it waits up to 1.9 s (`HOLD_WAIT_MAX_PACKETS` 24). Release on the first of
   voice match, 2 ASD confirmations, phrase end or the hold limit; each packet is checked after the release. New reasons
@@ -2742,6 +2742,13 @@ No configuration met all four (VERDICT: NO-GO).
 - Known limits: a hidden guest before the voiceprint after a release is now `silenced_hidden_unknown`; a stretch the separator
   silences (no stream in the guest's voice) is logged as `separated`, accepted, with silent audio; separator embeds queue behind gate embeds (not measured with a live
   guest); Fusion mode keeps BSRNN. The counterfactual cannot say whether a newly accepted packet was the guest.
-- Not verified live. To apply: merge, restart the owned API, check the `gate separator: MossFormer2 ... (sha256 verified)` line in `av-worker.log` (an ERROR line means BSRNN took over), then one
-  staff session read with `scripts/voice_gate_trace.py` (compare `silenced_unconfirmed` 14 %, `late` 28 %, p90 0.5 s of the
-  2026-11-14 logs). No two-person capture.
+- Applied 2026-11-16 12:24: merged to `main` (13cd7d1, `--no-ff`; the branch `feat/voice-gate-reduction` and its worktree are kept)
+  and restarted only the owned API (PID 242502; Visual PID 2710 kept). `av-worker.log`: `gate separator: MossFormer2 from
+  .runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt (sha256 verified)`, TSE thread warmed in 241 ms (BSRNN: 940-1,700 ms), no ERROR line.
+  Tests on the merged `main`: gate suites 155 passed, 1 xfailed; separator and Audio architecture 16 passed; root suite 893 passed,
+  9 skipped, 1 xfailed, 2 failed, 13 errors (the 13 are the known numpy/cv2 collection errors; the 2 are the knowledge-freshness
+  failures named in the lead-in entry); ruff clean. The shared docs were merged by hand to keep another session's uncommitted edits.
+- Not verified live yet (no guest has used it): read one staff session with `scripts/voice_gate_trace.py` (compare `silenced_unconfirmed` 14 %,
+  `late` 28 %, p90 0.5 s of the 2026-11-14 logs); also try Trend speaking while the guest mouths along, and a companion talking while the
+  guest smiles or nods. Rollback: `TREND_TSE=bsrnn` in `.runtime/kiosk.env` and restart the API (separator only), or revert merge 13cd7d1.
+  No two-person capture.

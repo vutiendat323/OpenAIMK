@@ -133,7 +133,7 @@ setup is separate from root sync; see [voice workflow](workflows/kiosk-voice.md)
 
 ## Evidence and unknowns
 
-Latest progress (2026-11-16, branch feat/voice-gate-reduction; live after merge and API restart):
+Latest progress (2026-11-16, live since the API restart at 12:24):
 SyncNet is used for enrolment only; the gate releases an onset on a voice match, two ASD
 confirmations, the phrase end or the 0.48 s hold limit (counted from the first evidence packet;
 up to 1.9 s before any ASD), and separates real overlap with MossFormer2. Missing ASD with a

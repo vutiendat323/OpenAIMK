@@ -114,7 +114,7 @@ and test counts describe their recorded runs, not current runtime state.
 - Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
   root `.venv` lacks numpy/cv2/torch (13 collection errors), `Visual/.venv/bin/python` has them. Run from the tree you edit.
 
-### Reduction (feat/voice-gate-reduction, 2026-11-16; live after merge and API restart)
+### Reduction (2026-11-16, live since the API restart at 12:24)
 
 - Reduction, approach C (user decisions 2026-11-16; spec `docs/superpowers/specs/2026-11-16-voice-gate-reduction-design.md`):
   an onset is held at most 0.48 s (`HOLD_MAX_PACKETS` 6), counted from its first packet with a guest ASD value; before
