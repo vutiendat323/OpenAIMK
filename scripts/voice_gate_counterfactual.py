@@ -6,7 +6,10 @@
 The old core is `trendcoffee/voice_gate.py` as of GIT_REF (read with `git show`); the new core is
 the working tree's. Each decision log (`.runtime/voice-gate/gate-*.jsonl`, or the LOG paths) is
 replayed packet by packet through a fresh gate of each version, from the logged signals, and one
-JSON summary of how the decisions differ goes to stdout. The logs hold no audio: every packet
+JSON summary goes to stdout, per session and in total: packets the new core keeps that the old
+cut (by old reason), packets it cuts that the old kept (by new reason), each core's hold delay
+(median, p90, max in ms, by guest voiceprint phase) and the newly kept packets that are unsafe.
+The exit code is 1 when any newly kept packet is unsafe. The logs hold no audio: every packet
 carries silence, and target speaker extraction is never available (every separation request is
 answered as failed), so only the rules that need neither are exercised. It never contacts the
 kiosk or any network service.
@@ -17,6 +20,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -35,6 +39,7 @@ from trendcoffee.voice_gate import Signals, VoiceGate  # noqa: E402
 
 SPEECH_VAD = 0.5  # Silero's speech threshold
 PACKET_BYTES = 2560  # 80 ms of 16 kHz mono int16
+PACKET_MS = 80
 UNSAFE_ASD = 0.3  # a visible face this quiet is not the speaker
 UNSAFE_VOICE = 0.25  # a guest voice score this low is not the guest
 DEFAULT_LOG_DIR = Path(".runtime/voice-gate")
@@ -42,8 +47,12 @@ CORE_PATH = "trendcoffee/voice_gate.py"
 PHASES = {True: "ready", False: "not_ready"}  # by the guest voiceprint being ready
 
 
-def signals_from_log(line: dict[str, Any]) -> Signals:
-    """The gate's input for one logged packet. The log has no audio: the packet is silence."""
+def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signals:
+    """The gate's input for one logged packet. The log has no audio: the packet is silence.
+
+    `signals_cls` is the `Signals` class of the core under test: a core loaded from a git ref has
+    its own class, and its `isinstance` checks reject another module's instances.
+    """
     vad = line.get("vad")
     values = dict(
         t=float(line["t"]),
@@ -58,32 +67,53 @@ def signals_from_log(line: dict[str, Any]) -> Signals:
         guest_sync=line.get("guest_sync"),
         vad=None if vad is None else float(vad),
     )
-    known = {f.name for f in fields(Signals)}  # a core without a field (yet) ignores that signal
-    return Signals(**{name: value for name, value in values.items() if name in known})
+    known = {f.name for f in fields(signals_cls)}  # a core without a field ignores that signal
+    return signals_cls(**{name: value for name, value in values.items() if name in known})
+
+
+def replay_detailed(
+    lines: list[dict[str, Any]], gate_factory: Callable[[], VoiceGate]
+) -> list[dict]:
+    """Like `replay`, with `delay_ms`: how long each packet's Out waited behind later packets.
+
+    The delay is (the step call that returned the Out - the packet's own step) x 80 ms.
+    """
+    ordered = sorted(lines, key=lambda line: line["t"])
+    gate = gate_factory()
+    module = sys.modules.get(type(gate).__module__)
+    signals_cls = getattr(module, "Signals", Signals)
+    index: dict[float, int] = {}
+    for number, line in enumerate(ordered):
+        index.setdefault(line["t"], number)
+    decided: dict[float, dict[str, Any]] = {}
+
+    def take(outs: list, step: int) -> None:
+        for out in outs:  # a late output carries the t of the packet it belongs to
+            delay = (step - index.get(out.t, step)) * PACKET_MS
+            decided[out.t] = {
+                "t": out.t,
+                "accepted": bool(out.accepted),
+                "reason": out.reason,
+                "delay_ms": float(delay),
+            }
+
+    for step, line in enumerate(ordered):
+        take(gate.set_owner(line.get("owner")), step)
+        gate.set_enrolment(bool(line.get("voiceprint_ready")), bool(line.get("tse_ready")))
+        take(gate.step(signals_from_log(line, signals_cls)), step)
+        while requests := gate.take_tse_requests():
+            for request in requests:  # no TSE offline: every separation fails
+                take(gate.separated(request.id, None), step)
+    unknown = {"accepted": False, "reason": "no_decision", "delay_ms": 0.0}
+    return [{"t": line["t"], **decided.get(line["t"], unknown)} for line in ordered]
 
 
 def replay(lines: list[dict[str, Any]], gate_factory: Callable[[], VoiceGate]) -> list[dict]:
     """One decision per logged packet, in time order, from a fresh gate of `gate_factory`."""
-    ordered = sorted(lines, key=lambda line: line["t"])
-    gate = gate_factory()
-    decided: dict[float, dict[str, Any]] = {}
-
-    def take(outs: list) -> None:
-        for out in outs:  # a late output carries the t of the packet it belongs to
-            decided[out.t] = {"t": out.t, "accepted": bool(out.accepted), "reason": out.reason}
-
-    def answer_requests() -> None:
-        while requests := gate.take_tse_requests():
-            for request in requests:  # no TSE offline: every separation fails
-                take(gate.separated(request.id, None))
-
-    for line in ordered:
-        take(gate.set_owner(line.get("owner")))
-        gate.set_enrolment(bool(line.get("voiceprint_ready")), bool(line.get("tse_ready")))
-        take(gate.step(signals_from_log(line)))
-        answer_requests()
-    unknown = {"accepted": False, "reason": "no_decision"}
-    return [{"t": line["t"], **decided.get(line["t"], unknown)} for line in ordered]
+    return [
+        {key: d[key] for key in ("t", "accepted", "reason")}
+        for d in replay_detailed(lines, gate_factory)
+    ]
 
 
 def _unsafe(line: dict[str, Any]) -> bool:
@@ -168,24 +198,95 @@ def _plain(part: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _plain_result(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **_plain(result),
+        "by_phase": {name: _plain(part) for name, part in result["by_phase"].items()},
+    }
+
+
+def delay_stats(delays: list[float]) -> dict[str, Any]:
+    """Median, p90 (nearest rank) and max of hold delays in ms; None values when there are none."""
+    if not delays:
+        return {"count": 0, "median_ms": None, "p90_ms": None, "max_ms": None}
+    ordered = sorted(delays)
+    rank = max(1, -(-9 * len(ordered) // 10))  # ceil(0.9 * n)
+    return {
+        "count": len(ordered),
+        "median_ms": float(statistics.median(ordered)),
+        "p90_ms": float(ordered[rank - 1]),
+        "max_ms": float(ordered[-1]),
+    }
+
+
+def _empty_delays() -> dict[str, list[float]]:
+    return {"total": [], **{name: [] for name in PHASES.values()}}
+
+
+def _delays(decisions: list[dict[str, Any]], lines: list[dict[str, Any]]) -> dict[str, list]:
+    """Hold delays of the accepted packets, in total and by the voiceprint phase."""
+    delays = _empty_delays()
+    for decision, line in zip(decisions, lines, strict=True):
+        if decision["accepted"]:
+            delays["total"].append(decision["delay_ms"])
+            delays[PHASES[bool(line.get("voiceprint_ready"))]].append(decision["delay_ms"])
+    return delays
+
+
+def _plain_delays(delays: dict[str, dict[str, list]]) -> dict[str, Any]:
+    return {core: {k: delay_stats(v) for k, v in parts.items()} for core, parts in delays.items()}
+
+
+def _session(
+    lines: list[dict[str, Any]], old_factory: Callable, new_factory: Callable
+) -> tuple[dict[str, Any], dict[str, dict[str, list]]]:
+    ordered = sorted(lines, key=lambda line: line["t"])
+    old, new = replay_detailed(ordered, old_factory), replay_detailed(ordered, new_factory)
+    delays = {"old": _delays(old, ordered), "new": _delays(new, ordered)}
+    return compare(old, new, ordered), delays
+
+
+def session_result(
+    lines: list[dict[str, Any]], old_factory: Callable, new_factory: Callable
+) -> dict[str, Any]:
+    """One guest session through both cores: the differences and each core's hold delays."""
+    result, delays = _session(lines, old_factory, new_factory)
+    return {
+        "packets": len(lines),
+        **_plain_result(result),
+        "hold_delay_ms": _plain_delays(delays),
+    }
+
+
 def summarize(paths: list[Path], old_ref: str) -> dict[str, Any]:
-    old_core = load_core_from_ref(old_ref)
-    total = _empty()
-    phases = {name: _empty() for name in PHASES.values()}
+    old_factory = load_core_from_ref(old_ref).VoiceGate
+    total = {**_empty(), "by_phase": {name: _empty() for name in PHASES.values()}}
+    delays = {"old": _empty_delays(), "new": _empty_delays()}
+    sessions: dict[str, Any] = {}
     packets = 0
     for path in paths:  # each file is one guest session: fresh gates
-        lines = sorted(read_log(path), key=lambda line: line["t"])
-        result = compare(replay(lines, old_core.VoiceGate), replay(lines, VoiceGate), lines)
+        lines = read_log(path)
+        result, session_delays = _session(lines, old_factory, VoiceGate)
         _add(total, result)
-        for name, part in phases.items():
+        for name, part in total["by_phase"].items():
             _add(part, result["by_phase"][name])
+        for core, parts in session_delays.items():
+            for key, values in parts.items():
+                delays[core][key].extend(values)
+        key = path.name if path.name not in sessions else str(path)
+        sessions[key] = {
+            "packets": len(lines),
+            **_plain_result(result),
+            "hold_delay_ms": _plain_delays(session_delays),
+        }
         packets += len(lines)
     return {
         "old_ref": old_ref,
         "files": len(paths),
         "packets": packets,
-        **_plain(total),
-        "by_phase": {name: _plain(part) for name, part in phases.items()},
+        **_plain_result(total),
+        "hold_delay_ms": _plain_delays(delays),
+        "sessions": sessions,
     }
 
 
@@ -198,8 +299,9 @@ def main(argv: list[str] | None = None) -> int:
     paths = args.logs or sorted(args.log_dir.glob("gate-*.jsonl"))
     if not paths:
         raise SystemExit(f"no decision logs found in {args.log_dir}")
-    print(json.dumps(summarize(paths, args.old_ref), indent=2, sort_keys=True))
-    return 0
+    summary = summarize(paths, args.old_ref)
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 1 if summary["unsafe_accepts"] > 0 else 0  # a newly accepted unsafe packet fails
 
 
 if __name__ == "__main__":
