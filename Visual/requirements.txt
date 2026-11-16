@@ -6,6 +6,10 @@ numpy>=1.23
 # Face Detection + ReID embedder (SCRFD, ONNX)
 onnxruntime-gpu>=1.18
 
+# Gate separator MossFormer2 (vendored from ClearVoice 0.1.2): rotary embeddings need both
+rotary-embedding-torch>=0.8
+einops>=0.6
+
 # Tracking (ByteTrack: Kalman from filterpy, Hungarian matching from scipy)
 filterpy>=1.4
 scipy>=1.10

@@ -2691,3 +2691,41 @@ No configuration met all four (VERDICT: NO-GO).
   packet (09:35:31.89, VAD 0.72) was `silenced_echo` because the guest's ASD was 0.09 (it rose to
   0.77 one packet later, `kept_barge_in`). Rule 1 cuts a barge-in's first packet while ASD lags;
   the lead-in is off during playback by design. Changing rule 1 needs a user decision.
+
+## Voice gate reduction (approach C) and MossFormer2 for overlap — 2026-11-16
+
+- User decisions (2026-11-16): reduce the gate to what is needed (approach C: lips + voice); keep the lead-in;
+  overlap is separated, never answered by dialogue. Spec `docs/superpowers/specs/2026-11-16-voice-gate-reduction-design.md`.
+  Branch `feat/voice-gate-reduction`, not yet merged or live.
+- `trendcoffee/voice_gate.py`: an onset is held at most 0.48 s, counted from its first packet with a guest ASD value
+  (`HOLD_MAX_PACKETS` 6); before any evidence it waits up to 1.9 s (`HOLD_WAIT_MAX_PACKETS` 24). Release on the first of
+  voice match, 2 ASD confirmations, phrase end or the hold limit; each packet is checked after the release. New reasons
+  `kept_hold_limit`, `kept_phrase_end`; gone `kept_asd_short`, `silenced_lip_sync`, `silenced_preroll_limit`,
+  `silenced_uncertain`. A held packet Trend played over leaves with a released onset only if it passes rule 1.
+- SyncNet is out of the decisions (`may_enroll` keeps 1.52 s ≥ 2.5). `gate_session.py` scores lip sync for enrolment only;
+  the decision log's `guest_sync` is now the enrolment score. Short windows failed: 0.6 s ±4 rejects 16 % of moving-lip
+  negatives, 0.8 s 49 % (`output/voice-gate-sync-2026-11-11/result-window-2026-11-16.txt`).
+- Overlap: MossFormer2 (ClearVoice 0.1.2 model, vendored, Apache-2.0) is the default gate separator (`TREND_TSE=mossformer2|bsrnn`,
+  `TREND_TSE_MODEL`); context 1.04 s + 0.96 s stretch, the guest stream picked by TitaNet cosine. Fusion mode keeps BSRNN.
+  Checkpoint `.runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt` (untracked). `rotary-embedding-torch` and `einops` are
+  now in `Visual/requirements.txt` (0.9.2 was installed by hand into `Visual/.venv`). Timing: 233 ms median, 268 ms p90
+  (kiosk running). ViCocktail, gate-mode (`output/blind-sep-2026-11-16/`): ok 0.55 / 0.42 against BSRNN 0.39 / 0.20 at measured
+  0..5 dB / below −2.5 dB.
+- Offline counterfactual, `scripts/voice_gate_counterfactual.py` (2776 logged packets, 30 sessions, new core against main):
+  unsafe accepts 0 (no accepted packet with ASD ≤ `asd_reject` or a voice reject).
+
+  | | main | new |
+  |---|---|---|
+  | hold delay, total p90 / max | 240 / 1760 ms | 80 / 1040 ms |
+  | before the voiceprint | 240 / 640 | 160 / 1040 |
+  | with a voiceprint | 320 / 1760 | 0 / 560 |
+
+  Newly cut: `silenced_unconfirmed` 6, `silenced_guest_silent` 14 (main passed them over a silent face), `silenced_echo` 7
+  (unscored playback tail). Newly accepted: 175.
+- Tests (this worktree): see the verification block in the Task 5 report; ruff check and format pass.
+- Known limits: a hidden guest before the voiceprint after a release is now `silenced_hidden_unknown`; a NaN from the separator
+  would silence a stretch instead of sending the mix; separator embeds queue behind gate embeds (not measured with a live
+  guest); Fusion mode keeps BSRNN. The counterfactual cannot say whether a newly accepted packet was the guest.
+- Not verified live. To apply: merge, restart the owned API, check the MossFormer2 warm-up line in `av-worker.log`, then one
+  staff session read with `scripts/voice_gate_trace.py` (compare `silenced_unconfirmed` 14 %, `late` 28 %, p90 0.5 s of the
+  2026-11-14 logs). No two-person capture.
