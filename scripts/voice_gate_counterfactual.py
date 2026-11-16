@@ -9,10 +9,23 @@ replayed packet by packet through a fresh gate of each version, from the logged 
 JSON summary goes to stdout, per session and in total: packets the new core keeps that the old
 cut (by old reason), packets it cuts that the old kept (by new reason), each core's hold delay
 (median, p90, max in ms, by guest voiceprint phase) and the newly kept packets that are unsafe.
-The exit code is 1 when any newly kept packet is unsafe. The logs hold no audio: every packet
-carries silence, and target speaker extraction is never available (every separation request is
-answered as failed), so only the rules that need neither are exercised. It never contacts the
-kiosk or any network service.
+The exit code is 1 when any newly kept packet is unsafe. It never contacts the kiosk or any
+network service.
+
+Limits of the replay (final review 2026-11-16):
+
+- The logs hold no audio: every packet carries silence.
+- Only speech packets and accepted lead-in packets are logged, so the real pauses between them are
+  absent; the cores see consecutive speech where the guest paused (phrase-gap and phrase-end rules
+  run on fewer pauses than live).
+- `speech` is the VAD's logged decision when the record has it (logs from 2026-11-16 on); older
+  records fall back to `vad >= 0.5`, which can differ from the live decision.
+- On-time silence that a core drops while it owes debt to the native input has no `Out`: such a
+  packet shows as `no_decision` (not accepted).
+- Target speaker extraction always fails (every request is answered as failed), so overlap stretches
+  leave by the failed-separation rule.
+- The kiosk rotates its decision logs (`gate_session.LOG_KEEP`, 30 files): archive the logs a
+  recorded result is computed from.
 """
 
 from __future__ import annotations
@@ -54,10 +67,11 @@ def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signa
     its own class, and its `isinstance` checks reject another module's instances.
     """
     vad = line.get("vad")
+    speech = line.get("speech")  # the VAD's own decision; older logs: re-derived from `vad`
     values = dict(
         t=float(line["t"]),
         pcm=bytes(PACKET_BYTES),
-        speech=vad is not None and float(vad) >= SPEECH_VAD,
+        speech=bool(speech) if speech is not None else vad is not None and float(vad) >= SPEECH_VAD,
         guest_asd=line.get("guest_asd"),
         guest_visible=bool(line.get("guest_visible")),
         others_talking=bool(line.get("others_talking")),

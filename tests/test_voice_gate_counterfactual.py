@@ -71,6 +71,15 @@ def test_signals_from_log_treats_low_vad_as_no_speech():
     assert cf.signals_from_log(_line(1.0, vad=0.5)).speech is True
 
 
+def test_signals_from_log_prefers_the_logged_speech_flag():
+    # Final review 2026-11-16: the VAD's decision is logged as `speech` since then; older logs
+    # fall back to vad >= 0.5.
+    cf = _module()
+    assert cf.signals_from_log(_line(1.0, vad=0.3, speech=True)).speech is True
+    assert cf.signals_from_log(_line(1.0, vad=0.9, speech=False)).speech is False
+    assert cf.signals_from_log(_line(1.0, vad=0.9)).speech is True
+
+
 def test_replay_returns_one_decision_per_logged_packet():
     cf = _module()
     from trendcoffee.voice_gate import VoiceGate

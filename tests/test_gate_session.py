@@ -919,6 +919,9 @@ asyncio.run(run())
     speech = [d for d in report["decisions"] if d["reason"] != "kept_lead_in"]
     first, second = speech[0], speech[3]
     assert all(isinstance(d["rms_dbfs"], float) for d in report["decisions"])
+    # The VAD's own speech decision is logged: the offline replay need not re-derive it.
+    assert [d["speech"] for d in lead_in] == [False, False]
+    assert all(d["speech"] is True for d in speech)
     onset = first["onset"]
     assert [p["vad"] for p in onset["pre"]] == [0.05, 0.05, 0.3, 0.3]  # newest last, at most 4
     assert onset["pre"][-1]["rms_dbfs"] > -40.0

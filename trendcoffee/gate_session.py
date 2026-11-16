@@ -592,6 +592,7 @@ class GateSession:
             "owner": pending.owner,
             "reason": out.reason,
             "accepted": out.accepted,
+            "speech": s.speech,  # the VAD's decision, for an offline replay of the core
             "vad": round(pending.vad, 3),
             "guest_asd": _round(s.guest_asd),
             "guest_visible": s.guest_visible,
