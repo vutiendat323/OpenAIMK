@@ -25,7 +25,7 @@ _CHECKPOINT = Path(
 )
 # pyannote-audio tutorial asset (MIT), fetched by test_speaker_sortformer.
 _SAMPLE = Path.home() / ".cache" / "openjarvis-test-assets" / "sample.wav"
-GUEST_HZ, OTHER_HZ = 220.0, 600.0
+GUEST_HZ, OTHER_HZ, THIRD_HZ = 220.0, 600.0, 1000.0
 
 
 def tone(hz: float, seconds: float, amplitude: float = 0.3) -> np.ndarray:
@@ -40,8 +40,9 @@ def corr(a: np.ndarray, b: np.ndarray) -> float:
 class ToneEmbedder:
     """A stream's voice is how much of each tone it holds (int16 in, like TitaNet)."""
 
-    def __init__(self) -> None:
+    def __init__(self, tones: tuple[float, ...] = (GUEST_HZ, OTHER_HZ)) -> None:
         self.calls: list[np.ndarray] = []
+        self.tones = tones
 
     def embed(self, pcm: np.ndarray) -> np.ndarray:
         assert pcm.dtype == np.int16
@@ -50,7 +51,7 @@ class ToneEmbedder:
         t = np.arange(len(x)) / SAMPLE_RATE
         power = [
             np.hypot(x @ np.sin(2 * np.pi * hz * t), x @ np.cos(2 * np.pi * hz * t))
-            for hz in (GUEST_HZ, OTHER_HZ)
+            for hz in self.tones
         ]
         return np.asarray(power, dtype=np.float32)
 
@@ -68,11 +69,11 @@ class TwoStreams:
         return [3.0 * self.other[-w:], 2.0 * self.guest[-w:]]
 
 
-def separator(guest_s: float = 2.0):
+def separator(guest_s: float = 2.0, embedder=None):
     guest = tone(GUEST_HZ, max(guest_s, 2.0), 0.2)
     other = tone(OTHER_HZ, max(guest_s, 2.0), 0.4)  # the other talker is louder
     model = TwoStreams(guest, other)
-    embedder = ToneEmbedder()
+    embedder = embedder or ToneEmbedder()
     sep = MossFormer2Separator("unused.pt", embedder, device="cpu", model=model)
     return sep, model, embedder, guest, other
 
@@ -130,6 +131,58 @@ def test_a_changed_enrolment_is_embedded_again():
     # After a restart the other talker's enrolment picks the other talker.
     out = sep.separate(mix, tone(OTHER_HZ, 3.0, 0.1))
     assert corr(out, other) > 0.99
+
+
+def three_voices() -> ToneEmbedder:
+    return ToneEmbedder((GUEST_HZ, OTHER_HZ, THIRD_HZ))
+
+
+def test_the_floor_defaults_to_the_gates_voice_reject():
+    sep, *_ = separator()
+    assert sep.min_cosine == 0.25
+
+
+def test_the_enrolled_speaker_present_is_returned_above_the_floor():
+    sep, _, _, guest, other = separator(embedder=three_voices())
+    out = sep.separate(guest + other, tone(GUEST_HZ, 3.0, 0.1))
+    assert np.allclose(out, guest, atol=1e-3)
+
+
+def test_no_stream_in_the_enrolled_voice_returns_silence():
+    # Final review 2026-11-16: the stream closest to the enrolment was returned even
+    # when neither was the guest (a companion's words over the guest's moving lips).
+    sep, _, _, guest, other = separator(embedder=three_voices())
+    mix = guest + other
+    out = sep.separate(mix, tone(THIRD_HZ, 3.0, 0.1))  # enrolled: a third voice
+    assert out.dtype == np.float32 and out.shape == mix.shape
+    assert not out.any()
+
+
+class NanFor(ToneEmbedder):
+    """TitaNet that returns a non-finite embedding for the other talker's stream."""
+
+    def embed(self, pcm: np.ndarray) -> np.ndarray:
+        power = super().embed(pcm)
+        return np.full_like(power, np.nan) if power[1] > power[0] else power
+
+
+def test_a_non_finite_embedding_never_wins():
+    sep, _, _, guest, other = separator(embedder=NanFor())
+    out = sep.separate(guest + other, tone(GUEST_HZ, 3.0, 0.1))
+    assert np.allclose(out, guest, atol=1e-3)
+
+
+def test_a_non_finite_separation_raises():
+    guest = tone(GUEST_HZ, 2.0, 0.2)
+    broken = guest.copy()
+    broken[100] = np.nan
+
+    def model(window: np.ndarray) -> list[np.ndarray]:
+        return [broken, np.zeros_like(guest)]
+
+    sep = MossFormer2Separator("unused.pt", ToneEmbedder(), device="cpu", model=model)
+    with pytest.raises(ValueError, match="non-finite"):
+        sep.separate(guest, tone(GUEST_HZ, 3.0, 0.1))
 
 
 @pytest.mark.nvidia

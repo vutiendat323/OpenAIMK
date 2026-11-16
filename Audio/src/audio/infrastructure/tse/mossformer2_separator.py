@@ -48,6 +48,12 @@ class MossFormer2Separator:
     overlap (ok 0.42 against 0.20 with the other talker louder), at 218 ms per 2 s
     fp16 call on the kiosk's RTX 3060.
 
+    When no stream's cosine exceeds ``min_cosine`` (the gate's ``voice_reject``,
+    0.25) the guest is not in the window and the output is silence: neither talker
+    is the enrolled guest (final review 2026-11-16: a companion's words over the
+    guest's moving lips). A non-finite score never wins; a non-finite output raises
+    ``ValueError``, so the host sends its fallback instead.
+
     The gate feeds 1.04 s of context before each 0.96 s overlapped stretch
     (``context_s``); the output has the mix's length, zeros before the 2 s window.
     ``model`` (a ``window_samples`` float32 window -> the separated streams)
@@ -65,8 +71,10 @@ class MossFormer2Separator:
         *,
         device: str = "cuda",
         model: Model | None = None,
+        min_cosine: float = 0.25,
     ) -> None:
         self._embedder = embedder
+        self.min_cosine = min_cosine
         self._enrolment: bytes | None = None
         self._voiceprint: np.ndarray | None = None
         if model is not None:
@@ -100,9 +108,15 @@ class MossFormer2Separator:
         ]
         voiceprint = self._enrolment_voiceprint(enroll)
         scores = [_unit(self._embedder.embed(_pcm16(s))) @ voiceprint for s in streams]
-        guest = streams[int(np.argmax(scores))]
+        scores = [float(x) if np.isfinite(x) else -np.inf for x in scores]
+        best = int(np.argmax(scores))
+        if scores[best] <= self.min_cosine:
+            return out  # neither stream is the enrolled guest
+        guest = streams[best]
         scale = float(guest @ window) / (float(guest @ guest) + 1e-9)
         out[-n:] = scale * guest
+        if not np.isfinite(out).all():
+            raise ValueError("non-finite separation")
         return out
 
     def _enrolment_voiceprint(self, enroll: np.ndarray) -> np.ndarray:

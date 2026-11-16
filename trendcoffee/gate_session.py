@@ -525,6 +525,8 @@ class GateSession:
             future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
             out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             part = np.asarray(out, dtype=np.float32)[skip : skip + n]
+            if not np.isfinite(part).all():  # NaN survives np.clip and casts to garbage
+                raise ValueError("non-finite separation")
             pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
         except asyncio.CancelledError:
             raise

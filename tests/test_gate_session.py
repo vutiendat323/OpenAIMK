@@ -402,8 +402,9 @@ asyncio.run(run())
     assert report["separated_audio"] is True
 
 
-@pytest.mark.parametrize("failure", ["raises", "slow"])
+@pytest.mark.parametrize("failure", ["raises", "slow", "nan"])
 def test_a_failed_or_late_separation_releases_the_stretch_as_the_mix(failure):
+    # "nan": a non-finite separation is a failure, not accepted silence (final review 2026-11-16).
     report = _run(
         """
 import time
@@ -417,10 +418,16 @@ class Slow(Separator):
         time.sleep(0.3)
         return mix
 
+class NaNs(Separator):
+    def separate(self, mix, enroll):
+        out = mix.copy()
+        out[-100] = np.nan
+        return out
+
 async def run():
     faces = Faces()
     s, outs, _ = session(faces)
-    s.separator = Slow() if sys.argv[1] == 'slow' else Broken()
+    s.separator = {'slow': Slow, 'nan': NaNs}.get(sys.argv[1], Broken)()
     module.TSE_TIMEOUT_S = 0.05
     await s.start()
     for i in range(38):
@@ -432,13 +439,18 @@ async def run():
         s.push_audio(packet(1000 + i))
     await until(lambda: len(outs) >= 50)
     await s.close()
-    report({'reasons': [reason for _, _, reason in outs[38:]]})
+    report({
+        'reasons': [reason for _, _, reason in outs[38:]],
+        'errors': [call['error'] for call in s.tse_calls],
+    })
 
 asyncio.run(run())
 """,
         failure,
     )
     assert report["reasons"] == ["kept_mix_tse_failed"] * 12
+    if failure == "nan":
+        assert report["errors"] == ["ValueError"]
 
 
 def test_the_shared_tse_thread_is_warmed_on_itself_and_outlives_each_guest():
