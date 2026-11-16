@@ -2711,24 +2711,37 @@ No configuration met all four (VERDICT: NO-GO).
   now in `Visual/requirements.txt` (0.9.2 was installed by hand into `Visual/.venv`). Timing: 233 ms median, 268 ms p90
   (kiosk running). ViCocktail, gate-mode (`output/blind-sep-2026-11-16/`): ok 0.55 / 0.42 against BSRNN 0.39 / 0.20 at measured
   0..5 dB / below −2.5 dB.
-- Offline counterfactual, `scripts/voice_gate_counterfactual.py` (2776 logged packets, 30 sessions, new core against main):
-  unsafe accepts 0 (no accepted packet with ASD ≤ `asd_reject` or a voice reject).
+- Final whole-branch review fixes (2026-11-16): an overlapped packet that would leave as the raw mix (no TSE yet, or a failed
+  separation) is `silenced_other_voice` when `guest_voice` ≤ 0.25 (the review found 11 unsafe accepts on the logs then
+  current, 2,935 packets, `gate-113718-32.jsonl`: a companion over the guest's moving lips); MossFormer2Separator returns
+  silence when no stream's cosine to the enrolment exceeds 0.25 (`min_cosine`), never lets a non-finite score win and raises
+  on a non-finite output, and `gate_session` treats a non-finite separation as failed (the mix fallback); a held packet Trend
+  played over that fails rule 1 leaves as `silenced_echo` when an overlap ends the hold; a MossFormer2 load failure
+  (missing checkpoint or `rotary_embedding_torch`, sha256 mismatch with `<checkpoint>.json`) logs an ERROR and falls back to
+  BSRNN; the decision log carries the VAD's `speech` flag. `rotary-embedding-torch>=0.8,<0.10`.
+- Offline counterfactual, `scripts/voice_gate_counterfactual.py` (2,675 logged packets, 30 sessions, new core against main
+  5ace7a8), on the archived logs `output/voice-gate-counterfactual-2026-11-16/logs/` (result beside them,
+  `counterfactual-5ace7a8.json`): unsafe accepts 0 (no newly accepted packet with ASD ≤ `asd_reject` over a visible face or a
+  voice score ≤ `voice_reject`). Limits: the logs hold only speech and accepted lead-in packets (no audio, no real pauses),
+  on-time silence dropped while debt is owed shows as `no_decision`, and every separation fails in the replay.
 
   | | main | new |
   |---|---|---|
-  | hold delay, total p90 / max | 240 / 1760 ms | 80 / 1040 ms |
-  | before the voiceprint | 240 / 640 | 160 / 1040 |
-  | with a voiceprint | 320 / 1760 | 0 / 560 |
+  | hold delay, total p90 / max | 240 / 1120 ms | 160 / 1040 ms |
+  | before the voiceprint | 240 / 640 | 240 / 1040 |
+  | with a voiceprint | 160 / 1120 | 80 / 880 |
 
-  Newly cut: `silenced_unconfirmed` 6, `silenced_guest_silent` 14 (main passed them over a silent face), `silenced_echo` 7
-  (unscored playback tail). Newly accepted: 175.
+  Newly cut 49: `silenced_unconfirmed` 16, `silenced_guest_silent` 16 (main passed them over a silent face),
+  `silenced_no_voice` 8, `no_decision` 7, `silenced_other_voice` 1, `silenced_overlap` 1. Newly accepted: 251.
 - Tests (this worktree): root suite 778 passed, 9 skipped, 1 xfailed, 4 failed, 99 errors. The failures and errors come from
   the missing `trendcoffee/data/trendcoffee-public.json` in the worktree (86 fixture errors, 4 failures) and the 13 numpy/cv2
   collection errors of the root venv; none is in the gate, session, worker or separator. Visual-venv gate tests (voice_gate,
   gate_session, av_worker_ready, counterfactual): 140 passed, 1 xfailed. Separator tests: 6 passed. Ruff check and format clean.
-- Known limits: a hidden guest before the voiceprint after a release is now `silenced_hidden_unknown`; a NaN from the separator
-  would silence a stretch instead of sending the mix; separator embeds queue behind gate embeds (not measured with a live
+  After the final review fixes: voice_gate, gate_session, gate_console, av_worker_ready, counterfactual, voice_gate_trace
+  159 passed, 1 xfailed; separator 11 passed (with the real-weights GPU test) plus Audio architecture 5 passed.
+- Known limits: a hidden guest before the voiceprint after a release is now `silenced_hidden_unknown`; a stretch the separator
+  silences (no stream in the guest's voice) is logged as `separated`, accepted, with silent audio; separator embeds queue behind gate embeds (not measured with a live
   guest); Fusion mode keeps BSRNN. The counterfactual cannot say whether a newly accepted packet was the guest.
-- Not verified live. To apply: merge, restart the owned API, check the MossFormer2 warm-up line in `av-worker.log`, then one
+- Not verified live. To apply: merge, restart the owned API, check the `gate separator: MossFormer2 ... (sha256 verified)` line in `av-worker.log` (an ERROR line means BSRNN took over), then one
   staff session read with `scripts/voice_gate_trace.py` (compare `silenced_unconfirmed` 14 %, `late` 28 %, p90 0.5 s of the
   2026-11-14 logs). No two-person capture.
