@@ -1280,3 +1280,73 @@ def test_with_a_voiceprint_the_word_start_follows_the_held_onset():
     run(rejected, [quiet(0, 0.1)])
     outs = run(rejected, [sig(1, guest_asd=0.9, guest_voice=0.1)])
     assert not any(o.accepted for o in outs)
+
+
+def test_an_overlap_in_another_voice_is_silenced_in_the_mix_without_tse():
+    # Final review 2026-11-16, gate-113718-32.jsonl: a companion talks while the guest's lips
+    # move (ASD 0.76-0.98) and the voice heard scores 0.04-0.21 against the guest's voiceprint.
+    # Without TSE the mix would carry the companion's words: silence, as main's vetoes did.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=False)
+    over = dict(guest_asd=0.9, others_talking=True)
+    outs = run(
+        gate,
+        [
+            sig(0, **over, guest_voice=0.1),
+            sig(1, **over, guest_voice=0.25),
+            sig(2, **over, guest_voice=None),
+            sig(3, **over, guest_voice=0.4),
+        ],
+    )
+    assert [(o.accepted, o.reason) for o in outs] == [
+        (False, "silenced_other_voice"),
+        (False, "silenced_other_voice"),
+        (True, "kept_mix_overlap"),
+        (True, "kept_mix_overlap"),
+    ]
+    assert not any(outs[0].pcm) and outs[3].pcm == pcm(3)
+
+
+def test_a_failed_separation_silences_the_mix_in_another_voice():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate, tse=True)
+    over = dict(guest_asd=0.9, others_talking=True)
+    run(
+        gate,
+        [
+            sig(0, **over, guest_voice=0.1),
+            sig(1, **over, guest_voice=None),
+            sig(2, **over, guest_voice=0.4),
+        ]
+        + [sig(3 + i, speech=False) for i in range(3)],
+    )
+    (request,) = gate.take_tse_requests()
+    outs = gate.separated(request.id, None)
+    assert [(o.accepted, o.reason) for o in outs][:3] == [
+        (False, "silenced_other_voice"),
+        (True, "kept_mix_tse_failed"),
+        (True, "kept_mix_tse_failed"),
+    ]
+    assert not any(outs[0].pcm)
+
+
+def test_held_playback_never_reaches_the_overlap_mix_unchecked():
+    # Final review probe: Trend's own voice (trend_voice 0.9) over the guest's moving lips is
+    # held; a companion then talks. The held packets Trend played over leave as rule 1 says.
+    for tse in (False, True):
+        gate = VoiceGate()
+        gate.reset(7)
+        ready(gate, tse=tse)
+        held = [sig(i, guest_asd=0.9, playing=True, trend_voice=0.9) for i in range(5)]
+        outs = run(gate, [*held, sig(5, guest_asd=0.9, others_talking=True)])
+        for request in gate.take_tse_requests():
+            outs += gate.separated(request.id, None)
+        outs += run(gate, [sig(6 + i, speech=False) for i in range(3)])
+        for request in gate.take_tse_requests():
+            outs += gate.separated(request.id, None)
+        by_t = {round(o.t, 2): o for o in outs}
+        assert [by_t[round(i * 0.08, 2)].reason for i in range(5)] == ["silenced_echo"] * 5
+        assert not any(by_t[round(i * 0.08, 2)].accepted for i in range(5))
+        assert by_t[0.4].accepted, tse

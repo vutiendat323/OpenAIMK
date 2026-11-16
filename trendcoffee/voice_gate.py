@@ -26,7 +26,8 @@ are simply absent; an utterance keeps the phase it started in):
   only on a voice match.
 - Overlap (another face talks): once TSE enrolment exists the stretch goes to target speaker
   extraction (the driver collects `take_tse_requests()` and answers with `separated()`); without
-  it the unseparated mix is forwarded on high guest ASD, otherwise silence.
+  it, or when the separation fails, the unseparated mix is forwarded on high guest ASD unless its
+  voice score is a reject (`silenced_other_voice`), otherwise silence.
 
 Lip sync (SyncNet) takes part only in `may_enroll`: no lip-sync window short enough for these
 decisions separated the guest's lips from lips moving over another voice (2026-11-16).
@@ -425,13 +426,22 @@ class VoiceGate:
             self._accept(outs, s, "kept_confirmed")
 
     def _overlap_held(self, outs: list[Out], s: Signals) -> None:
-        """Rule 5/6 for the held onset and this overlapped packet, in order."""
+        """Rule 5/6 for the held onset and this overlapped packet, in order. A held packet Trend
+        played over that fails rule 1 (`_barge_in_passes`) leaves as `silenced_echo`, as on a
+        release: Trend's own voice never reaches the mix or the separator."""
+        scored = any(
+            h.speech and h.guest_voice is not None and h.guest_voice > self.thresholds.voice_reject
+            for h in self._held
+        )
         held = [*self._held, s]
         self._held.clear()
         self._confirmed = True
         self._vetoes = 0
         for h in held:
-            self._overlap(outs, h)
+            if h.playing and not self._barge_in_passes(h, scored):
+                self._silence(outs, h, "silenced_echo")
+            else:
+                self._overlap(outs, h)
 
     def _vetoed(self, s: Signals) -> bool:
         """A visible guest whose face clearly is not speaking."""
@@ -449,7 +459,9 @@ class VoiceGate:
     def _overlap(self, outs: list[Out], s: Signals) -> None:
         self._release_lead_in(outs, accepted=False)  # a word start is not separated
         if not self.tse_ready:  # rule 6: the mix on high guest ASD, otherwise silence
-            if self._high_asd(s):
+            if self._other_voice(s):
+                self._silence(outs, s, "silenced_other_voice")
+            elif self._high_asd(s):
                 self._accept(outs, s, "kept_mix_overlap")
             else:
                 self._silence(outs, s, "silenced_overlap")
@@ -504,7 +516,7 @@ class VoiceGate:
 
     def _separated_outs(self, stretch: _Stretch, pcm: bytes | None) -> list[Out]:
         """Overlapped packets get the separated audio; on failure the mix where the guest's face
-        spoke, silence elsewhere. A joined non-overlap packet keeps its own decision, with the
+        spoke and the voice heard is not another's (`_other_voice`), silence elsewhere. A joined non-overlap packet keeps its own decision, with the
         separated audio when it was accepted."""
         ok = pcm is not None and len(pcm) == sum(len(s.pcm) for s in stretch.signals)
         outs, start = [], 0
@@ -515,11 +527,20 @@ class VoiceGate:
                 outs.append(Out(s.t, part, True, "separated"))
             elif own is not None:
                 outs.append(own)
+            elif self._other_voice(s):
+                outs.append(Out(s.t, bytes(len(s.pcm)), False, "silenced_other_voice"))
             elif self._high_asd(s):
                 outs.append(Out(s.t, s.pcm, True, "kept_mix_tse_failed"))
             else:
                 outs.append(Out(s.t, bytes(len(s.pcm)), False, "silenced_overlap"))
         return outs
+
+    def _other_voice(self, s: Signals) -> bool:
+        """The unseparated mix scores as somebody else's voice (`guest_voice <= voice_reject`):
+        it may not leave as the mix, whatever the guest's face does (final review 2026-11-16,
+        gate-113718-32: a companion's words over the guest's moving lips, ASD 0.76-0.98, voice
+        0.04-0.21)."""
+        return s.guest_voice is not None and s.guest_voice <= self.thresholds.voice_reject
 
     def _high_asd(self, s: Signals) -> bool:
         return s.guest_asd is not None and s.guest_asd >= self.thresholds.asd_accept
