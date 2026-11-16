@@ -326,16 +326,15 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
     asyncio.run(run())
 
 
-def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+def _fake_models(monkeypatch, worker_module):
     from types import ModuleType
 
-    worker_module = _worker_module()
     built = []
 
     def model(name):
         def build(*args, **kwargs):
             built.append(name)
-            return SimpleNamespace(name=name, args=args)
+            return SimpleNamespace(name=name, args=args, kwargs=kwargs)
 
         return build
 
@@ -344,6 +343,8 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     fakes = {
         "audio": audio,
         "torch": SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)),
+        "audio.application": ModuleType("audio.application"),
+        "audio.application.embedding": SimpleNamespace(EMBEDDING_EXECUTOR="embedding-thread"),
         "audio.infrastructure": ModuleType("audio.infrastructure"),
         "audio.infrastructure.nemo": ModuleType("audio.infrastructure.nemo"),
         "audio.infrastructure.nemo.sortformer": SimpleNamespace(
@@ -352,6 +353,9 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
         "audio.infrastructure.nemo.titanet": SimpleNamespace(TitaNetEmbedder=model("titanet")),
         "audio.infrastructure.tse": ModuleType("audio.infrastructure.tse"),
         "audio.infrastructure.tse.bsrnn": SimpleNamespace(TseSeparator=model("bsrnn")),
+        "audio.infrastructure.tse.mossformer2_separator": SimpleNamespace(
+            MossFormer2Separator=model("mossformer2")
+        ),
         "trendcoffee.vad": SimpleNamespace(SileroVad=model("silero")),
     }
     for name, module in fakes.items():
@@ -363,10 +367,57 @@ def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
     monkeypatch.setattr(
         gate_session, "tse_executor", lambda separator: warmed.append(separator) or "pool"
     )
+    monkeypatch.delenv("TREND_TSE", raising=False)
+    monkeypatch.delenv("TREND_TSE_MODEL", raising=False)
+    return built, warmed
+
+
+def test_the_gate_separates_with_mossformer2_unless_bsrnn_is_chosen(monkeypatch):
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     worker = worker_module.Worker()
     worker.load()
-    assert sorted(built) == ["bsrnn", "silero", "titanet"]
+    separator = worker.separator
+    assert separator.name == "mossformer2" and warmed == [separator]
+    checkpoint, embedder = separator.args
+    assert checkpoint == str(
+        worker_module.ROOT / ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
+    )
+    assert separator.kwargs == {"device": "cpu"}
+    # TitaNet is not thread-safe: the separator's embeds (on the TSE thread) run on the
+    # embedding thread, beside the gate's voice scores.
+    assert embedder.embedder is worker.embedder
+    assert embedder.executor == "embedding-thread"
+
+    monkeypatch.setenv("TREND_TSE_MODEL", "/models/other.pt")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert worker.separator.args[0] == "/models/other.pt"
+
+    monkeypatch.setenv("TREND_TSE", "bsrnn")
+    monkeypatch.delenv("TREND_TSE_MODEL")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "bsrnn" and warmed[-1] is worker.separator
+    assert worker.separator.args == (
+        str(worker_module.ROOT / ".runtime/models/bsrnn_spk_emb_100.ts"),
+    )
+
+    monkeypatch.setenv("TREND_TSE", "sepformer")  # unknown: the default, said on stderr
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+
+
+def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+    worker_module = _worker_module()
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    worker = worker_module.Worker()
+    worker.load()
+    assert sorted(built) == ["mossformer2", "silero", "titanet"]
     assert worker.vad.args == (worker_module.ROOT / ".runtime/models/silero_vad.onnx",)
     # One warmed TSE thread per worker, shared by every guest's gate session.
     assert warmed == [worker.separator] and worker.tse_pool == "pool"

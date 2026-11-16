@@ -49,7 +49,7 @@ EMBED_WINDOW_S = 1.0  # voice scores use TitaNet on the newest second of the utt
 EMBED_EVERY_PACKETS = 4  # ≈0.32 s between voice-score embeddings
 MIN_SCORE_PACKETS = 12  # speech a phrase needs before its first score (shorter ones mislead)
 CONTRADICTION_PACKETS = 12  # enrolled-voice packets over a silent guest face that reset it
-TSE_CONTEXT_S = 1.5  # earlier raw audio given to BSRNN before an overlapped stretch
+TSE_CONTEXT_S = 1.5  # earlier raw audio before an overlapped stretch, unless the separator says
 TSE_TIMEOUT_S = 1.2  # ≈5× the measured 217 ms call; the core gives up at ≈1.12 s anyway
 VOICEPRINT_S = 1.5  # enrolled audio that makes the guest voiceprint usable
 ENROL_S = 3.0  # enrolled audio that makes the TSE enrolment (and ends enrolment)
@@ -480,9 +480,13 @@ class GateSession:
     # Target speaker extraction -----------------------------------------------------------------
 
     def _request_tse(self, request: TseRequest) -> None:
-        """Builds the BSRNN input now (the history moves on) and separates it off the loop."""
+        """Builds the separator's input now (the history moves on) and separates it off the loop.
+
+        The separator may name its own context length (MossFormer2: 1.04 s, for a 2 s window).
+        """
         import numpy as np
 
+        context_s = getattr(self.separator, "context_s", TSE_CONTEXT_S)
         try:
             history = list(self._history)
             n = len(request.packets)
@@ -491,7 +495,7 @@ class GateSession:
                 for i in range(len(history), n - 1, -1)
                 if all(a is b for a, b in zip(history[i - n : i], request.packets, strict=True))
             )
-            context = b"".join(history[: end - n])[-int(TSE_CONTEXT_S * SAMPLE_RATE) * 2 :]
+            context = b"".join(history[: end - n])[-int(context_s * SAMPLE_RATE) * 2 :]
             stretch = b"".join(request.packets)
             mix = np.frombuffer(context + stretch, dtype="<i2").astype(np.float32) / 32768.0
             enrolment = b"".join(self._enrolled)[-int(ENROL_S * SAMPLE_RATE) * 2 :]

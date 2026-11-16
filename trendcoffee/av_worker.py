@@ -22,6 +22,8 @@ sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
 GATE_LOG_DIR = ROOT / ".runtime/voice-gate"
 SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
+MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
+BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
 
 
 def voice_gate_mode():
@@ -38,6 +40,39 @@ def voice_gate_mode():
         flush=True,
     )
     return "fusion"
+
+
+def tse_choice():
+    """`TREND_TSE`: the gate's overlap separator, "mossformer2" (the default) or "bsrnn".
+
+    `TREND_TSE_MODEL` overrides the chosen separator's checkpoint. Any other value keeps
+    MossFormer2 and says so.
+    """
+    value = os.environ.get("TREND_TSE", "").strip()
+    if value in ("", "mossformer2", "bsrnn"):
+        return value or "mossformer2"
+    print(
+        f"[av_worker] TREND_TSE={value[:32]!r} is neither 'mossformer2' nor 'bsrnn'; "
+        "using mossformer2",
+        file=sys.stderr,
+        flush=True,
+    )
+    return "mossformer2"
+
+
+class SerialEmbedder:
+    """TitaNet for the separator, called on the embedding thread like every other embed.
+
+    TitaNet is not thread-safe and `EMBEDDING_EXECUTOR` serialises it; the separator runs on
+    the TSE thread, so its embeds queue there instead of running beside the gate's voice scores.
+    """
+
+    def __init__(self, embedder, executor):
+        self.embedder = embedder
+        self.executor = executor
+
+    def embed(self, pcm):
+        return self.executor.submit(self.embedder.embed, pcm).result()
 
 
 def configure_logging():
@@ -110,10 +145,18 @@ class Worker:
         else:
             self.diarizer = SortformerDiarizer(device=device)
         self.embedder = TitaNetEmbedder(device=device)
-        checkpoint = os.environ.get(
-            "TREND_TSE_MODEL", str(ROOT / ".runtime/models/bsrnn_spk_emb_100.ts")
-        )
-        self.separator = TseSeparator(checkpoint, device=device)
+        # Fusion's stream holds stretches up to BSRNN's 8 s window: it keeps BSRNN.
+        if self.mode == "gate" and tse_choice() == "mossformer2":
+            from audio.application.embedding import EMBEDDING_EXECUTOR
+            from audio.infrastructure.tse.mossformer2_separator import MossFormer2Separator
+
+            checkpoint = os.environ.get("TREND_TSE_MODEL", str(ROOT / MOSSFORMER2_MODEL))
+            self.separator = MossFormer2Separator(
+                checkpoint, SerialEmbedder(self.embedder, EMBEDDING_EXECUTOR), device=device
+            )
+        else:
+            checkpoint = os.environ.get("TREND_TSE_MODEL", str(ROOT / BSRNN_MODEL))
+            self.separator = TseSeparator(checkpoint, device=device)
         if self.mode == "gate":
             from .gate_session import tse_executor
 

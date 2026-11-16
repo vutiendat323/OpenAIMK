@@ -359,6 +359,49 @@ asyncio.run(run())
     assert report["separated_audio"] is True
 
 
+def test_the_separator_sets_its_own_context_length():
+    # MossFormer2 sees the newest 2 s: 1.04 s of context before the 0.96 s stretch.
+    report = _run(
+        """
+async def run():
+    faces = Faces()
+    s, outs, _ = session(faces)
+    s.separator.context_s = 1.04
+    await s.start()
+    raw = []
+    for i in range(38):
+        raw.append(packet(i + 1))
+        s.push_audio(raw[-1])
+    await until(lambda: s.gate.voiceprint_ready and s.gate.tse_ready and len(outs) >= 38)
+    faces.others_mouth = 0.8
+    raw.append(packet(0))
+    s.push_audio(raw[-1])
+    stretch = []
+    for i in range(12):
+        stretch.append(packet(1000 + 2 * i))
+        s.push_audio(stretch[-1])
+    await until(lambda: len(outs) >= 50)
+    await s.close()
+    call = s.separator.calls[0]
+    context = np.frombuffer(b''.join(raw), dtype='<i2')[-16640:]
+    expected = np.frombuffer(b''.join(stretch), dtype='<i2') // 2
+    report({
+        'mix_len': len(call['mix']),
+        'context_matches': bool(np.allclose(call['mix'][:16640] * 32768, context)),
+        'reasons': [reason for _, _, reason in outs[38:]],
+        'separated_audio': bool(np.array_equal(
+            np.frombuffer(b''.join(pcm for pcm, _, _ in outs[38:]), dtype='<i2'), expected)),
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["mix_len"] == 16640 + 12 * 1280
+    assert report["context_matches"] is True
+    assert report["reasons"] == ["separated"] * 12
+    assert report["separated_audio"] is True
+
+
 @pytest.mark.parametrize("failure", ["raises", "slow"])
 def test_a_failed_or_late_separation_releases_the_stretch_as_the_mix(failure):
     report = _run(
