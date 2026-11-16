@@ -10,13 +10,17 @@ are simply absent; an utterance keeps the phase it started in):
 
 - Rule 1, echo: while Trend plays only the guest's barge-in passes (high guest ASD, not Trend's
   voice and, with a voiceprint, a voice score that is not a reject).
-- Onset: each utterance is held until the first decisive evidence, at most `HOLD_MAX_PACKETS`
-  (0.48 s): a voice match or `confirm_packets` packets of high guest ASD with nobody else talking
-  release it; a voice reject or `_VETO_PACKETS` silent-face vetoes drop it. At the hold limit, or
-  when the phrase ends undecided, it is released if one held packet had high guest ASD and none a
-  veto, a voice reject or another face talking, otherwise dropped (`silenced_unconfirmed`). With a
-  voiceprint a pause of up to `PHRASE_GAP_PACKETS` waits with the held onset; before it, and after
-  a release, any pause ends the utterance.
+- Onset: each utterance is held until the first decisive evidence: a voice match or
+  `confirm_packets` packets of high guest ASD with nobody else talking release it; a voice reject
+  or `_VETO_PACKETS` silent-face vetoes drop it. The hold limit `HOLD_MAX_PACKETS` (0.48 s) counts
+  from the first held packet with evidence (a guest ASD value; for a barge-in with a voiceprint,
+  once its voice score exists). Before any evidence the onset waits as the old core did, the oldest
+  packet beyond `HOLD_WAIT_MAX_PACKETS` (1.9 s) leaving as `silenced_hold_limit`. At the hold
+  limit, or when the phrase ends undecided, it is released if one held packet had high guest ASD
+  and none a veto, a voice reject or another face talking, otherwise dropped
+  (`silenced_unconfirmed`). On a release a held packet Trend played over leaves only if it passes
+  rule 1, otherwise as `silenced_echo`. With a voiceprint a pause of up to `PHRASE_GAP_PACKETS`
+  waits with the held onset; before it, and after a release, any pause ends the utterance.
 - After the release every packet is checked on its own: a silent guest face, a voice reject (which
   ends the utterance) and a companion over a silent guest face are silence; a hidden guest passes
   only on a voice match.
@@ -351,10 +355,11 @@ class VoiceGate:
         else talking that rule 1 lets out (`_echo`): with a voiceprint, packets Trend played over
         count only once the onset has a voice score that is not a reject, so a barge-in waits for
         it (live lip test 16:56:57: lips over Trend's voice gave high ASD; echo safety outranks
-        barge-in delay), and without one they stay silence when the guest's words after Trend
-        stopped release the onset. Dropped on a voice reject or on `_VETO_PACKETS` consecutive
+        barge-in delay). The guest's words after Trend stopped may release the onset on ASD; each
+        packet Trend played over then leaves only if it passes rule 1 (`_barge_in_passes`),
+        otherwise as `silenced_echo`. Dropped on a voice reject or on `_VETO_PACKETS` consecutive
         silent-face vetoes. An overlap during the hold sends the held audio and the packet to
-        rules 5/6. The held packet after `HOLD_MAX_PACKETS` ends the wait (`_settle`).
+        rules 5/6. The wait ends as `_hold_limit` says (`_settle`).
         """
         matches = self._matches(s)
         rejects = self._rejects(s)
@@ -587,16 +592,24 @@ class VoiceGate:
         elif len(self._held) - first > HOLD_MAX_PACKETS:
             self._settle(outs, "kept_hold_limit")
 
+    def _barge_in_passes(self, h: Signals, scored: bool) -> bool:
+        """Rule 1 for a held packet Trend played over: high guest ASD, not Trend's voice and, with
+        a voiceprint, an onset voice score above `voice_reject`."""
+        return self._high_asd(h) and not self._trend(h) and (not self._known or scored)
+
     def _release(self, outs: list[Out], reason: str) -> None:
         """The held onset leaves from its first word. A held packet that fails the per-packet
-        checks leaves as silence: a pause, Trend's own voice (rule 1), a silent guest face, or a
-        companion over a guest face without high ASD or a voice match (rule 6). Packets of the
-        playback tail without a voice score leave with the onset, as in the old core: they count
-        as no evidence (`_echo`), but the release came from the guest's own words."""
+        checks leaves as silence: a pause, a packet Trend played over that fails rule 1
+        (`_barge_in_passes`), a silent guest face, or a companion over a guest face without high
+        ASD or a voice match (rule 6)."""
+        scored = any(
+            h.speech and h.guest_voice is not None and h.guest_voice > self.thresholds.voice_reject
+            for h in self._held
+        )
         for h in self._held:
             if not h.speech:  # a pause held inside the phrase
                 self._silence(outs, h, "silenced_no_voice")
-            elif self._trend(h):
+            elif h.playing and not self._barge_in_passes(h, scored):
                 self._silence(outs, h, "silenced_echo")
             elif h.others_talking and not (self._high_asd(h) or self._matches(h)):
                 self._silence(outs, h, "silenced_overlap")

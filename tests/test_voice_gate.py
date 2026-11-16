@@ -839,23 +839,23 @@ def test_after_a_barge_in_the_guests_uncertain_voice_still_passes_while_trend_pl
 def test_an_onset_that_starts_while_trend_plays_is_released_by_the_words_after_it():
     # Live 16:57:59: the onset began in Trend's playback tail and was released on ASD alone.
     # Since 2026-11-16 the guest's words after Trend stopped release it on ASD like any onset;
-    # the unscored tail packets are no evidence but leave with it (as in the old core), except
-    # Trend's own voice.
+    # each packet Trend played over passes only rule 1 (high ASD, not Trend's voice and, with a
+    # voiceprint, an onset voice score above the reject).
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    onset = [lips(0, playing=True), lips(1, playing=True, trend_voice=0.9)]
+    onset = [lips(0, playing=True, trend_voice=0.3), lips(1, playing=True, trend_voice=0.9)]
     assert run(gate, onset) == []
     assert gate.step(lips(2)) == []  # one confirmation: the tail does not count
     outs = gate.step(lips(3))
     assert [(o.accepted, o.reason) for o in outs] == [
-        (True, "kept_asd"),
-        (False, "silenced_echo"),
+        (False, "silenced_echo"),  # no voice score yet
+        (False, "silenced_echo"),  # Trend's voice
         (True, "kept_asd"),
         (True, "kept_asd"),
     ]
-    onset = [lips(0, playing=True), lips(1, playing=True)]
-    scored = VoiceGate()  # with a voice score that is not a reject the tail leaves too
+    onset = [lips(0, playing=True, trend_voice=0.3), lips(1, playing=True, trend_voice=0.3)]
+    scored = VoiceGate()  # with a voice score that is not a reject the tail passes rule 1
     scored.reset(7)
     ready(scored)
     run(scored, onset)
@@ -867,6 +867,39 @@ def test_an_onset_that_starts_while_trend_plays_is_released_by_the_words_after_i
     run(rejected, onset)
     outs = rejected.step(lips(2, voice=0.2))
     assert not any(o.accepted for o in outs) and len(outs) == 3
+
+
+def test_an_unscored_playback_tail_without_high_asd_stays_echo():
+    # Review probe 2026-11-16: 1.6 s of Trend's playback left with the guest's words after it.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    tail = [sig(i, guest_asd=0.5, playing=True) for i in range(20)]
+    words = [sig(20 + i, guest_asd=0.9) for i in range(2)]
+    outs = by_packet(run(gate, [*tail, *words]))
+    assert [outs[i].reason for i in range(20)] == ["silenced_echo"] * 20
+    assert outs[20].accepted and outs[21].accepted
+
+
+def test_a_playback_tail_without_asd_or_with_a_low_trend_score_stays_echo():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    tail = [sig(i, guest_asd=a, trend_voice=0.6, playing=True) for i, a in enumerate((None, 0.4))]
+    words = [sig(2 + i, guest_asd=0.9, guest_voice=0.5) for i in range(2)]
+    outs = by_packet(run(gate, [*tail, *words]))
+    assert [outs[i].reason for i in (0, 1)] == ["silenced_echo"] * 2
+    assert outs[2].accepted and outs[3].accepted
+
+
+def test_a_scored_playback_tail_with_high_asd_is_released():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    tail = [sig(i, guest_asd=0.95, trend_voice=0.3, playing=True) for i in range(2)]
+    words = [sig(2, guest_asd=0.9, guest_voice=0.4), sig(3, guest_asd=0.9)]
+    outs = by_packet(run(gate, [*tail, *words]))
+    assert all(outs[i].accepted for i in range(4))
 
 
 def test_without_a_voiceprint_a_barge_in_still_passes_on_asd():
