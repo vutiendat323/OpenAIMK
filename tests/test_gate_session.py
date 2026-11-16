@@ -784,35 +784,10 @@ def stepper(s, faces):
 """
 
 
-def test_a_lip_sync_window_reaching_before_the_phrase_is_not_its_score():
-    # 2026-11-13 logs: lip-sync cuts sat right after pauses; the 1.52 s window still held the
-    # sound before the phrase, so the guest's own first words scored low (18:01:53, voice 0.59).
-    report = _run(
-        STEPPER
-        + """
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    await s.start()
-    step, seen, enrol = stepper(s, faces)
-    a = [await step(3000) for _ in range(24)]  # phrase A, 1.92 s
-    for _ in range(5):
-        await step(0)  # a pause longer than a phrase gap (4 packets)
-    b = [await step(3000) for _ in range(24)]  # phrase B
-    await s.close()
-    report({'a': a, 'b': b, 'enrol_b0': enrol[29]})
-
-asyncio.run(run())
-"""
-    )
-    # A window is the phrase's score only once it lies inside the phrase (19 packets).
-    assert report["a"][:18] == [None] * 18 and report["a"][18:] == [1.0] * 6
-    assert report["b"][:18] == [None] * 18 and report["b"][18:] == [1.0] * 6
-    # Enrolment keeps the earlier rule (VAD speech share only): the voiceprint forms as fast.
-    assert report["enrol_b0"] == 1.0
-
-
-def test_after_trend_stops_a_window_holding_its_echo_is_not_the_guests_score():
+def test_a_lip_sync_window_reaching_into_trends_playback_still_scores_enrolment_only():
+    # The gate core reads the lip-sync score only to enrol the voiceprint (`may_enroll`), so the
+    # session scores a fresh window with enough speech whatever the phrase onset or the end of
+    # Trend's playback inside it; only freshness and the speech share make it no score.
     report = _run(
         STEPPER
         + """
@@ -822,45 +797,34 @@ async def run():
     await s.start()
     step, seen, enrol = stepper(s, faces)
     trend = [await step(3000, playing=True) for _ in range(24)]  # Trend speaking: echo is speech
-    guest = [await step(3000) for _ in range(24)]  # the guest answers right after
-    await s.close()
-    report({'trend': trend, 'guest': guest})
-
-asyncio.run(run())
-"""
-    )
-    assert report["trend"] == [1.0] * 24  # during playback (barge-in) nothing changes
-    assert report["guest"][:18] == [None] * 18 and report["guest"][18:] == [1.0] * 6
-
-
-def test_a_high_score_from_a_window_holding_other_sound_still_confirms_the_guest():
-    # Live 19:11:37 (2026-11-13): after Trend spoke the guest's own phrase scored 2.5-8.3, but the
-    # window still held Trend's echo, so the phrase had no score. During the ASD distrust started
-    # while Trend spoke, an onset needs its own score >= 2.5: 22 packets of clear guest speech were
-    # held and cut as silenced_uncertain. Other sound in the window can only lower a score, so
-    # only a low score from such a window is not evidence.
-    report = _run(
-        STEPPER
-        + """
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    await s.start()
-    step, seen, enrol = stepper(s, faces)
-    for _ in range(24):
-        await step(3000, playing=True)
-    high = [await step(3000, confidence=4.0) for _ in range(6)]  # the guest answers, lips match
+    guest = [await step(3000, confidence=4.0) for _ in range(24)]  # the guest answers at once
     for _ in range(5):
+        await step(0)  # a pause longer than a phrase gap (4 packets)
+    after_pause = [await step(3000, confidence=2.0) for _ in range(6)]  # a new phrase
+    # A window ending after the packet or more than SYNC_FRESH_S before it is no score.
+    spans = []
+    for end_offset in (0.2, -0.7):
+        start = 1000.0 + 0.08 * 60
+        faces.sync = (start + 0.08 + end_offset, 4.0)
+        await s._step(packet(3000), AudioSpan(start, start + 0.08, 's1'), 0.0, False)
+        spans.append(seen[-1])
+    # A window of mostly pause (speech share below 70 %) is no score, but is still logged.
+    for _ in range(20):
         await step(0)
-    low = [await step(3000, confidence=1.0) for _ in range(6)]  # a low score in a mixed window
+    quiet = await step(0, confidence=3.0)
     await s.close()
-    report({'high': high, 'low': low})
+    report({'trend': trend, 'guest': guest, 'after_pause': after_pause, 'enrol': enrol,
+            'seen': seen, 'spans': spans, 'quiet': quiet})
 
 asyncio.run(run())
 """
     )
-    assert report["high"] == [4.0] * 6
-    assert report["low"] == [None] * 6
+    assert report["trend"] == [1.0] * 24  # playback does not change the score
+    assert report["guest"] == [4.0] * 24  # no phrase-onset or playback-end rule
+    assert report["after_pause"] == [2.0] * 6
+    assert report["spans"] == [None, None]
+    assert report["quiet"] is None
+    assert report["enrol"][: len(report["seen"])] == report["seen"]  # one score for both
 
 
 def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
