@@ -59,6 +59,7 @@ PACKET_S = 0.08
 # At most 0.48 s of an undecided onset is held (was 1.9 s; 2026-11-14 logs: 28 % of kept packets
 # reached Codex late, p90 0.5 s, and 14 % of speech packets were dropped unconfirmed).
 HOLD_MAX_PACKETS = 6
+HOLD_WAIT_MAX_PACKETS = 24  # no evidence yet: wait as long as the old core did (1.9 s)
 TSE_HOP_PACKETS = 12  # ≈1.0 s per separation request
 TSE_MAX_WAIT_PACKETS = 14  # packets queued behind an unanswered request before it counts as failed
 PHRASE_GAP_PACKETS = 4  # pause (≤0.32 s) that does not end a phrase: VAD cuts sentences into runs
@@ -570,19 +571,32 @@ class VoiceGate:
         self._close_stretch()  # a held packet is not overlap: an open stretch is over
         self._held.append(s)
 
+    def _evidence(self, h: Signals) -> bool:
+        """A held packet the onset can be decided on: speech with a guest ASD value that rule 1
+        lets out (a barge-in with a voiceprint has none before its voice score)."""
+        return h.speech and h.guest_asd is not None and not self._echo(h)
+
     def _hold_limit(self, outs: list[Out]) -> None:
-        if len(self._held) > HOLD_MAX_PACKETS:
+        """`HOLD_MAX_PACKETS` count from the first held packet with evidence; before any, the onset
+        waits as the old core did (controller ruling 2026-11-16: no case worse than before), the
+        oldest packet beyond `HOLD_WAIT_MAX_PACKETS` leaving as silence."""
+        first = next((i for i, h in enumerate(self._held) if self._evidence(h)), None)
+        if first is None:
+            if len(self._held) > HOLD_WAIT_MAX_PACKETS:
+                self._silence(outs, self._held.popleft(), "silenced_hold_limit")
+        elif len(self._held) - first > HOLD_MAX_PACKETS:
             self._settle(outs, "kept_hold_limit")
 
     def _release(self, outs: list[Out], reason: str) -> None:
         """The held onset leaves from its first word. A held packet that fails the per-packet
-        checks leaves as silence: a pause, echo (rule 1, `_echo`), a silent guest face, or a
-        companion over a guest face without high ASD or a voice match (rule 6)."""
-        echo = [self._echo(h) for h in self._held]
-        for h, is_echo in zip(self._held, echo, strict=True):
+        checks leaves as silence: a pause, Trend's own voice (rule 1), a silent guest face, or a
+        companion over a guest face without high ASD or a voice match (rule 6). Packets of the
+        playback tail without a voice score leave with the onset, as in the old core: they count
+        as no evidence (`_echo`), but the release came from the guest's own words."""
+        for h in self._held:
             if not h.speech:  # a pause held inside the phrase
                 self._silence(outs, h, "silenced_no_voice")
-            elif is_echo:
+            elif self._trend(h):
                 self._silence(outs, h, "silenced_echo")
             elif h.others_talking and not (self._high_asd(h) or self._matches(h)):
                 self._silence(outs, h, "silenced_overlap")

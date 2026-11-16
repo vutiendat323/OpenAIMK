@@ -2,6 +2,7 @@ import pytest
 
 from trendcoffee.voice_gate import (
     HOLD_MAX_PACKETS,
+    HOLD_WAIT_MAX_PACKETS,
     PACKET_BYTES,
     PHRASE_GAP_PACKETS,
     TSE_HOP_PACKETS,
@@ -820,12 +821,9 @@ def test_while_trend_plays_lip_movement_over_another_voice_is_dropped():
     gate.reset(7)
     ready(gate)
     outs = run(gate, [*(lips(i, playing=True) for i in range(12)), lips(12, 0.05, playing=True)])
-    # no score by the hold limit: that onset is dropped; the next one meets the voice reject
+    # the barge-in onset waits for its voice score (no 0.48 s limit without evidence)
     assert [round(o.t / 0.08) for o in outs] == list(range(13))
-    assert [o.reason for o in outs] == ["silenced_unconfirmed"] * (HOLD_MAX_PACKETS + 1) + [
-        "silenced_echo"
-    ] * (12 - HOLD_MAX_PACKETS)
-    assert not any(o.accepted for o in outs)
+    assert [o.reason for o in outs] == ["silenced_echo"] * 13
 
 
 def test_after_a_barge_in_the_guests_uncertain_voice_still_passes_while_trend_plays():
@@ -838,20 +836,25 @@ def test_after_a_barge_in_the_guests_uncertain_voice_still_passes_while_trend_pl
     assert gate.step(lips(2, 0.2, playing=True))[0].reason == "silenced_echo"
 
 
-def test_an_onset_that_starts_while_trend_plays_keeps_its_unscored_tail_silent():
+def test_an_onset_that_starts_while_trend_plays_is_released_by_the_words_after_it():
     # Live 16:57:59: the onset began in Trend's playback tail and was released on ASD alone.
-    # Since 2026-11-16 the guest's words after Trend stopped pass on ASD like any onset; the
-    # packets Trend played over stay silence while the onset has no voice score.
+    # Since 2026-11-16 the guest's words after Trend stopped release it on ASD like any onset;
+    # the unscored tail packets are no evidence but leave with it (as in the old core), except
+    # Trend's own voice.
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    onset = [lips(0, playing=True), lips(1, playing=True)]
+    onset = [lips(0, playing=True), lips(1, playing=True, trend_voice=0.9)]
     assert run(gate, onset) == []
-    assert gate.step(lips(2)) == []  # one confirmation that may leave
+    assert gate.step(lips(2)) == []  # one confirmation: the tail does not count
     outs = gate.step(lips(3))
-    assert [(o.accepted, o.reason) for o in outs] == [(False, "silenced_echo")] * 2 + [
-        (True, "kept_asd")
-    ] * 2
+    assert [(o.accepted, o.reason) for o in outs] == [
+        (True, "kept_asd"),
+        (False, "silenced_echo"),
+        (True, "kept_asd"),
+        (True, "kept_asd"),
+    ]
+    onset = [lips(0, playing=True), lips(1, playing=True)]
     scored = VoiceGate()  # with a voice score that is not a reject the tail leaves too
     scored.reset(7)
     ready(scored)
@@ -1059,6 +1062,43 @@ def test_a_barge_in_onset_still_waits_for_a_voice_score_with_a_voiceprint():
     assert run(gate, [sig(i, **play) for i in range(3)]) == []
     outs = gate.step(sig(3, guest_voice=0.4, **play))
     assert [(o.pcm, o.reason) for o in outs] == [(pcm(i), "kept_barge_in") for i in range(4)]
+
+
+# Controller ruling 2026-11-16: the 0.48 s limit counts from the first held packet with evidence
+# (a guest ASD value; for a barge-in with a voiceprint, its voice score). Without evidence the onset
+# waits as the old core did, at most `HOLD_WAIT_MAX_PACKETS`, the oldest leaving as hold limit.
+
+
+def test_a_phrase_start_without_asd_waits_and_is_released_when_asd_arrives():
+    gate = VoiceGate()
+    gate.reset(7)
+    script = [sig(i, guest_asd=None) for i in range(9)] + [
+        sig(9 + i, guest_asd=0.9) for i in (0, 1)
+    ]
+    outs = by_packet(run(gate, script))
+    assert sorted(outs) == list(range(11)) and all(o.accepted for o in outs.values())
+
+
+def test_a_phrase_start_without_asd_keeps_the_newest_1_9_s():
+    gate = VoiceGate()
+    gate.reset(7)
+    script = [sig(i, guest_asd=None) for i in range(30)] + [
+        sig(30 + i, guest_asd=0.9) for i in (0, 1)
+    ]
+    outs = by_packet(run(gate, script))
+    assert HOLD_WAIT_MAX_PACKETS == 24  # 1.9 s, as the old core held
+    assert [outs[i].reason for i in range(6)] == ["silenced_hold_limit"] * 6
+    assert all(outs[i].accepted for i in range(6, 32))
+
+
+def test_a_barge_in_onset_with_a_voiceprint_waits_for_its_score_beyond_0_48_s():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    play = dict(guest_asd=0.9, trend_voice=0.3, playing=True)
+    assert run(gate, [sig(i, **play) for i in range(10)]) == []
+    outs = gate.step(sig(10, guest_voice=0.4, **play))
+    assert [(o.pcm, o.reason) for o in outs] == [(pcm(i), "kept_barge_in") for i in range(11)]
 
 
 def test_no_decision_reads_the_lip_sync_score():
