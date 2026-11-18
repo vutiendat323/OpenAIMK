@@ -26,7 +26,6 @@ export function PaymentQr({
   variant = 'default',
   card,
   fulfillment,
-  tableLabel,
 }: {
   token: string
   orderId?: string
@@ -34,7 +33,6 @@ export function PaymentQr({
   variant?: 'default' | 'checkout'
   card?: number
   fulfillment?: Fulfillment
-  tableLabel?: string | null
 }) {
   const { t } = usePreferences()
   const [payment, setPayment] = useState<Payment | null>(initialPayment || null)
@@ -87,7 +85,7 @@ export function PaymentQr({
     : null
   const status = payment?.status === 'pending' && remaining === 0 ? 'expired' : payment?.status
   const pickupCard = shownCard(card, payment, status ?? '')
-  const place = orderPlace(fulfillment, tableLabel, t)
+  const place = orderPlace(fulfillment, t)
   return (
     <section
       className={`payment-qr${status === 'order_required' ? ' payment-qr-empty' : ''}`}

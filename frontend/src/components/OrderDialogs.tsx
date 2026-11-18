@@ -166,7 +166,6 @@ export function CheckoutResult({
           variant="checkout"
           card={order.vibrating_card}
           fulfillment={order.fulfillment}
-          tableLabel={order.table_label}
         />
       )}
       <section className="checkout-result-details" aria-labelledby="checkout-summary-title">

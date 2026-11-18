@@ -42,7 +42,8 @@ def guest_situation(cart, fulfillment="", table_label="", order=None, paid=False
             for line in cart
         )
         where = (
-            "at the table" + (f" {table_label}" if table_label else "")
+            # Never the table number: Codex would say it, and the guest sits anywhere.
+            "at the table"
             if fulfillment == "at_table"
             else "takeaway"
             if fulfillment == "takeaway"
