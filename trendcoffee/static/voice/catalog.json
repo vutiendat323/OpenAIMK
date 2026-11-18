@@ -18,6 +18,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "cfa64aa5529f71fe7e9701ca8f8eec27a39ebbdbba9caff3664a1b40b2b4c8dc",
         "seconds": 2.62
+      },
+      "invite": {
+        "voice": null,
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "9c2e77ab85c96d0c3c6666cd8ef78f033f78c03c023c431d1e23b72947f95314",
+        "seconds": 3.94
       }
     },
     "maple": {
@@ -38,6 +47,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "680203205719302a1acd0f03b3d0f1b8851dad32432a57d3a918dd966deb01c1",
         "seconds": 3.02
+      },
+      "invite": {
+        "voice": "maple",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "e4d5ba486f9ee1cf4d43b48bf1809652f88b70c3f338a8121d9794203fbaee05",
+        "seconds": 4.34
       }
     },
     "rio": {
@@ -58,6 +76,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "0fe7578b0041a27110c7314f8e15cb5df8a50a77feee58a481da37a756f64bb5",
         "seconds": 2.92
+      },
+      "invite": {
+        "voice": "rio",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "12a3a8d3d1c5ba85aa3447cda88a356ca95c7374acdbbab94adabf2280964a1e",
+        "seconds": 4.18
       }
     },
     "cove": {
@@ -78,6 +105,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "79989379ff35f8e63f011f5536fdd297df520dbe900fb8bb721e7b2a87e7b457",
         "seconds": 2.32
+      },
+      "invite": {
+        "voice": "cove",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "505433c77f597f3b2615cad6f8cfb5bd7e77284512b44bd4c58bbac4c2e4a082",
+        "seconds": 3.92
       }
     },
     "juniper": {
@@ -98,6 +134,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "70ef8e1746e711a9c67c8bdba176830da8863f9611f9afd5de57d805d1e7cae5",
         "seconds": 2.14
+      },
+      "invite": {
+        "voice": "juniper",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "e9faf8a8bae4b00592a0ec8c310cacb97dcfc2f09eb4bfb1b675ca4b78b26a84",
+        "seconds": 4.16
       }
     },
     "spruce": {
@@ -118,6 +163,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "2ee9d4b431c3e7451bbe517cdbdeaec46e30791636e7967e4a3ddbdfdc293be4",
         "seconds": 3.04
+      },
+      "invite": {
+        "voice": "spruce",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "395b8c28b78d445183c391b85299f009a2a104d8732785768a2307b3aee23607",
+        "seconds": 4.18
       }
     },
     "ember": {
@@ -138,6 +192,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "b2e8cc7cdfaf8b6f292ebcec31be19a2060650472fc6c75e425dd4d43a24a9fb",
         "seconds": 2.8
+      },
+      "invite": {
+        "voice": "ember",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "4612da49c14719ddcff164f1ee7e60a27055f93445cecc487fe5a3db025a02be",
+        "seconds": 4.3
       }
     },
     "vale": {
@@ -158,6 +221,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "f434c37bc49e3ce35b0c5f809603dfe641df4e817d97188e39336e0b8a47aef7",
         "seconds": 2.64
+      },
+      "invite": {
+        "voice": "vale",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "a16040e92b601970a935bde41880d52af017d47e2cbd8c6a7c6e9dcc7dc5b2aa",
+        "seconds": 4.14
       }
     },
     "breeze": {
@@ -178,6 +250,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "5cf2b74371705ad97e5ff2a6bd0f7c508f1261a31e71de4db006ecfa52245c62",
         "seconds": 2.32
+      },
+      "invite": {
+        "voice": "breeze",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "e89b66dbcfb49b9543b2366aa57a37e168b7ef1f880b565d7f1ca0fc5c8db6c0",
+        "seconds": 4.04
       }
     },
     "arbor": {
@@ -198,6 +279,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "7f3100ed3b2ea5b45fcefdd55352bd7fa85ee2218071d8c2f52a6c9c3e38e556",
         "seconds": 3.1
+      },
+      "invite": {
+        "voice": "arbor",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "2dac90299d371952e88fcf8d3056029dd0c17863b28769e5537d78711280f0b3",
+        "seconds": 4.28
       }
     },
     "sol": {
@@ -218,6 +308,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "51e0c5ae5bc03be9f69952929985f7942a6ff2ea677db1a5bb4d86b6ddb9a0ec",
         "seconds": 2.68
+      },
+      "invite": {
+        "voice": "sol",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "b08d0fe322ab43e4a9511ed1adf583cc39c3d8b2d23d16acff710cd16236dbcf",
+        "seconds": 4.32
       }
     },
     "aube": {
@@ -238,6 +337,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "a425f7c170adad7dac2f6a923750b3ce2ba98ea040920b9b92e1032dc27f8443",
         "seconds": 2.94
+      },
+      "invite": {
+        "voice": "aube",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "76ed8d1cb8e1c55c8ed4ed935aa64f06efd976d2403c96249b4991f25d45fb69",
+        "seconds": 4.3
       }
     },
     "bubbie": {
@@ -258,6 +366,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "5a912b5cda9c996d76fd21a9e7f29fb275e7145cb84479fef4fa5da93cada950",
         "seconds": 2.96
+      },
+      "invite": {
+        "voice": "bubbie",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "9e09820dc270aa1eb3b387515dd62024dc158911a6832eccc1d93227b03825fc",
+        "seconds": 4.6
       }
     },
     "haetsal": {
@@ -278,6 +395,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "057c128cb815d4db6b4f37c35042ad664bf451840ad9c2ef652c69747aee942f",
         "seconds": 3.12
+      },
+      "invite": {
+        "voice": "haetsal",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "6ad165079ac2846abae32b2f6d6e6cc68e28bee7cffb53f78aba7deaf7a5dddd",
+        "seconds": 4.3
       }
     },
     "hanul": {
@@ -298,6 +424,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "9962979535ea82665ab7577fd0664807811763d23ee8fa673538366f2bdcdadf",
         "seconds": 2.7
+      },
+      "invite": {
+        "voice": "hanul",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "873125942ae717c151ac9b1f54cc21925701fb7d0678c1269d6ff7c9b5780b9f",
+        "seconds": 3.64
       }
     },
     "himari": {
@@ -318,6 +453,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "3445115f65b306debfa5d840beb17d28a440f3cc5bc4b0de78e54558de015f2b",
         "seconds": 2.72
+      },
+      "invite": {
+        "voice": "himari",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "6cea1dc5d42f6d92e4c67c7bbd267e6ebc6bbb3d301a871481018b621e5d3e04",
+        "seconds": 4.66
       }
     },
     "leher": {
@@ -338,6 +482,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "9546436812ccfa493e34eb13ee2f5d4c26badc1011e5dd2ef83ed78214202759",
         "seconds": 2.32
+      },
+      "invite": {
+        "voice": "leher",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": " Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "0c8269a2541f1f5fe01fc7a93e4839dc5846a50e8fe13f1caad5bf7db4c31de4",
+        "seconds": 3.76
       }
     },
     "miko": {
@@ -358,6 +511,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "312c518c4d33d1aaf240c4b91f0a14c35ac4553f8d1ecd2bac2dfc8b29b3e42d",
         "seconds": 2.62
+      },
+      "invite": {
+        "voice": "miko",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "be840ae60af13cf32e54346b0304c35ba9e0d852167d76f858137f03d4cf3a02",
+        "seconds": 4.04
       }
     },
     "neer": {
@@ -378,6 +540,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "2325ccc646dcb0aa13d7534a558f113388c7f5048eb7f54980351c737b267999",
         "seconds": 2.72
+      },
+      "invite": {
+        "voice": "neer",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "bf715bf0678688fb7fc3ceeb50006340de717efe007f223648875096812a0c35",
+        "seconds": 3.72
       }
     },
     "porto": {},
@@ -399,6 +570,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "3edf000ed967bb80115dc378766c89550fe9504bf171a685ca711151c306515d",
         "seconds": 2.5
+      },
+      "invite": {
+        "voice": "rindo",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "04f1a39289535cc44454ff886d10b26bee254bc4d77245b3cddc8dcec43c167b",
+        "seconds": 3.94
       }
     },
     "rivage": {
@@ -419,6 +599,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "8aa8e573450dbba61c16b78a60f1a2483015754f2ab198b83285c5d3331db3eb",
         "seconds": 2.7
+      },
+      "invite": {
+        "voice": "rivage",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "d8935b2430873fea2d5097626b6bd1c514a3cc6d85d56780363634f5fc84f5c8",
+        "seconds": 4.1
       }
     },
     "selva": {},
@@ -440,6 +629,15 @@
         "native_transcript": " Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "83da69688fc1f849cf03ae3fe4fa69c901d44c636d8563c420375c0aae9a8396",
         "seconds": 3.14
+      },
+      "invite": {
+        "voice": "sonna",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "94138c0c14695d0f78a6132d2b0be726f1d2226e01571a931f229bc240853520",
+        "seconds": 3.86
       }
     },
     "tinta": {
@@ -460,6 +658,15 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "6531a393e6f4d3273d0b64d7fab4b1e9ca5b5a13ce426613f1316ebb8b5701db",
         "seconds": 2.94
+      },
+      "invite": {
+        "voice": "tinta",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "4c44dcdbd03994b29bf2bf62eae04feb27b0f036dbb4be6c4c89ac9ec1830d24",
+        "seconds": 3.92
       }
     },
     "viola": {
@@ -480,10 +687,19 @@
         "native_transcript": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
         "sha256": "50fc99c62f2843604600669498a6093b59098ac4451f57b0ee622ac926b2ef03",
         "seconds": 3.3
+      },
+      "invite": {
+        "voice": "viola",
+        "version": "v3",
+        "text": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "native_transcript": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
+        "sha256": "2a6e1db908466dbe8433814ae2903435bd60ab864ceba861d0eae465c016f7b5",
+        "seconds": 3.64
       }
     }
   },
-  "renderer": "codex-cli 0.163.0",
+  "renderer": "codex-cli 0.169.0",
   "native_catalog": [
     "juniper",
     "maple",
@@ -513,12 +729,11 @@
   ],
   "unavailable": {
     "porto": {
-      "code": "forbidden",
-      "reason": "Voice session access denied."
+      "reason": "TimeoutError: "
     },
     "selva": {
-      "code": "forbidden",
-      "reason": "Voice session access denied."
+      "reason": "TimeoutError: "
     }
-  }
+  },
+  "optional_missing": {}
 }

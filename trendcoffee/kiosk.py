@@ -37,6 +37,7 @@ from .claim_guard import (
     wrong_card_note,
 )
 from .codex_voice import CodexVoice
+from .invite import InvitePolicy
 from .kiosk_timing import KioskTiming
 from .service import ServiceError, normalize
 from .session_notices import (
@@ -60,7 +61,12 @@ SPEECH_RMS = 300  # 16-bit RMS, about -41 dBFS: quieter than this is not usable 
 BOUNDARY_TEXT = {
     "greeting": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
     "goodbye": "Tạm biệt bạn, hẹn gặp lại tại Trend Coffee.",
+    # Said to a person who faces the kiosk at 1.2-2.0 m; it never opens a session (invite.py).
+    "invite": "Bạn ơi, ghé Trend chọn món yêu thích nhé!",
 }
+# A voice is selectable with these clips; a voice without the invite just never says it.
+REQUIRED_CLIPS = ("greeting", "goodbye")
+INVITE_OPENING_GRACE = 2.0  # seconds with no invite after a session, or someone waiting for one
 
 
 SPEAKER_STOP_DELAY = 0.15
@@ -516,6 +522,8 @@ class InteractionHost:
         self.last_audio_at = 0
         self.clock, self.wall = clock, wall
         self.policy = PresencePolicy(**self._presence_limits())
+        self.invite = InvitePolicy()
+        self.invite_wait_until = float("-inf")  # no invite before this clock time (see _invite)
         self.generation = 0
         self.thread_id = None
         self.session_wall = 0.0  # wall time the current guest session began
@@ -567,7 +575,7 @@ class InteractionHost:
             return [
                 voice
                 for voice in await self.codex.list_voices()
-                if all((VOICE_CLIPS / voice / f"{kind}.wav").is_file() for kind in BOUNDARY_TEXT)
+                if all((VOICE_CLIPS / voice / f"{kind}.wav").is_file() for kind in REQUIRED_CLIPS)
             ]
         except Exception as exc:
             raise KioskError("voice_options_unavailable", 503) from exc
@@ -2172,6 +2180,39 @@ class InteractionHost:
         elif result == "leave" and self.active:
             await self.end("customer_left")
         await self._follow_owner()
+        await self._invite(event)
+
+    async def _invite(self, event):
+        """Trend invites a person who faces the kiosk from 1.2-2.0 m; no session is opened.
+
+        Never while a session runs or starts, while someone waits to open one, or without a
+        speaker; a failure here must not stop the camera loop that calls it."""
+        now = self.clock()
+        if (
+            self.active
+            or (self.start_task is not None and not self.start_task.done())
+            or self.policy.candidate is not None
+        ):
+            # One frame of someone waiting to open a session reading just past 0.6 m clears the
+            # candidate: keep the invite back a little after the last frame that was busy.
+            self.invite_wait_until = now + INVITE_OPENING_GRACE
+        busy = now < self.invite_wait_until or not self._speaker_ready()
+        invited = self.invite.observe(event, now, self.wall(), busy=busy)
+        if invited is None:
+            return
+        track, distance = invited
+        try:
+            announcement = boundary_speech("invite", self.voice)
+        except (OSError, KeyError):
+            # A voice without its clip (porto, selva): quiet for a minute, one line in the log.
+            self.invite.hold(self.clock())
+            logging.getLogger(__name__).warning("No invite clip for voice %s", self.voice)
+            return
+        logging.getLogger(__name__).warning(
+            "Kiosk invited track %s at %.2f m at %s", track, distance, time.strftime("%H:%M:%S")
+        )
+        self.audio_metrics["invites"] = self.audio_metrics.get("invites", 0) + 1
+        self._announce(announcement)
 
     async def _follow_owner(self):
         """Tell the voice worker the guest's track when presence finds or re-acquires them.
@@ -2389,6 +2430,8 @@ class InteractionHost:
             if self.recovery_task and self.recovery_task != asyncio.current_task():
                 self.recovery_task.cancel()
             self.generation += 1
+            # The guest walking away is not a passer-by: no invite to them, and none for a minute.
+            self.invite.hold(self.clock(), self.policy.track_id)
             self.policy.reset(block=reason in ("next_guest", "idle", "time_limit"))
             self.apply_timing()
             thread, self.thread_id = self.thread_id, None

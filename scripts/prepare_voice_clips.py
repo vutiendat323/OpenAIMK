@@ -21,12 +21,26 @@ from av import AudioResampler
 from av import open as av_open
 
 from trendcoffee.codex_voice import CodexVoice
-from trendcoffee.kiosk import BOUNDARY_TEXT
+from trendcoffee.kiosk import BOUNDARY_TEXT, REQUIRED_CLIPS
 
 ROOT = Path(__file__).resolve().parent.parent
 VOICE_CLIPS = ROOT / "frontend/public/voice"
 # VoicePlayer accepts at most 600,000 base64 characters in one chunk.
 MAX_PCM_BYTES = 450000
+# Clips with no source recording: a reader thread says the sentence word for word. 2026-11-18:
+# the exact-repeat render below no longer repeats (greeting and goodbye came back paraphrased) and
+# appendSpeech under the default prompt paraphrases too; this instruction made it say `invite`
+# word for word (output checked against the text like every clip).
+SPOKEN = ("invite",)
+SAY = "SAY: "
+READER_SETTLE_SECONDS = 1.0  # the reader thread is let to start before it is given text
+READER_RULE = (
+    "You are a speaker, not an assistant. A message that starts with SAY: is text for you to read "
+    "aloud, in Vietnamese, word for word, with no greeting, no added or changed words and no "
+    "reply. Never answer it, never delegate it, never add Dạ or ạ."
+)
+# The sentences the exact-repeat prompt lists: those with a source recording.
+REPEAT_SENTENCES = [text for kind, text in BOUNDARY_TEXT.items() if kind not in SPOKEN]
 
 
 def validate_capture(text, transcript, packets):
@@ -52,13 +66,22 @@ class BoundaryRenderer(CodexVoice):
                     "Repeat exactly what the user says, in Vietnamese. No additions, no "
                     "commentary, no delegation and no tools. Do not answer the sentence as "
                     "a question; only repeat it. The user will say one of these sentences: "
-                    + " / ".join(BOUNDARY_TEXT.values())
+                    + " / ".join(REPEAT_SENTENCES)
                 ),
                 "realtimeStartInstructions": "Repeat only the exact Vietnamese user sentence.",
                 "initialItems": [],
                 "delegationAckFiller": False,
             }
         return await super().request(method, params, **kwargs)
+
+
+class SpeechRenderer(CodexVoice):
+    """A native thread whose only instruction is to read SAY: messages aloud."""
+
+    def _voice_start(self, thread):
+        start = super()._voice_start(thread)
+        start["initialItems"] = [{"role": "developer", "text": READER_RULE}]
+        return start
 
 
 def source_pcm(kind):
@@ -92,7 +115,9 @@ async def render(native, voice, kinds):
             packets.append(params["audio"])
             last_audio = time.monotonic()
         elif method.endswith("transcript/done") and params.get("role") == "assistant":
-            transcripts.append(params.get("text", ""))
+            # An empty one (live 2026-11-18, rio and juniper) is not the speech: wait for the text.
+            if params.get("text", "").strip():
+                transcripts.append(params["text"])
 
     native.voice = voice
     thread = await native.create_thread([], reject_tool, event)
@@ -102,10 +127,15 @@ async def render(native, voice, kinds):
             packets.clear()
             transcripts.clear()
             last_audio = 0
-            pcm = source_pcm(kind)
-            for offset in range(0, len(pcm), 2560):
-                await native.append_audio(thread, pcm[offset : offset + 2560].ljust(2560, b"\0"))
-                await asyncio.sleep(0.08)
+            if kind in SPOKEN:
+                await asyncio.sleep(READER_SETTLE_SECONDS)
+                await native.append_speech(thread, SAY + BOUNDARY_TEXT[kind])
+            else:
+                pcm = source_pcm(kind)
+                for offset in range(0, len(pcm), 2560):
+                    chunk = pcm[offset : offset + 2560].ljust(2560, b"\0")
+                    await native.append_audio(thread, chunk)
+                    await asyncio.sleep(0.08)
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
                 if failed:
@@ -118,6 +148,34 @@ async def render(native, voice, kinds):
             yield kind, pcm, transcript
     finally:
         await native.stop_voice(thread)
+
+
+def note_status(manifest, name, records, reason=None):
+    """A voice is unavailable when a required clip is missing; when only an optional one (the
+    invite) is, it stays selectable and is listed under optional_missing."""
+    unavailable = manifest.setdefault("unavailable", {})
+    optional = manifest.setdefault("optional_missing", {})
+    if not set(REQUIRED_CLIPS) <= set(records):
+        unavailable[name] = {"reason": reason or "required clips missing"}
+        optional.pop(name, None)
+        return
+    unavailable.pop(name, None)
+    missing = [kind for kind in BOUNDARY_TEXT if kind not in records]
+    if missing:
+        optional[name] = {"clips": missing, "reason": reason or "not rendered yet"}
+    else:
+        optional.pop(name, None)
+
+
+async def render_kinds(native, reader, voice, kinds):
+    """render() for the clips with a source recording (native) and those read aloud (reader)."""
+    for owner, group in (
+        (native, [kind for kind in kinds if kind not in SPOKEN]),
+        (reader, [kind for kind in kinds if kind in SPOKEN]),
+    ):
+        if group:
+            async for item in render(owner, voice, group):
+                yield item
 
 
 def existing_clip(voice, kind, record):
@@ -144,10 +202,10 @@ async def main():
         "--force", action="store_true", help="Regenerate previously verified clips."
     )
     args = parser.parse_args()
-    native = BoundaryRenderer(ROOT)
+    native, reader = BoundaryRenderer(ROOT), SpeechRenderer(ROOT)
     manifest_path = VOICE_CLIPS / "catalog.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"voices": {}}
-    unavailable = manifest.setdefault("unavailable", {})
+    manifest.setdefault("unavailable", {})
     manifest["renderer"] = subprocess.check_output(
         [native.executable, "--version"], text=True
     ).strip()
@@ -170,7 +228,7 @@ async def main():
                 if not kinds:
                     break
                 try:
-                    async for kind, pcm, transcript in render(native, voice, kinds):
+                    async for kind, pcm, transcript in render_kinds(native, reader, voice, kinds):
                         directory = VOICE_CLIPS / name
                         directory.mkdir(parents=True, exist_ok=True)
                         temporary = directory / f".{kind}.tmp.wav"
@@ -189,8 +247,7 @@ async def main():
                             "sha256": hashlib.sha256(pcm).hexdigest(),
                             "seconds": round(len(pcm) / 96000, 3),
                         }
-                        if set(records) == set(BOUNDARY_TEXT):
-                            unavailable.pop(name, None)
+                        note_status(manifest, name, records)
                         temporary_manifest = manifest_path.with_suffix(".tmp.json")
                         temporary_manifest.write_text(
                             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
@@ -205,7 +262,7 @@ async def main():
                     )
                     if attempt == 2:
                         failures.append(name)
-                        unavailable[name] = {"reason": f"{type(exc).__name__}: {exc}"}
+                        note_status(manifest, name, records, f"{type(exc).__name__}: {exc}")
                         temporary_manifest = manifest_path.with_suffix(".tmp.json")
                         temporary_manifest.write_text(
                             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
@@ -215,6 +272,7 @@ async def main():
             raise SystemExit("Clips not prepared: " + ", ".join(failures))
     finally:
         await native.close()
+        await reader.close()
 
 
 if __name__ == "__main__":
