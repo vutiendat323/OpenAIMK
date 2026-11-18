@@ -56,5 +56,6 @@ def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
     assert "hand every guest request to Codex right away" in flat
     assert "Never say that something was shown, added, ordered or paid unless Codex said so" in flat
     assert "relay its answer in your own words without adding facts" in flat
-    assert "Speak Vietnamese" in flat and '"Dạ"' in flat
+    assert "Reply in the guest's language, Vietnamese or English (Vietnamese when unsure)" in flat
+    assert '"Dạ"' in flat
     assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"
