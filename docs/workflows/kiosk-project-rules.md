@@ -85,6 +85,14 @@ and test counts describe their recorded runs, not current runtime state.
   The kiosk itself has the realtime voice say `qr_reply` (`append_speech`) when the tool returns
   (2026-11-10); Codex still ends with qr_reply and the voice's repeat is stopped (`QR_REPEAT_WINDOW`).
   Keep QR inline and stable checkout IDs on retries; preserve per-cup and whole-order notes.
+- Invite (user decision 2026-11-18): a person facing the kiosk (a measured face, not a body) at
+  1.2-2.0 m for 1 s hears "Bạn ơi, ghé Trend chọn món yêu thích nhé!" once per track, at most once a
+  minute, never in or just after a session and never opening one (`invite.py`). It is a prerecorded
+  clip in the selected voice, not a native voice session. A voice is selectable without its clip.
+- Table number (user decision 2026-11-18): never shown to or said to the guest; "Tại quán" only.
+  The kiosk still selects a table for the merchant order (staff picker unchanged).
+- Language (user decision 2026-11-18): Trend answers in the guest's language, Vietnamese or English;
+  the kiosk's own fixed sentences stay Vietnamese.
 - QR presence does not prove payment. Tests/probes use fixtures without real merchant
   orders, payment actions or printer jobs.
 - Separate early speech, useful-result latency, prepared-call handoff and cold startup

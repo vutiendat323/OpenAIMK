@@ -2752,3 +2752,63 @@ No configuration met all four (VERDICT: NO-GO).
   `late` 28 %, p90 0.5 s of the 2026-11-14 logs); also try Trend speaking while the guest mouths along, and a companion talking while the
   guest smiles or nods. Rollback: `TREND_TSE=bsrnn` in `.runtime/kiosk.env` and restart the API (separator only), or revert merge 13cd7d1.
   No two-person capture.
+
+## Invite line for passers-by, and replies in the guest's language — 2026-11-18
+
+- User request: a person 1.2-2.0 m from the kiosk should hear an invite, not open a session
+  (sessions still open only under `presence_distance_m`, 0.6 m). User's sentence: "Bạn ơi, ghé Trend
+  chọn món yêu thích nhé!". Also: Trend answers Vietnamese in Vietnamese and English in English.
+  Spec and plan: `docs/superpowers/specs|plans/2026-11-18-kiosk-invite*.md`.
+- Invite: `trendcoffee/invite.py` `InvitePolicy` reads the same Visual events as `PresencePolicy`.
+  A measured FACE (never `body_m`) within 1.2-2.0 m for 1 s is invited once per track; the kiosk
+  invites at most once per 60 s; never while a session is active or starting, while someone waits
+  to open one, or without a connected speaker. A guest whose session ended is marked and starts the
+  60 s quiet period. `kiosk.py` `_invite` plays `boundary_speech("invite", voice)` through the
+  speaker and logs `Kiosk invited track N at X m`; a voice without the clip stays quiet (log
+  `No invite clip for voice X`, 60 s back-off). Constants are in `invite.py`, not in Settings.
+- Clip: `BOUNDARY_TEXT["invite"]`; 24 of 24 usable voices have `invite.wav` (porto and selva were
+  already refused by Codex). The recipe in `docs/evals/consistent-kiosk-voice.md` (synthetic input,
+  "repeat exactly") no longer repeats on Codex 0.169: greeting and goodbye came back paraphrased,
+  as did espeak-ng and MMS-TTS sources. A reader thread with a developer item ("SAY: text is read
+  aloud word for word") plus `appendSpeech` said the sentence word for word; each render is checked
+  against the text (`SpeechRenderer`, `SPOKEN` in `scripts/prepare_voice_clips.py`; empty
+  transcripts are ignored; 3 voices needed a retry). A voice is selectable with `REQUIRED_CLIPS`
+  (greeting, goodbye) only: a voice without the invite stays selectable (`optional_missing` in
+  `catalog.json`).
+- Fixes from the whole-change review (tests first, both RED then GREEN): after an invite the band
+  must also be empty for 20 s (`REARM_SECONDS`) before the next one, because Visual gives a face
+  hidden for ~1 s a new track id and one person at a nearby table was invited every minute (5 in
+  5 min in a probe); and the kiosk stays quiet 2 s (`INVITE_OPENING_GRACE`) after the last frame
+  with a session or someone waiting to open one, because one frame at 0.62 m cleared the waiting
+  candidate and the invite played, then was cut by the session start. Minors left: a corrupt
+  `invite.wav` or a non-dict track entry would drop the camera link (catch `Exception` in
+  `_invite`), the freshness check lacks `isfinite`/`frame_seq`, `audio_metrics["invites"]` resets
+  per session, `prepare_voice_clips.py` exits "not prepared" when only the invite failed.
+- Language: `VOICE_CONTEXT` and `INSTRUCTIONS` now say "Reply in the guest's language, Vietnamese
+  or English, Vietnamese when unsure" (INSTRUCTIONS 1339 words, the limit of 1340 unchanged). Not
+  A/B-measured for delegation. The fixed sentences (QR, paid, claim-guard texts) are still Vietnamese.
+- Tests first: `tests/test_kiosk_invite.py` (16), `tests/test_voice_clips.py`; root suite 955
+  passed, the same 2 expired-fixture failures, 13 collection errors; ruff clean.
+- Also: `scripts/kiosk_sessions.py` `--chat` and `tui` (`scripts/kiosk_monitor.py`, curses, read-only,
+  with a distance tab).
+- Applied 15:35 by restarting only the owned API (PID 62939), and again 15:42 with the review
+  fixes (PID 77131; health ok, merchant connected; kiosk and Visual link reattached 15:42:38;
+  worker MossFormer2 15:42:51). Only `kiosk.py`, `codex_voice.py` and `invite.py` changed since
+  the 14:48 start. Not yet heard live.
+
+## The table number is never shown or said — 2026-11-18
+
+- User decision: for "Tại quán" the guest must not see or hear a table number (the kiosk picks the
+  first free table for the shop's order system; the guest sits anywhere). Live example: 11:38
+  Codex said "bàn số 1 đã được chọn"; the payment card showed "TẠI QUÁN · BÀN 7".
+- Screen: `frontend/src/orderPlace.ts` returns only "Tại quán"/"Mang đi" (no `tableLabel` argument;
+  `PaymentQr` and `OrderDialogs` no longer pass it). The staff table picker in the cart is unchanged.
+- Voice: `INSTRUCTIONS` TABLES now says "never say its number (guests sit anywhere)" instead of
+  "announce the returned table briefly" (1339 words); the idle nudge (`guest_situation`) says
+  "at the table" without the number. Table selection for the merchant order is unchanged.
+- Tests first: `tests/test_table_number_silence.py` (2) and `frontend/src/orderPlace.test.ts` failed,
+  then passed; root suite 957 passed with the same 2 expired-fixture failures; frontend 83 passed,
+  typecheck, oxlint and prettier clean.
+- Applied 15:57: frontend built (only these 4 frontend files changed since the 2026-11-16 14:04
+  build; bundle `index-BuSPdMOI.js`), API restarted (PID 95945; health ok, kiosk and Visual link
+  15:57:09, worker MossFormer2 15:57:23). The kiosk page shows it after a reload (F5).
