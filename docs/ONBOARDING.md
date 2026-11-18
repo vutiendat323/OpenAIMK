@@ -124,6 +124,7 @@ before exercising checkout.
 | Voice start / stuck-turn tests | `.venv/bin/python -m pytest -q tests/test_voice_start_policy.py tests/test_open_turn.py tests/test_av_transport.py` |
 | Compare voice start configs (real Codex, synthetic speech, fixture tools, ~1 min per session) | `.venv/bin/python -I output/voice-config-ab-2026-11-12/ab_voice.py A,B,E <folder name>`; results go to that folder beside the script; `A` is the production `CodexVoice`, `B` the Codex CLI default, `E` the café text as an initial item; `C1` no longer runs (its long prompt left the code) |
 | Inspect owned services | `.venv/bin/python scripts/kiosk.py status` |
+| Read kiosk conversations (guest words, Trend, Codex, tools; the kiosk's own Codex home, archived threads) | `.venv/bin/python scripts/kiosk_sessions.py` lists; `show 1` / `show 09:36` opens one (`--chat`: only guest and Trend); `tui` is a live monitor (`scripts/kiosk_monitor.py`: sessions, API log, voice gate, today's orders); or `CODEX_HOME=$PWD/.runtime/codex-home codex resume` |
 | Change schema | `Store.__init__` in `trendcoffee/store.py` |
 
 Frontend build writes `trendcoffee/static/`; prebuild removes old `kiosk-assets`.
