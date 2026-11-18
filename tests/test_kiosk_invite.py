@@ -98,13 +98,29 @@ def test_people_who_leave_the_event_forget_their_dwell():
     assert run(policy, [(2.2, (7, 1.5))]) == [(2.2, (7, 1.5))]
 
 
+def scene(seq, ts, faces=(), body=-1.0):
+    """A Visual presence event: (track, metres) faces, and the nearest body (-1.0: none)."""
+    tracks = [{"track_id": t, "distance_m": d, "body_m": None} for t, d in faces]
+    event = {"ts": ts, "captured_at": ts, "frame_seq": seq, "body_m": body, "tracks": tracks}
+    measured = [(d, t) for t, d in faces if d]
+    if not measured:
+        return {**event, "event": "no_person", "facing": False}
+    distance, track = min(measured)
+    return {
+        **event,
+        "event": "person_near",
+        "facing": True,
+        "nearest_m": distance,
+        "track_id": track,
+    }
+
+
 # The kiosk speaks it (Task 3) ------------------------------------------------------------------
 
 
 def invite_host(svc):
     import asyncio  # noqa: F401  (the tests run their coroutines with asyncio.run)
 
-    from test_kiosk_runtime import scene
     from test_speaker import speaker_host
 
     host, speakers = speaker_host(svc)

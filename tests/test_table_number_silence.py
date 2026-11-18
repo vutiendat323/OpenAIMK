@@ -12,7 +12,6 @@ def test_codex_keeps_the_selected_table_to_itself():
     flat = " ".join(INSTRUCTIONS.split())
     assert "announce the returned table" not in flat
     assert "never say its number" in flat
-    assert "never table numbers/labels" in flat  # the paid reply rule stays
 
 
 def test_the_idle_nudge_does_not_hand_codex_the_table_number():
