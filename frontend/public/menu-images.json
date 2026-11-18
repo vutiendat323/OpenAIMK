@@ -2,12 +2,12 @@
   "23f99adf51": {
     "src": "/menu-images/23f99adf51.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/capheden-1772763183937",
-    "name": "Cà phê đen"
+    "name": "Cà Phê Đen"
   },
   "6f30478a3d": {
     "src": "/menu-images/6f30478a3d.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/caphesua-1772763172826",
-    "name": "Cà phê sữa"
+    "name": "Cà Phê Sữa"
   },
   "5969c51624": {
     "src": "/menu-images/5969c51624.webp",
@@ -17,12 +17,12 @@
   "725b037f8b": {
     "src": "/menu-images/725b037f8b.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/caphebacxiu-1772763160434",
-    "name": "Cà phê bạc xỉu"
+    "name": "Cà Phê Bạc Xỉu"
   },
   "c5fb8d4f4a": {
     "src": "/menu-images/c5fb8d4f4a.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/chocolatte-1772762977158",
-    "name": "Choco latte "
+    "name": "Choco Latte "
   },
   "79468ddcbe": {
     "src": "/menu-images/79468ddcbe.webp",
@@ -42,7 +42,7 @@
   "88364dc9f0": {
     "src": "/menu-images/88364dc9f0.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/caphemuoi-1772763140700",
-    "name": "Cà phê muối"
+    "name": "Cà Phê Muối "
   },
   "59aee752f6": {
     "src": "/menu-images/59aee752f6.webp",
@@ -52,7 +52,7 @@
   "613ab383b5": {
     "src": "/menu-images/613ab383b5.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/caphehatde-1772763151961",
-    "name": "Cà phê hạt dẻ"
+    "name": "Cà Phê Hạt Dẻ Cười"
   },
   "595ae57d1d": {
     "src": "/menu-images/595ae57d1d.webp",
@@ -62,7 +62,7 @@
   "fd118fb9cb": {
     "src": "/menu-images/fd118fb9cb.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/affogato-1772763123799",
-    "name": "Affogato (kem cà phê)"
+    "name": "Affogato - Kem Cà Phê"
   },
   "bfa897c23b": {
     "src": "/menu-images/bfa897c23b.webp",
@@ -77,17 +77,17 @@
   "34cd56d950": {
     "src": "/menu-images/34cd56d950.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/phomaichanhday-1772761637884",
-    "name": "Phô Mai Chanh Dây"
+    "name": "Passion Fruit Mousse"
   },
   "02958af6a2": {
     "src": "/menu-images/02958af6a2.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/phomaivietquat-1772761313383",
-    "name": "Phô Mai Việt Quốc"
+    "name": "Blueberry Mousse"
   },
   "f74cd4a56a": {
     "src": "/menu-images/f74cd4a56a.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/banhtiramisu-1772762986991",
-    "name": "Bánh Tiramisu"
+    "name": "Mousse Tiramisu"
   },
   "61559f1a5e": {
     "src": "/menu-images/61559f1a5e.webp",
@@ -97,37 +97,37 @@
   "e9619009d0": {
     "src": "/menu-images/e9619009d0.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/saltedeggdanish-1772762232562",
-    "name": "Salted egg Danish"
+    "name": "Salted Egg Danish"
   },
   "0923b88d65": {
     "src": "/menu-images/0923b88d65.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/saltedeggcharcoalcroissant-1772762192707",
-    "name": "Salted egg charcoal croissant"
+    "name": "Salted Egg Charcoal Croissant"
   },
   "94419d7903": {
     "src": "/menu-images/94419d7903.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/cinnamonrolls-1772762271039",
-    "name": "Cinnamon rolls"
+    "name": "Cinnamon Rolls"
   },
   "9623c6083f": {
     "src": "/menu-images/9623c6083f.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/matcharibboncroissant-1772762216937",
-    "name": "Matcha ribbon croissant"
+    "name": "Matcha Ribbon Croissant"
   },
   "f6cf366066": {
     "src": "/menu-images/f6cf366066.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/painsuisse-1772762258007",
-    "name": "Pain suisse"
+    "name": "Pain Suisse"
   },
   "91654f2d02": {
     "src": "/menu-images/91654f2d02.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/banhcroissantham%26cheese-1772762295919",
-    "name": "Bánh Croissant Ham & Cheese"
+    "name": "Croissant Ham & Cheese"
   },
   "9b2e64a826": {
     "src": "/menu-images/9b2e64a826.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/trathaomocmatong-1772762966320",
-    "name": "Trà thảo mộc mật ong"
+    "name": "Trà Thảo Mộc Mật Ong"
   },
   "e57dbb7519": {
     "src": "/menu-images/e57dbb7519.webp",
@@ -142,7 +142,7 @@
   "2e1d698f8a": {
     "src": "/menu-images/2e1d698f8a.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/matchalatte-1772762881216",
-    "name": "Matcha latte"
+    "name": "Matcha Latte"
   },
   "123d83a015": {
     "src": "/menu-images/123d83a015.webp",
@@ -167,12 +167,12 @@
   "d68a13f553": {
     "src": "/menu-images/d68a13f553.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/traluunhan-1772763231873",
-    "name": "Trà lựu nhãn"
+    "name": "Trà Lựu Nhãn"
   },
   "1dcb6f6e29": {
     "src": "/menu-images/1dcb6f6e29.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/travaidao-1772763221660",
-    "name": "Trà vải đào"
+    "name": "Trà Đào Nhãn"
   },
   "c60095d066": {
     "src": "/menu-images/c60095d066.webp",
@@ -207,27 +207,27 @@
   "721cd01523": {
     "src": "/menu-images/721cd01523.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/nuocdua-1772762836291",
-    "name": "Nước dừa"
+    "name": "Nước Dừa"
   },
   "6706183e96": {
     "src": "/menu-images/6706183e96.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/camtuoi-1772762814304",
-    "name": "Cam tươi."
+    "name": "Ép Cam "
   },
   "943371828d": {
     "src": "/menu-images/943371828d.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/daudodaxay-1772763023501",
-    "name": "Đậu đỏ đá xay "
+    "name": "Đậu Đỏ Đá Xay"
   },
   "c7f1e73c50": {
     "src": "/menu-images/c7f1e73c50.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/tiramisuchocodaxay-1772763063879",
-    "name": "Tiramisu choco đá xay"
+    "name": "Tiramisu Choco Đá Xay"
   },
   "db5c602d8c": {
     "src": "/menu-images/db5c602d8c.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/daukemdaxay-1772763075391",
-    "name": "Dâu kem đá xay"
+    "name": "Dâu Kem Đá Xay"
   },
   "2ac9c59369": {
     "src": "/menu-images/2ac9c59369.webp",
@@ -243,5 +243,55 @@
     "src": "/menu-images/f0e8b1465d.webp",
     "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/IMG_2659-1778239944419.png",
     "name": "Yaourt Dâu Đá Xay"
+  },
+  "23e16ffae8": {
+    "src": "/menu-images/23e16ffae8.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/margherita_pizza-1781750484020.avif",
+    "name": "Pizza Truyền Thống Ý"
+  },
+  "aeb9af77d3": {
+    "src": "/menu-images/aeb9af77d3.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/veggie_pizza-1781750361002.avif",
+    "name": "Pizza Rau củ"
+  },
+  "eedff088f7": {
+    "src": "/menu-images/eedff088f7.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/chicken_unagi_pizza-1781750536762.avif",
+    "name": "Pizza Gà sốt lươn"
+  },
+  "1f5e1244fb": {
+    "src": "/menu-images/1f5e1244fb.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/four_cheese_pizza-1781751502610.avif",
+    "name": "Pizza 4 loại phô mai"
+  },
+  "01c157d92c": {
+    "src": "/menu-images/01c157d92c.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/njuda_mushroom_pizza-1781750599790.avif",
+    "name": "Pizza Njuda & Mushroom "
+  },
+  "258c5f880e": {
+    "src": "/menu-images/258c5f880e.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/beef_pizza-1781750514574.avif",
+    "name": "Pizza Bò sốt nước tương"
+  },
+  "9c3ebf7e5f": {
+    "src": "/menu-images/9c3ebf7e5f.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/meatlove_pizza-1781750499413.avif",
+    "name": "Pizza thịt nguội"
+  },
+  "d63aab42fd": {
+    "src": "/menu-images/d63aab42fd.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/shrimp_mayo_pizza-1781750526483.avif",
+    "name": "Pizza Tôm sốt Mayo"
+  },
+  "3924bba0a6": {
+    "src": "/menu-images/3924bba0a6.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/seafood_pizza-1781750319018.avif",
+    "name": "Pizza Hải sản"
+  },
+  "0d7a7f4460": {
+    "src": "/menu-images/0d7a7f4460.webp",
+    "source_url": "https://trendcoffee.s3.ap-southeast-1.amazonaws.com/parma_burrata_pizza-1781750625288.avif",
+    "name": "Pizza Thịt heo muối Parma & Phô mai Burrata"
   }
 }
