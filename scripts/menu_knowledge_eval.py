@@ -107,7 +107,7 @@ async def main(args):
     codex = CodexVoice(ROOT)
     rows = []
     for _ in range(args.repeat):
-        for question in QUESTIONS:
+        for question in QUESTIONS + (args.question or []):
             row = await one_run(codex, service, question, bool(paths))
             rows.append(row)
             print(f"{row['seconds']:6.2f}s {row['input_tokens']} {question}: {row['answer'][:90]}")
@@ -129,4 +129,5 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--knowledge", action="store_true")
+    parser.add_argument("--question", action="append", help="an extra question (repeatable)")
     asyncio.run(main(parser.parse_args()))

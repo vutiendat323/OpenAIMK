@@ -367,3 +367,14 @@ def test_reviewed_entry_that_no_longer_applies_lets_the_auto_draft_apply(tmp_pat
     assert mk.applying(knowledge, rows)[americano["id"]]["vi"] == "mới"
     confident, suggest = mk.name_hints({**knowledge, "candidates": knowledge["candidates"]}, rows)
     assert americano["id"] not in confident  # an auto draft's aliases are never confident
+
+
+# Live 2026-11-19 13:26: "vừa có tôm vừa có rau củ" got "chưa có thông tin… hỏi nhân viên" with no
+# item: Codex searched kiosk_knowledge, and the pizzas have only names, no ingredient list.
+def test_menu_rules_suggest_by_name_when_ingredients_are_unlisted():
+    from trendcoffee.codex_voice import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    assert "by what its name says" in flat
+    assert "look up each" in flat
+    assert "never kiosk_knowledge for menu questions" in flat

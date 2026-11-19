@@ -2859,3 +2859,12 @@ No configuration met all four (VERDICT: NO-GO).
   `output/takeover-note-eval-2026-11-19/`): old 1/6 and new 1/6 flagged (new one "để em kiểm tra
   một chút"); the live leak was not reproduced by text items, so this is "no worse", not proof.
   API restarted. Watch the next live takeovers.
+- 2026-11-19 13:4x, live 13:26: "vừa có tôm vừa có rau củ" got "chưa có thông tin… hỏi nhân viên"
+  with no item (Codex searched `kiosk_knowledge`; pizzas have only names). Rule added (+32 words):
+  look up each of two ingredients, an item without an ingredient list is still a candidate by what
+  its name says, never `kiosk_knowledge` for menu questions (`test_menu_rules_suggest_by_name_when_
+  ingredients_are_unlisted`; word caps 1540/1550). Live eval (10 questions × 2,
+  `output/menu-knowledge-eval-2026-11-19/after-name-rule.json`): both runs now offer Pizza Tôm sốt
+  Mayo and Pizza Rau củ via `ingredient=` lookups; no `kiosk_knowledge`; 12,620 input tokens
+  (+1,776 on the baseline), median 5.64 s. One run still said Pizza Hải sản "có tôm" (no data
+  says so). API restarted.
