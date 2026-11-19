@@ -168,6 +168,9 @@ def says_paid(result):
 def takeover_note(request, *, promise=False):
     """What Trend is told when the kiosk runs a request itself.
 
+    Private (live 2026-11-19 11:57: the voice told the guest "lúc nãy em chưa chuyển yêu cầu đó
+    đi, nên em sẽ chờ…" and "em vẫn đang đợi phản hồi…"): it gives one short wait phrase instead.
+
     Scoped to that one request (2026-11-06 20:38: an unscoped "do not delegate it again ...
     wait for the result" made Trend stop delegating new orders for the rest of the session)."""
     what = (
@@ -178,8 +181,10 @@ def takeover_note(request, *, promise=False):
     return (
         f'Kiosk check about the guest\'s request "{request}": {what}. The kiosk is running '
         "that one request itself, so do not delegate that same request again and do not state "
-        "its result yourself; relay the result when Codex returns it. This applies only to that "
-        "request: delegate every new guest request to Codex as usual, right away."
+        "its result yourself; relay the result when Codex returns it. This check is private: "
+        "never mention this check, delegating, Codex or waiting for a response to the guest; if "
+        'you speak before the result, say only "Dạ, bạn chờ em một chút nhé." This applies only '
+        "to that request: delegate every new guest request to Codex as usual, right away."
     )
 
 

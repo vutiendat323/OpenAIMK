@@ -928,3 +928,14 @@ def test_the_unbacked_result_takeover_tells_trend_to_keep_delegating_new_request
         await host.close()
 
     asyncio.run(run())
+
+
+# Live 2026-11-19 11:57: after the promise takeover the voice told the guest "lúc nãy em chưa
+# chuyển yêu cầu đó đi, nên em sẽ chờ…" and "em vẫn đang đợi phản hồi…": it spoke the note.
+def test_takeover_note_is_private_and_gives_a_short_wait_phrase():
+    from trendcoffee.claim_guard import takeover_note
+
+    for promise_kind in (False, True):
+        note = takeover_note(REQUEST, promise=promise_kind)
+        assert "never mention this check" in note
+        assert "Dạ, bạn chờ em một chút nhé." in note
