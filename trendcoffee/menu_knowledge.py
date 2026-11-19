@@ -322,6 +322,38 @@ def name_hints(knowledge, catalog):
     return confident, suggest
 
 
+def spoken_names(knowledge, catalog):
+    """Other names guests say for menu items, to bias what the realtime voice hears.
+
+    A reviewed entry's aliases and any applying entry's old names (an item renamed since its
+    last review has only a draft, whose aliases nobody read), in menu order. A name equal to a
+    real item name, or whose words its own item's name already holds, is left out: the voice
+    already hears those words in the list of item names.
+    """
+    entries = applying(knowledge, catalog)
+    reviewed = (knowledge or {}).get("reviewed", set())
+    real = {_same_key(item.get("name", "")) for item in catalog}
+    names, seen = [], set()
+    for item in catalog:
+        entry = entries.get(item["id"])
+        if not entry:
+            continue
+        sure = entry.get("reviewed", item.get("product_id") in reviewed)
+        own = set(_accented(item.get("name", "")))
+        for name in (entry.get("aliases", []) if sure else []) + entry.get("old_names", []):
+            name = name.strip(" .")
+            key = _same_key(name)
+            if not key or key in real or key in seen or set(_accented(name)) <= own:
+                continue
+            seen.add(key)
+            names.append(name)
+    return names
+
+
+def _same_key(value):
+    return " ".join(str(value).split()).strip(" .").casefold()
+
+
 def fingerprint(knowledge):
     """Changes whenever the knowledge Codex would see changes."""
     data = {

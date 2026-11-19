@@ -378,3 +378,37 @@ def test_menu_rules_suggest_by_name_when_ingredients_are_unlisted():
     assert "by what its name says" in flat
     assert "look up each" in flat
     assert "never kiosk_knowledge for menu questions" in flat
+
+
+def test_spoken_names_for_the_voice_are_reviewed_aliases_and_old_names(tmp_path, rows):
+    """Names that bias what the voice hears (2026-11-19): a reviewed alias, an old name from
+    any entry; never a draft's alias, a real item name, or one whose words the item's own name
+    already holds (the voice hears those words in the name list)."""
+    yaourt, peach = by_name(rows, "Yaourt Xoài Đá Xay"), by_name(rows, "Trà Đào Nhãn")
+    black = by_name(rows, "Cà Phê Đen")
+    reviewed = write(
+        tmp_path / "r.json",
+        {
+            "schema_version": 1,
+            "items": {
+                yaourt["product_id"]: entry(
+                    yaourt, aliases=["yogurt đá xay", "xoài đá xay", "Cà Phê Đen"]
+                ),
+                black["product_id"]: entry(black, aliases=["black coffee", "yogurt đá xay"]),
+            },
+        },
+    )
+    auto = write(
+        tmp_path / "a.json",
+        {
+            "schema_version": 1,
+            "items": {
+                peach["product_id"]: entry(
+                    peach, aliases=["trà đào cam sả"], old_names=["Trà vải đào"]
+                )
+            },
+        },
+    )
+    names = mk.spoken_names(mk.load(reviewed, auto), rows)
+    assert names == ["Trà vải đào", "yogurt đá xay", "black coffee"]  # menu order
+    assert mk.spoken_names(None, rows) == []

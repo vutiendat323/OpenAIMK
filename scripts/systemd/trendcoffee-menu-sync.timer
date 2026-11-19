@@ -1,8 +1,10 @@
 [Unit]
-Description=Refresh the Trend Coffee menu every six hours
+Description=Refresh the Trend Coffee menu every hour
 
 [Timer]
-OnCalendar=*-*-* 00,06,12,18:00:00 Asia/Ho_Chi_Minh
+# Hourly (2026-11-19, was every six hours): a renamed or new item reaches the voice's list of
+# names and Codex's menu within the hour. One public request per run.
+OnCalendar=*-*-* *:00:00 Asia/Ho_Chi_Minh
 Persistent=true
 AccuracySec=1min
 Unit=trendcoffee-menu-sync.service
