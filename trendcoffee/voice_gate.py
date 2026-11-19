@@ -71,6 +71,10 @@ PHRASE_GAP_PACKETS = 4  # pause (≤0.32 s) that does not end a phrase: VAD cuts
 _TSE_JOIN_PACKETS = 2  # non-overlap packets an open stretch absorbs; the next one closes it
 _VETO_PACKETS = 2  # consecutive explicit vetoes (visible guest, low ASD) that drop a held onset
 _SILENT_FACE_END_PACKETS = 4  # consecutive silent-face packets that end a released utterance
+# A packet the VAD still counts as speech (hangover) but hears below this is the pause after the
+# words: a still face there is no veto (live 2026-11-19 16:17:46: two such vetoes dropped a held
+# barge-in one packet before its voice score came).
+_PAUSE_VAD = 0.5
 # Non-speech packets kept before a VAD onset (0.16 s). Live 2026-11-14: the two "Toán" turns had
 # VAD 0.04-0.24 in the two packets before the onset; 3+ packets back is mostly room sound.
 LEAD_IN_PACKETS = 2
@@ -80,6 +84,11 @@ LEAD_IN_PACKETS = 2
 class Thresholds:
     asd_accept: float = 0.7
     asd_reject: float = 0.3
+    # Lips that move under a voice already scored as the guest's while Trend plays (2026-11-19).
+    asd_lips: float = 0.5
+    # The guest voice score that path needs: Trend's echo scored up to 0.435 against the guest's
+    # voiceprint (301 echo packets, logs 2026-11-19), the guest's barge-ins 0.53 at the median.
+    voice_lips: float = 0.45
     voice_match: float = 0.65
     # 0.35 (2026-11-11 logs: guest p5 0.42, other voices ≤ 0.32) cut the guest's own short answers
     # (2026-11-12, 0.16-0.37).
@@ -344,7 +353,12 @@ class VoiceGate:
         guest_voice = not self.voiceprint_ready or (
             s.guest_voice is not None and s.guest_voice > th.voice_reject
         )
-        if self._high_asd(s) and not_trend and guest_voice:
+        # With a voiceprint, a voice scored as the guest's passes on lips that are not still
+        # (user decision 2026-11-19, direction 2; see `_guest_lips`).
+        lips = self._high_asd(s) or (
+            self.voiceprint_ready and guest_voice and self._guest_lips(s, s.guest_voice)
+        )
+        if lips and not_trend and guest_voice:
             self._accept(outs, s, "kept_barge_in")
         else:
             self._silence(outs, s, "silenced_echo")
@@ -364,7 +378,9 @@ class VoiceGate:
         """
         matches = self._matches(s)
         rejects = self._rejects(s)
-        veto = self._vetoed(s)
+        # A still face in the pause after the words does not drop a barge-in that waits for its
+        # voice score; elsewhere such vetoes still end the onset (they separate two phrases).
+        veto = self._vetoed(s) and not (self._paused(s) and self._awaiting_score())
         if (
             not s.playing
             and s.guest_visible
@@ -429,10 +445,7 @@ class VoiceGate:
         """Rule 5/6 for the held onset and this overlapped packet, in order. A held packet Trend
         played over that fails rule 1 (`_barge_in_passes`) leaves as `silenced_echo`, as on a
         release: Trend's own voice never reaches the mix or the separator."""
-        scored = any(
-            h.speech and h.guest_voice is not None and h.guest_voice > self.thresholds.voice_reject
-            for h in self._held
-        )
+        scored = self._onset_score()
         held = [*self._held, s]
         self._held.clear()
         self._confirmed = True
@@ -613,20 +626,60 @@ class VoiceGate:
         elif len(self._held) - first > HOLD_MAX_PACKETS:
             self._settle(outs, "kept_hold_limit")
 
-    def _barge_in_passes(self, h: Signals, scored: bool) -> bool:
-        """Rule 1 for a held packet Trend played over: high guest ASD, not Trend's voice and, with
-        a voiceprint, an onset voice score above `voice_reject`."""
-        return self._high_asd(h) and not self._trend(h) and (not self._known or scored)
+    def _barge_in_passes(self, h: Signals, scored: float | None) -> bool:
+        """Rule 1 for a held packet Trend played over: not Trend's voice and high guest ASD; with a
+        voiceprint, also an onset voice score above `voice_reject` (`scored`). Once that score
+        says the guest, moving lips (`asd_lips`) under heard words suffice when the packet
+        does not sound more like Trend than the guest (user decision 2026-11-19, direction 2;
+        `_guest_lips`).
+        """
+        if self._trend(h):
+            return False
+        if not self._known:
+            return self._high_asd(h)
+        return scored is not None and (self._high_asd(h) or self._guest_lips(h, scored))
+
+    def _guest_lips(self, h: Signals, score: float) -> bool:
+        """Under a voice scored as the guest's (`score` of at least `voice_lips`): words the VAD
+        hears, lips that move (ASD of at least `asd_lips`), and a voice not more like Trend's.
+        Replayed logs 2026-11-19: ASD 0.30-0.38 under VAD below 0.5 was Trend's echo tail."""
+        return (
+            score >= self.thresholds.voice_lips
+            and h.guest_asd is not None
+            and h.guest_asd >= self.thresholds.asd_lips
+            and not self._paused(h)
+            and (h.trend_voice is None or h.trend_voice < score)
+        )
+
+    def _onset_score(self) -> float | None:
+        """The held onset's best guest voice score above `voice_reject`, if any."""
+        scores = [
+            h.guest_voice
+            for h in self._held
+            if h.speech
+            and h.guest_voice is not None
+            and h.guest_voice > self.thresholds.voice_reject
+        ]
+        return max(scores) if scores else None
+
+    def _awaiting_score(self) -> bool:
+        """With a voiceprint, the held onset has packets Trend played over and no voice score."""
+        return (
+            self._known
+            and any(h.playing for h in self._held)
+            and not any(h.speech and h.guest_voice is not None for h in self._held)
+        )
+
+    def _paused(self, s: Signals) -> bool:
+        """The VAD hears (almost) nothing: the pause after the words."""
+        return s.vad is not None and s.vad < _PAUSE_VAD
 
     def _release(self, outs: list[Out], reason: str) -> None:
         """The held onset leaves from its first word. A held packet that fails the per-packet
         checks leaves as silence: a pause, a packet Trend played over that fails rule 1
         (`_barge_in_passes`), a silent guest face, or a companion over a guest face without high
         ASD or a voice match (rule 6)."""
-        scored = any(
-            h.speech and h.guest_voice is not None and h.guest_voice > self.thresholds.voice_reject
-            for h in self._held
-        )
+        scored = self._onset_score()
         for h in self._held:
             if not h.speech:  # a pause held inside the phrase
                 self._silence(outs, h, "silenced_no_voice")

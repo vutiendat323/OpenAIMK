@@ -1350,3 +1350,72 @@ def test_held_playback_never_reaches_the_overlap_mix_unchecked():
         assert [by_t[round(i * 0.08, 2)].reason for i in range(5)] == ["silenced_echo"] * 5
         assert not any(by_t[round(i * 0.08, 2)].accepted for i in range(5))
         assert by_t[0.4].accepted, tse
+
+
+# Live 2026-11-19 16:17:45 (gate-161353-196.jsonl): the guest said ~0.8 s while Trend spoke. The
+# held barge-in waited for its voice score (12 speech packets); the guest's still face in the
+# pause after the words vetoed it twice and dropped it, one packet before the score came (0.539,
+# Trend 0.145). User decision 2026-11-19 (direction 2): a still face in a pause is no veto while a
+# barge-in waits for its score, and once the voice is the guest's, a packet Trend played over needs
+# heard words, moving lips (ASD >= 0.5) and a voice more like the guest's than Trend's, not high
+# ASD on every packet.
+LIVE_ASD = (0.734, 0.909, 0.713, 0.712, 0.627, 0.576, 0.597, 0.614, 0.616, 0.887, 0.504)
+LIVE_VAD = (0.97, 0.973, 0.912, 0.942, 0.997, 0.988, 0.973, 0.972, 0.983, 0.827, 0.114)
+
+
+def live_barge_in():
+    words = [
+        sig(i, guest_asd=a, vad=v, playing=True)
+        for i, (a, v) in enumerate(zip(LIVE_ASD, LIVE_VAD, strict=True))
+    ]
+    pause = [
+        sig(11, guest_asd=0.069, vad=0.004),
+        sig(12, guest_asd=0.055, vad=0.002, guest_voice=0.539, trend_voice=0.145),
+    ]
+    return words, pause
+
+
+def test_a_short_barge_in_is_kept_when_its_voice_score_comes_after_the_words():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    words, pause = live_barge_in()
+    outs = by_packet(run(gate, [*words, *pause]))
+    assert [outs[i].accepted for i in range(10)] == [True] * 10  # the words
+    assert [outs[i].pcm for i in range(10)] == [pcm(i) for i in range(10)]
+    assert not outs[10].accepted  # the breath after them (VAD 0.114)
+
+
+def test_a_still_face_while_the_voice_is_heard_still_drops_a_barge_in():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    words, _ = live_barge_in()
+    still = [sig(11 + i, guest_asd=0.05, vad=0.95, playing=True) for i in range(2)]
+    outs = run(gate, [*words, *still])
+    assert outs and not any(o.accepted for o in outs)
+
+
+def test_a_scored_barge_in_passes_on_lips_that_are_not_still_unless_it_sounds_like_trend():
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    assert gate.step(lips(0, 0.7, playing=True))[0].reason == "kept_barge_in"
+    assert gate.step(lips(1, 0.6, asd=0.5, playing=True))[0].reason == "kept_barge_in"
+    assert gate.step(lips(2, 0.6, asd=0.4, playing=True))[0].reason == "silenced_echo"
+    assert gate.step(lips(3, 0.6, asd=0.6, vad=0.3, playing=True))[0].reason == "silenced_echo"
+    trend = lips(4, 0.5, asd=0.6, trend_voice=0.55, playing=True)
+    assert gate.step(trend)[0].reason == "silenced_echo"
+    # Trend's echo scored up to 0.435 against the guest's voiceprint: not enough here.
+    assert gate.step(lips(5, 0.43, asd=0.6, playing=True))[0].reason == "silenced_echo"
+
+
+def test_a_barge_in_that_never_gets_a_voice_score_is_still_dropped():
+    # Echo safety: words shorter than the 12 speech packets a score needs leave no score.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    words, _ = live_barge_in()
+    quiet = [sig(11 + i, guest_asd=0.05, vad=0.01, speech=False) for i in range(30)]
+    outs = run(gate, [*words[:8], *quiet])
+    assert not any(o.accepted for o in outs)

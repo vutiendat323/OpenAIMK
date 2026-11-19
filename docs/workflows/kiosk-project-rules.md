@@ -147,4 +147,11 @@ and test counts describe their recorded runs, not current runtime state.
   and falls back to BSRNN. No stream with TitaNet cosine > 0.25 (`voice_reject`) to the enrolment: silence. An overlapped
   packet that would leave as the raw mix (no TSE yet, or a failed separation) is `silenced_other_voice` when its
   `guest_voice` <= 0.25 (final review 2026-11-16).
+- Barge-in over Trend (user decision 2026-11-19, direction 2; live 16:17:45, a ~0.8 s guest phrase was lost): while a
+  held barge-in waits for its voice score, a still face in a pause (VAD < 0.5) is no veto, so the score that comes with
+  the phrase's last packets can still release it. Once the guest's voice score is at least 0.45 (`voice_lips`; Trend's
+  echo scored up to 0.435 against the guest's voiceprint), a packet Trend played over passes on heard words (VAD >= 0.5),
+  ASD >= 0.5 (`asd_lips`) and a Trend score below the guest's, instead of ASD >= 0.7 on every packet. A barge-in that
+  never gets a score (under 12 speech packets) is still dropped. Replay of 30 logs (8023 packets): 3 packets newly kept,
+  all the guest's ("xóa hết đi" 15:35:26), none newly cut (`output/voice-gate-counterfactual-2026-11-19.json`).
 
