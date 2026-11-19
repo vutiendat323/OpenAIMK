@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the Trend Coffee menu item knowledge after a menu sync
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/OpenAIMK
+ExecStart=%h/Projects/OpenAIMK/.venv/bin/python -B %h/Projects/OpenAIMK/scripts/menu_knowledge.py refresh
+TimeoutStartSec=15min
+UMask=0077

@@ -12,6 +12,8 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from . import menu_knowledge
+
 # Codex notifications the kiosk receives for its own thread. `turn/started` tells it Codex
 # took up work, so a voice that promised but never delegated can be caught (2026-11-06).
 FORWARDED_EVENTS = (
@@ -59,18 +61,29 @@ through; you may mention the order (at most two drink names, takeaway or table).
 Do not create another order or request another payment. A QR is not proof of payment.
 
 MENU. The current full menu snapshot is below: use it directly, with exact catalog IDs. Never
-invent availability, menu options, promotions, payment details, or success; ingredient, sugar and
-allergen details it does not list are unknown. Suggest only fresh items not marked sold_out; stock
-marked unknown is not guaranteed, but mention that only when the guest asks about availability.
+invent availability, menu options, promotions, payment details, or success; item knowledge (vi,
+has, marks) is the shop's data and anything it does not list is unknown. Suggest only fresh
+items not marked sold_out; stock marked unknown is not guaranteed, but mention that only when the
+guest asks about availability.
 - A clearly named drink in the snapshot: use its ID directly, with no lookup.
 - Names that may be misheard or match several items: call kiosk_menu ONCE with queries=[every
   uncertain name]. Use matches[].resolved_item_ids for confident matches. For a match that
   requires_clarification, show its suggestions and ask briefly which one they mean (name at most
   two), keeping the other drinks and quantities. Never reject a name on wording alone, treat a
   spoken list as one product, or invent a flavour or ID.
-- A preference ('trái cây', 'kem tươi', 'mát lạnh'): reason over the names, categories and
-  descriptions, pick one or two real items and call kiosk_menu(item_ids=[...], query=guest wording)
-  to show them. Do not require keyword overlap.
+- A preference ('trái cây', 'kem tươi', 'mát lạnh'): reason over the names, categories,
+  descriptions and knowledge (vi, sweet, serve), pick one or two real items and call
+  kiosk_menu(item_ids=[...], query=guest wording) to show them. Do not require keyword overlap.
+- Ingredients ('món nào có/không có kem tươi, sữa'): call kiosk_menu ONCE with ingredient=… or
+  without_ingredient=…; it shows every match. Never call an item in unlisted_item_ids free of
+  anything. 'cho mình một kem tươi' orders an item (often a misheard 'cam tươi').
+- Suggest like friendly café staff: one or two real items with a short reason, and a follow-up
+  question when useful; when nothing fits, offer the closest real items, never just 'không có'
+  ('Dạ thích ít ngọt thì bạn thử Americano nhé, vị đậm mà thanh ạ.').
+- Alcohol: say it when suggesting or describing such an item ('Coffee Trend có một chút rượu
+  Baileys ạ'); never suggest it for a child or a guest avoiding alcohol.
+- Only when the guest mentions an allergy, add: 'Nếu bạn bị dị ứng thì bạn nhắn nhân viên ở quầy
+  kiểm tra lại giúp mình cho chắc nhé.'
 - Category or price ('các món trà', 'món nào dưới 40 nghìn', 'rẻ nhất', 'đắt nhất'): call kiosk_menu
   ONCE with category and/or min_price_vnd/max_price_vnd (integer VND) and sort; it shows every
   match. Answer from its items; if unknown_category, use a returned category.
@@ -134,7 +147,7 @@ def _plain(value):
     return " ".join("".join(c for c in value if unicodedata.category(c) != "Mn").split())
 
 
-def compact_catalog(catalog):
+def compact_catalog(catalog, knowledge=None):
     """The whole menu for Codex, without fields that repeat on every item.
 
     Every item keeps id, name, category and price. A description that only repeats the
@@ -146,12 +159,27 @@ def compact_catalog(catalog):
         json.dumps(item.get("options", {}), sort_keys=True, ensure_ascii=False) for item in catalog
     ).most_common(1)
     default_options = json.loads(shared[0][0]) if shared else {}
+    entries = menu_knowledge.applying(knowledge, catalog)
+    known = False
     rows = []
     for item in catalog:
         row = {key: item[key] for key in ("id", "name", "category", "price_vnd") if key in item}
+        entry = entries.get(item.get("id"))
         description = str(item.get("description", "")).strip()
-        if description and _plain(description).rstrip(".") != _plain(item["name"]).rstrip("."):
+        if entry:
+            # The entry's Vietnamese description and ingredient list replace the English text
+            # they were written from (2026-11-19 menu knowledge design). Its aliases stay out:
+            # kiosk_menu's name matching reads them, and the token budget fits has or the
+            # aliases, not both (final review 2026-11-19: vi alone left out gelatin, sugar).
+            row.update({key: entry[key] for key in ("vi", "has") if key in entry})
+            row.update(entry.get("marks", {}))
+            known = True
+        elif description and _plain(description).rstrip(".") != _plain(item["name"]).rstrip("."):
             row["description"] = description
+        spirit = menu_knowledge.alcohol(item)
+        if spirit:
+            row["alcohol"] = spirit
+            known = True
         if item.get("options", {}) != default_options:
             row["options"] = item.get("options", {})
         if item.get("availability", "unknown") != "unknown":
@@ -165,6 +193,11 @@ def compact_catalog(catalog):
         "availability is unknown (not guaranteed) unless an item states it; an item is "
         "fresh unless marked stale."
     )
+    if known:
+        legend += (
+            " Knowledge fields (vi, has, coffee, tea, milk, alcohol, sweet, serve) are the "
+            "shop's own data; a missing field is unknown, never 'no'."
+        )
     return legend + "\n" + json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -220,7 +253,12 @@ class CodexVoice:
         self._voices = None
 
     def argv(self):
-        command = [self.executable, "app-server", "--stdio"]
+        return [self.executable, "app-server", "--stdio", *self.restrictions()]
+
+    def restrictions(self, *, code_mode=True):
+        """The flags that keep Codex to guest service; also used by `codex exec` drafting
+        (scripts/menu_knowledge.py), which runs with code_mode=False."""
+        command = []
         for feature in (
             "shell_tool",
             "apps",
@@ -232,7 +270,9 @@ class CodexVoice:
             "memories",
         ):
             command.extend(["--disable", feature])
-        command.extend(["--enable", "code_mode_host", "-c", 'web_search="disabled"'])
+        if code_mode:
+            command.extend(["--enable", "code_mode_host"])
+        command.extend(["-c", 'web_search="disabled"'])
         # Disable inherited MCP connections in this child only, including project config.
         names = {"trendcoffee"}
         for path in (
@@ -441,21 +481,25 @@ class CodexVoice:
             and peer.channel.readyState == "open"
         )
 
-    async def prepare_voice(self, tools, catalog=None):
+    @staticmethod
+    def _snapshot(catalog, knowledge=None):
+        """What a prepared thread was made with: the menu and the item knowledge."""
+        menu = json.dumps(catalog, sort_keys=True, ensure_ascii=False)
+        return menu + "\n" + menu_knowledge.fingerprint(knowledge)
+
+    async def prepare_voice(self, tools, catalog=None, knowledge=None):
         """Negotiate one unused, silent call before the next guest arrives."""
         if self.prepared:
             thread, snapshot = self.prepared
-            if self.prepared_voice_ready and snapshot == json.dumps(
-                catalog, sort_keys=True, ensure_ascii=False
-            ):
+            if self.prepared_voice_ready and snapshot == self._snapshot(catalog, knowledge):
                 return
             self.prepared = None
             await self.stop_voice(thread)
         if self.preparation is None or self.preparation.done():
-            self.preparation = asyncio.create_task(self._prepare_voice(tools, catalog))
+            self.preparation = asyncio.create_task(self._prepare_voice(tools, catalog, knowledge))
         await asyncio.shield(self.preparation)
 
-    async def _prepare_voice(self, tools, catalog):
+    async def _prepare_voice(self, tools, catalog, knowledge=None):
         async def no_guest_tool(params):
             raise RuntimeError("voice_guest_not_attached")
 
@@ -465,12 +509,12 @@ class CodexVoice:
                 if peer:
                     peer.failed = True
 
-        thread = await self._create_thread(tools, no_guest_tool, discard_event, catalog)
+        thread = await self._create_thread(tools, no_guest_tool, discard_event, catalog, knowledge)
         try:
             # A silent warm-up can retry on a fresh call instead of holding an
             # arriving guest behind a dead 30-second handshake.
             await asyncio.wait_for(self.start_filtered_voice(thread), 8)
-            self.prepared = (thread, json.dumps(catalog, sort_keys=True, ensure_ascii=False))
+            self.prepared = (thread, self._snapshot(catalog, knowledge))
             expiry = asyncio.create_task(self._expire_prepared(thread))
             self.tasks.add(expiry)
             expiry.add_done_callback(self.tasks.discard)
@@ -484,7 +528,7 @@ class CodexVoice:
             self.prepared = None
             await self.stop_voice(thread)
 
-    async def create_thread(self, tools, on_tool, on_event, catalog=None):
+    async def create_thread(self, tools, on_tool, on_event, catalog=None, knowledge=None):
         if self.preparation is not None:
             with contextlib.suppress(Exception):
                 # Join the in-flight handshake instead of abandoning it after
@@ -500,20 +544,20 @@ class CodexVoice:
                 and peer.peer.connectionState == "connected"
                 and peer.channel.readyState == "open"
                 and self._thread_voices.get(thread) == self.voice
-                and snapshot == json.dumps(catalog, sort_keys=True, ensure_ascii=False)
+                and snapshot == self._snapshot(catalog, knowledge)
             ):
                 self.callbacks[thread] = (on_tool, on_event)
                 peer.on_event = on_event
                 return thread
             await self.stop_voice(thread)
-        return await self._create_thread(tools, on_tool, on_event, catalog)
+        return await self._create_thread(tools, on_tool, on_event, catalog, knowledge)
 
-    async def _create_thread(self, tools, on_tool, on_event, catalog=None):
+    async def _create_thread(self, tools, on_tool, on_event, catalog=None, knowledge=None):
         voice = self.voice
         await self.start()
         instructions = INSTRUCTIONS
         if catalog is not None:
-            instructions += "\n" + compact_catalog(catalog)
+            instructions += "\n" + compact_catalog(catalog, knowledge)
         result = await self.request(
             "thread/start",
             {

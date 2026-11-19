@@ -366,7 +366,14 @@ LINES = {
     },
 }
 PRICE = {"type": "integer", "minimum": 0, "maximum": 10000000}
-MENU_FILTERS = ("category", "min_price_vnd", "max_price_vnd", "sort")
+MENU_FILTERS = (
+    "category",
+    "min_price_vnd",
+    "max_price_vnd",
+    "sort",
+    "ingredient",
+    "without_ingredient",
+)
 # What Codex can use of a menu item; source URLs, merchant ids and evidence are for the screen
 # and staff. Codex's instructions already hold the whole menu snapshot, so a vague search does not
 # send it again (2026-11-12 16:03: 26k chars, the context doubled for the rest of the session and
@@ -391,7 +398,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_menu",
-        "Read the whole current menu with no arguments. For preferences/recommendations, reason over the whole catalog and show your chosen real item_ids; query may label the customer's request. For a category or price question call it ONCE with category and/or min_price_vnd/max_price_vnd (integer VND: '40k'/'bốn mươi nghìn' = 40000) and sort=price_asc for cheapest or price_desc for most expensive: it returns and shows EVERY matching item. Text queries are only a convenience for named drinks, never evidence that no suitable drink exists. This tool displays choices; it does not order them.",
+        "Read the whole current menu with no arguments. For preferences/recommendations, reason over the whole catalog and show your chosen real item_ids; query may label the customer's request. For a category or price question call it ONCE with category and/or min_price_vnd/max_price_vnd (integer VND: '40k'/'bốn mươi nghìn' = 40000) and sort=price_asc for cheapest or price_desc for most expensive: it returns and shows EVERY matching item. For 'which items have/do not have X' call it ONCE with ingredient=X or without_ingredient=X: it returns and shows every match; never call items in unlisted_item_ids free of X. Text queries are only a convenience for named drinks, never evidence that no suitable drink exists. This tool displays choices; it does not order them.",
         {
             "query": TEXT,
             "queries": {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 20},
@@ -400,6 +407,8 @@ TOOLS = [
             "min_price_vnd": PRICE,
             "max_price_vnd": PRICE,
             "sort": {"enum": ["price_asc", "price_desc"]},
+            "ingredient": {"type": "string", "maxLength": 100},
+            "without_ingredient": {"type": "string", "maxLength": 100},
         },
     ),
     _tool(
@@ -1495,7 +1504,9 @@ class InteractionHost:
                     await self._retire_voice(old, self.session_wall)
             created = thread is None
             if created:
-                thread = await self.codex.create_thread(TOOLS, tool, event, self.service.menu())
+                thread = await self.codex.create_thread(
+                    TOOLS, tool, event, self.service.menu(), self.service.menu_knowledge()
+                )
             if not self.active or generation != self.generation:
                 await self.codex.stop_voice(thread)
                 return True

@@ -1,0 +1,1127 @@
+{
+ "distinct": [
+  [
+   "chanh",
+   "chanh dây"
+  ]
+ ],
+ "items": {
+  "01c157d92c": {
+   "aliases": [
+    "pizza thịt cay nấm",
+    "pizza nấm"
+   ],
+   "description": "Pizza Thịt cay & Nấm",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Njuda & Mushroom ",
+   "source": "claude",
+   "vi": "Pizza thịt cay Njuda và nấm"
+  },
+  "02958af6a2": {
+   "aliases": [
+    "mousse việt quất",
+    "bánh việt quất"
+   ],
+   "description": "Blueberry puree, whipping cream, sugar, gelatin, and sponge cake.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "việt quất xay",
+    "kem tươi",
+    "đường",
+    "gelatin",
+    "bánh bông lan"
+   ],
+   "marks": {
+    "milk": true,
+    "sweet": "vừa"
+   },
+   "name": "Blueberry Mousse",
+   "old_names": [
+    "Phô Mai Việt Quốc"
+   ],
+   "source": "claude",
+   "vi": "Bánh mousse việt quất với kem tươi trên cốt bánh bông lan"
+  },
+  "02b4e9d8ea": {
+   "aliases": [
+    "matcha dừa",
+    "matcha kem dừa"
+   ],
+   "description": "Matcha Kem Dừa",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "tea": true
+   },
+   "name": "Matcha Coco ",
+   "source": "claude",
+   "vi": "Matcha với kem dừa"
+  },
+  "0d7a7f4460": {
+   "aliases": [
+    "pizza parma",
+    "pizza burrata"
+   ],
+   "description": "Pizza Parma & Burrata ",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "milk": true
+   },
+   "name": "Pizza Thịt heo muối Parma & Phô mai Burrata",
+   "source": "claude",
+   "vi": "Pizza thịt heo muối Parma với phô mai Burrata"
+  },
+  "1dcb6f6e29": {
+   "aliases": [
+    "trà đào"
+   ],
+   "description": "",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "tea": true
+   },
+   "name": "Trà Đào Nhãn",
+   "old_names": [
+    "Trà vải đào"
+   ],
+   "source": "claude",
+   "vi": "Trà đào nhãn"
+  },
+  "1f5e1244fb": {
+   "aliases": [
+    "pizza four cheese",
+    "pizza bốn phô mai",
+    "pizza phô mai"
+   ],
+   "description": "Pizza Four cheese ",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "milk": true
+   },
+   "name": "Pizza 4 loại phô mai",
+   "source": "claude",
+   "vi": "Pizza bốn loại phô mai"
+  },
+  "23e16ffae8": {
+   "aliases": [
+    "pizza margherita",
+    "pizza truyền thống"
+   ],
+   "description": "Pizza Margherita ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Truyền Thống Ý",
+   "source": "claude",
+   "vi": "Pizza Margherita truyền thống kiểu Ý"
+  },
+  "23f99adf51": {
+   "aliases": [
+    "cà phê đen đá",
+    "đen đá",
+    "black coffee"
+   ],
+   "description": "Robusta coffee and sugar.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê Robusta",
+    "đường"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "vừa"
+   },
+   "name": "Cà Phê Đen",
+   "source": "claude",
+   "vi": "Cà phê Robusta pha với đường"
+  },
+  "258c5f880e": {
+   "aliases": [
+    "pizza soy beef",
+    "pizza bò"
+   ],
+   "description": "Pizza Soy Beef ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Bò sốt nước tương",
+   "source": "claude",
+   "vi": "Pizza bò sốt nước tương"
+  },
+  "2ac9c59369": {
+   "aliases": [
+    "sữa chua xoài",
+    "yaourt xoài",
+    "yogurt xoài",
+    "yogurt đá xay",
+    "sữa chua đá xay"
+   ],
+   "description": "Ice, sweetened condensed milk, fresh lime, frappe powder, mango jam, and yogurt foam.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "đá",
+    "sữa đặc",
+    "chanh tươi",
+    "bột frappe",
+    "mứt xoài",
+    "bọt sữa chua"
+   ],
+   "marks": {
+    "milk": true,
+    "serve": "đá xay",
+    "sweet": "ngọt"
+   },
+   "name": "Yaourt Xoài Đá Xay",
+   "source": "claude",
+   "vi": "Sữa chua xoài xay với đá, sữa đặc, chanh và mứt xoài"
+  },
+  "2e1d698f8a": {
+   "aliases": [
+    "matcha sữa",
+    "trà xanh sữa"
+   ],
+   "description": "Japanese matcha powder, pasteurized milk, sweetened condensed milk, and non-dairy creamer.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bột matcha Nhật",
+    "sữa tươi",
+    "sữa đặc",
+    "kem béo thực vật"
+   ],
+   "marks": {
+    "milk": true,
+    "sweet": "ngọt",
+    "tea": true
+   },
+   "name": "Matcha Latte",
+   "source": "claude",
+   "vi": "Matcha Nhật với sữa tươi, sữa đặc và kem béo thực vật"
+  },
+  "34cd56d950": {
+   "aliases": [
+    "mousse chanh dây",
+    "bánh chanh dây"
+   ],
+   "description": "Passion fruit puree, whipping cream, sugar, gelatin, and sponge cake.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "chanh dây xay",
+    "kem tươi",
+    "đường",
+    "gelatin",
+    "bánh bông lan"
+   ],
+   "marks": {
+    "milk": true,
+    "sweet": "vừa"
+   },
+   "name": "Passion Fruit Mousse",
+   "old_names": [
+    "Phô Mai Chanh Dây"
+   ],
+   "source": "claude",
+   "vi": "Bánh mousse chanh dây với kem tươi trên cốt bánh bông lan"
+  },
+  "3924bba0a6": {
+   "aliases": [
+    "pizza seafood"
+   ],
+   "description": "Pizza Seafood ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Hải sản",
+   "source": "claude",
+   "vi": "Pizza hải sản"
+  },
+  "47d8f8f865": {
+   "aliases": [
+    "trend matcha"
+   ],
+   "description": "Japanese matcha, fresh milk, sweetened condensed milk, Rich's creamer, Baileys Irish Cream liqueur, caramel sauce, cream foam, and sugar candy.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "matcha Nhật",
+    "sữa tươi",
+    "sữa đặc",
+    "kem béo Rich's",
+    "rượu Baileys",
+    "sốt caramel",
+    "kem bọt",
+    "kẹo đường"
+   ],
+   "marks": {
+    "milk": true,
+    "sweet": "ngọt",
+    "tea": true
+   },
+   "name": "Matcha Trend",
+   "source": "claude",
+   "vi": "Matcha Nhật với sữa tươi, sữa đặc, kem béo, rượu Baileys, sốt caramel, kem bọt và kẹo đường"
+  },
+  "5969c51624": {
+   "aliases": [
+    "cà phê espresso"
+   ],
+   "description": "100% Arabica coffee beans",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê Arabica"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "ít"
+   },
+   "name": "Espresso",
+   "source": "claude",
+   "vi": "Espresso từ 100% hạt Arabica"
+  },
+  "59aee752f6": {
+   "aliases": [
+    "cold brew xoài",
+    "cold brew yuzu"
+   ],
+   "description": "Cold brew coffee, syrup, mango jam, mint leaves, and dried orange.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê ủ lạnh",
+    "siro",
+    "mứt xoài",
+    "lá bạc hà",
+    "cam sấy"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "vừa"
+   },
+   "name": "Cold Brew Yuzu Xoài",
+   "source": "claude",
+   "vi": "Cà phê ủ lạnh với siro, mứt xoài, lá bạc hà và cam sấy"
+  },
+  "613ab383b5": {
+   "aliases": [
+    "hạt dẻ cười",
+    "pistachio coffee"
+   ],
+   "description": "Robusta coffee, pasteurized milk, hazelnut syrup, sweetened condensed milk, and caramel sauce.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê Robusta",
+    "sữa tươi",
+    "siro hạt phỉ",
+    "sữa đặc",
+    "sốt caramel"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Cà Phê Hạt Dẻ Cười",
+   "old_names": [
+    "Cà phê hạt dẻ"
+   ],
+   "source": "claude",
+   "vi": "Cà phê Robusta với sữa tươi, siro hạt phỉ, sữa đặc và sốt caramel"
+  },
+  "61559f1a5e": {
+   "description": "",
+   "drafted_on": "2026-11-19",
+   "name": "Bánh lạnh",
+   "source": "claude",
+   "vi": "Bánh lạnh"
+  },
+  "6706183e96": {
+   "aliases": [
+    "nước cam",
+    "cam ép",
+    "nước cam tươi"
+   ],
+   "description": "Fresh orange juice, sugar, spearmint, and dried orange.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "nước cam tươi",
+    "đường",
+    "bạc hà",
+    "cam sấy"
+   ],
+   "marks": {
+    "sweet": "vừa"
+   },
+   "name": "Ép Cam ",
+   "old_names": [
+    "Cam tươi."
+   ],
+   "source": "claude",
+   "vi": "Nước cam vắt tươi với đường, bạc hà và cam sấy"
+  },
+  "6c39112089": {
+   "aliases": [
+    "matcha xay",
+    "matcha frappe"
+   ],
+   "description": "Matcha powder, fresh milk, sugar, frappe powder, caramel sauce, whipped cream, ice, and matcha powder.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bột matcha",
+    "sữa tươi",
+    "đường",
+    "bột frappe",
+    "sốt caramel",
+    "kem tươi",
+    "đá"
+   ],
+   "marks": {
+    "milk": true,
+    "serve": "đá xay",
+    "sweet": "ngọt",
+    "tea": true
+   },
+   "name": "Matcha Đá Xay",
+   "source": "claude",
+   "vi": "Matcha xay với đá, sữa tươi, sốt caramel, phủ kem tươi (whipped cream)"
+  },
+  "6f30478a3d": {
+   "aliases": [
+    "cà phê sữa đá",
+    "nâu đá"
+   ],
+   "description": "Robusta coffee and sweetened condensed milk.\n",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê Robusta",
+    "sữa đặc"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Cà Phê Sữa",
+   "source": "claude",
+   "vi": "Cà phê Robusta với sữa đặc"
+  },
+  "721cd01523": {
+   "aliases": [
+    "dừa tươi",
+    "nước dừa tươi"
+   ],
+   "description": "Fresh coconut water.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "nước dừa tươi"
+   ],
+   "marks": {
+    "sweet": "ít"
+   },
+   "name": "Nước Dừa",
+   "source": "claude",
+   "vi": "Nước dừa tươi"
+  },
+  "725b037f8b": {
+   "aliases": [
+    "bạc xỉu",
+    "bạc sỉu"
+   ],
+   "description": "Robusta coffee, pasteurized milk, sweetened condensed milk, and Rich's creamer.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê Robusta",
+    "sữa tươi",
+    "sữa đặc",
+    "kem béo Rich's"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Cà Phê Bạc Xỉu",
+   "source": "claude",
+   "vi": "Cà phê Robusta với sữa tươi, sữa đặc và kem béo Rich's"
+  },
+  "79468ddcbe": {
+   "aliases": [
+    "cà phê americano",
+    "cà phê mỹ"
+   ],
+   "description": "Arabica espresso and filtered water.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "espresso Arabica",
+    "nước lọc"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "ít"
+   },
+   "name": "Americano",
+   "source": "claude",
+   "vi": "Espresso Arabica pha với nước lọc"
+  },
+  "7dd3899ef1": {
+   "aliases": [
+    "cold brew nguyên bản",
+    "cold brew truyền thống"
+   ],
+   "description": "100% cold brew coffee.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê ủ lạnh"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "ít"
+   },
+   "name": "Cold Brew Original",
+   "source": "claude",
+   "vi": "Cà phê ủ lạnh nguyên chất 100%"
+  },
+  "82bd49f25a": {
+   "aliases": [
+    "trà sữa earl grey",
+    "trà bá tước"
+   ],
+   "description": "",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "milk": true,
+    "tea": true
+   },
+   "name": "Trà Sữa Bá Tước ",
+   "source": "claude",
+   "vi": "Trà sữa bá tước (Earl Grey)"
+  },
+  "88364dc9f0": {
+   "aliases": [
+    "cafe muối",
+    "cà phê kem muối"
+   ],
+   "description": "Coffee, salted cream foam, sweetened condensed milk, and cocoa powder.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê",
+    "kem muối",
+    "sữa đặc",
+    "bột cacao"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Cà Phê Muối ",
+   "source": "claude",
+   "vi": "Cà phê với lớp kem muối, sữa đặc và bột cacao"
+  },
+  "91654f2d02": {
+   "aliases": [
+    "croissant giăm bông phô mai",
+    "bánh sừng bò phô mai"
+   ],
+   "description": "Butter croissant, ham, and cheese.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bánh croissant bơ",
+    "giăm bông",
+    "phô mai"
+   ],
+   "marks": {
+    "milk": true
+   },
+   "name": "Croissant Ham & Cheese",
+   "old_names": [
+    "Bánh Croissant Ham & Cheese"
+   ],
+   "source": "claude",
+   "vi": "Bánh croissant bơ với giăm bông và phô mai"
+  },
+  "943371828d": {
+   "aliases": [
+    "đậu đỏ xay"
+   ],
+   "description": "Ice, red beans, sugar syrup, and Rich's non-dairy creamer.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "đá",
+    "đậu đỏ",
+    "siro đường",
+    "kem béo thực vật Rich's"
+   ],
+   "marks": {
+    "serve": "đá xay",
+    "sweet": "ngọt"
+   },
+   "name": "Đậu Đỏ Đá Xay",
+   "source": "claude",
+   "vi": "Đậu đỏ xay với đá, siro đường và kem béo thực vật Rich's"
+  },
+  "94419d7903": {
+   "aliases": [
+    "bánh cuộn quế"
+   ],
+   "description": "Brown sugar cinnamon pastry, cinnamon powder.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bánh cuộn đường nâu",
+    "bột quế"
+   ],
+   "marks": {
+    "sweet": "ngọt"
+   },
+   "name": "Cinnamon Rolls",
+   "source": "claude",
+   "vi": "Bánh cuộn quế đường nâu, rắc bột quế"
+  },
+  "9623c6083f": {
+   "aliases": [
+    "croissant matcha",
+    "bánh sừng bò matcha"
+   ],
+   "description": "Bow-shaped pastry, matcha cream filling, matcha powder.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bánh croissant",
+    "kem matcha",
+    "bột matcha"
+   ],
+   "marks": {
+    "tea": true
+   },
+   "name": "Matcha Ribbon Croissant",
+   "source": "claude",
+   "vi": "Bánh croissant hình nơ nhân kem matcha, rắc bột matcha"
+  },
+  "9b2e64a826": {
+   "aliases": [
+    "trà thảo mộc"
+   ],
+   "description": "Herbal tea blend and honey.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "trà thảo mộc",
+    "mật ong"
+   ],
+   "marks": {
+    "sweet": "vừa",
+    "tea": true
+   },
+   "name": "Trà Thảo Mộc Mật Ong",
+   "source": "claude",
+   "vi": "Trà thảo mộc pha với mật ong"
+  },
+  "9c3ebf7e5f": {
+   "aliases": [
+    "pizza meatlove",
+    "pizza meat lover"
+   ],
+   "description": "Pizza Meatlove ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza thịt nguội",
+   "source": "claude",
+   "vi": "Pizza thịt nguội (Meatlove)"
+  },
+  "a433dc5046": {
+   "aliases": [
+    "coffee tiramisu"
+   ],
+   "description": "Coffee Tiramisu.",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "coffee": true
+   },
+   "name": "Cà Phê Tiramisu",
+   "source": "claude",
+   "vi": "Cà phê vị tiramisu"
+  },
+  "aeb9af77d3": {
+   "aliases": [
+    "pizza veggie"
+   ],
+   "description": "Pizza Veggie",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Rau củ",
+   "source": "claude",
+   "vi": "Pizza rau củ"
+  },
+  "b531e1a1f0": {
+   "aliases": [
+    "nước ép",
+    "nước ép trái cây"
+   ],
+   "description": "",
+   "drafted_on": "2026-11-19",
+   "name": "Nước ép các loại",
+   "source": "claude",
+   "vi": "Nước ép trái cây các loại"
+  },
+  "b6390e4a95": {
+   "aliases": [
+    "cà phê trend"
+   ],
+   "description": "Coffee, fresh milk, sweetened condensed milk, Rich's creamer, Baileys Irish Cream liqueur, chocolate sauce, cream foam, chocolate powder, and sugar candy.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "cà phê",
+    "sữa tươi",
+    "sữa đặc",
+    "kem béo Rich's",
+    "rượu Baileys",
+    "sốt socola",
+    "kem bọt",
+    "bột socola",
+    "kẹo đường"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Coffee Trend",
+   "source": "claude",
+   "vi": "Cà phê với sữa tươi, sữa đặc, kem béo, rượu Baileys, sốt socola, kem bọt, bột socola và kẹo đường"
+  },
+  "c5fb8d4f4a": {
+   "aliases": [
+    "socola latte",
+    "chocolate latte"
+   ],
+   "description": "Chocolate sauce, sweetened condensed milk, fresh milk, chocolate powder, and marshmallows.\n",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "sốt socola",
+    "sữa đặc",
+    "sữa tươi",
+    "bột socola",
+    "kẹo marshmallow"
+   ],
+   "marks": {
+    "milk": true,
+    "sweet": "ngọt"
+   },
+   "name": "Choco Latte ",
+   "source": "claude",
+   "vi": "Socola với sữa đặc, sữa tươi, bột socola và kẹo marshmallow"
+  },
+  "c7f1e73c50": {
+   "aliases": [
+    "tiramisu đá xay",
+    "tiramisu choco"
+   ],
+   "description": "Ice, cocoa powder, sugar syrup, tiramisu syrup, rum, frappe powder, whipped cream, crushed Oreo cookies, and chocolate sauce.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "đá",
+    "bột cacao",
+    "siro đường",
+    "siro tiramisu",
+    "rượu rum",
+    "bột frappe",
+    "kem tươi",
+    "bánh Oreo nghiền",
+    "sốt socola"
+   ],
+   "marks": {
+    "milk": true,
+    "serve": "đá xay",
+    "sweet": "ngọt"
+   },
+   "name": "Tiramisu Choco Đá Xay",
+   "source": "claude",
+   "vi": "Tiramisu socola xay với đá, có rượu rum, phủ kem tươi và bánh Oreo"
+  },
+  "d63aab42fd": {
+   "aliases": [
+    "pizza shrimp mayo",
+    "pizza tôm"
+   ],
+   "description": "Pizza Shrimp Mayo ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Tôm sốt Mayo",
+   "source": "claude",
+   "vi": "Pizza tôm sốt mayonnaise"
+  },
+  "d68a13f553": {
+   "aliases": [
+    "trà lựu"
+   ],
+   "description": "Green tea, pomegranate and aloe vera jam, pomegranate syrup, sugar, longan,  mint, and dried orange.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "trà xanh",
+    "mứt lựu nha đam",
+    "siro lựu",
+    "đường",
+    "nhãn",
+    "bạc hà",
+    "cam sấy"
+   ],
+   "marks": {
+    "sweet": "ngọt",
+    "tea": true
+   },
+   "name": "Trà Lựu Nhãn",
+   "source": "claude",
+   "vi": "Trà xanh với mứt lựu nha đam, siro lựu, nhãn, bạc hà và cam sấy"
+  },
+  "db5c602d8c": {
+   "aliases": [
+    "dâu kem",
+    "dâu xay"
+   ],
+   "description": "Ice, strawberry jam, sweetened condensed milk, frappe powder, fresh milk, whipped cream, and freeze-dried strawberry.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "đá",
+    "mứt dâu",
+    "sữa đặc",
+    "bột frappe",
+    "sữa tươi",
+    "kem tươi",
+    "dâu sấy giòn"
+   ],
+   "marks": {
+    "milk": true,
+    "serve": "đá xay",
+    "sweet": "ngọt"
+   },
+   "name": "Dâu Kem Đá Xay",
+   "source": "claude",
+   "vi": "Dâu xay với đá, sữa đặc, sữa tươi, phủ kem tươi và dâu sấy giòn"
+  },
+  "e57dbb7519": {
+   "aliases": [
+    "trà chanh mật ong",
+    "lipton chanh"
+   ],
+   "description": "Lipton tea, fresh lemon juice, lemon slices, and honey.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "trà Lipton",
+    "nước cốt chanh",
+    "chanh lát",
+    "mật ong"
+   ],
+   "marks": {
+    "sweet": "vừa",
+    "tea": true
+   },
+   "name": "Trà Lipton Chanh Mật Ong",
+   "source": "claude",
+   "vi": "Trà Lipton với nước cốt chanh, chanh lát và mật ong"
+  },
+  "e9619009d0": {
+   "aliases": [
+    "bánh trứng muối",
+    "danish trứng muối"
+   ],
+   "description": "Danish pastry, salted egg custard, crushed salted egg yolk, Rich's cream.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bánh Danish",
+    "kem trứng muối",
+    "lòng đỏ trứng muối",
+    "kem béo Rich's"
+   ],
+   "name": "Salted Egg Danish",
+   "source": "claude",
+   "vi": "Bánh Danish nhân kem trứng muối, phủ lòng đỏ trứng muối và kem béo"
+  },
+  "ea113ceea8": {
+   "aliases": [
+    "trà nho kiwi",
+    "trà kiwi"
+   ],
+   "description": "",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "tea": true
+   },
+   "name": "Trà Nho Xanh Kiwi",
+   "source": "claude",
+   "vi": "Trà nho xanh và kiwi"
+  },
+  "eedff088f7": {
+   "aliases": [
+    "pizza chicken unagi",
+    "pizza gà"
+   ],
+   "description": "Pizza Chicken Unagi  ",
+   "drafted_on": "2026-11-19",
+   "name": "Pizza Gà sốt lươn",
+   "source": "claude",
+   "vi": "Pizza gà sốt lươn"
+  },
+  "f0e8b1465d": {
+   "aliases": [
+    "sữa chua dâu",
+    "yaourt dâu",
+    "yogurt dâu",
+    "yogurt đá xay",
+    "sữa chua đá xay"
+   ],
+   "description": "Ice, sweetened condensed milk, fresh lime, frappe powder, strawberry jam, yogurt foam, and dried strawberry pieces.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "đá",
+    "sữa đặc",
+    "chanh tươi",
+    "bột frappe",
+    "mứt dâu",
+    "bọt sữa chua",
+    "dâu sấy"
+   ],
+   "marks": {
+    "milk": true,
+    "serve": "đá xay",
+    "sweet": "ngọt"
+   },
+   "name": "Yaourt Dâu Đá Xay",
+   "source": "claude",
+   "vi": "Sữa chua dâu xay với đá, sữa đặc, chanh, mứt dâu và dâu sấy"
+  },
+  "f1758d2c75": {
+   "aliases": [
+    "socola dừa",
+    "chocolate kem dừa"
+   ],
+   "description": "Chocolate Kem Dừa",
+   "drafted_on": "2026-11-19",
+   "name": "Chocolate Coco",
+   "source": "claude",
+   "vi": "Socola với kem dừa"
+  },
+  "f1fb9b1ae7": {
+   "aliases": [
+    "matcha dâu",
+    "matcha latte dâu"
+   ],
+   "description": "Strawberry matcha latte",
+   "drafted_on": "2026-11-19",
+   "marks": {
+    "milk": true,
+    "tea": true
+   },
+   "name": "Strawberry matcha latte",
+   "source": "claude",
+   "vi": "Matcha latte vị dâu"
+  },
+  "f6cf366066": {
+   "aliases": [
+    "bánh pain suisse"
+   ],
+   "description": "Chocolate chip pastry roll, chocolate sauce, honey.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "bánh cuộn socola chip",
+    "sốt socola",
+    "mật ong"
+   ],
+   "marks": {
+    "sweet": "ngọt"
+   },
+   "name": "Pain Suisse",
+   "source": "claude",
+   "vi": "Bánh cuộn socola chip với sốt socola và mật ong"
+  },
+  "f74cd4a56a": {
+   "aliases": [
+    "bánh mousse tiramisu"
+   ],
+   "description": "Mascarpone cheese, whipping cream, coffee, cocoa powder, sugar, and sponge cake.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "phô mai mascarpone",
+    "kem tươi",
+    "cà phê",
+    "bột cacao",
+    "đường",
+    "bánh bông lan"
+   ],
+   "marks": {
+    "coffee": true,
+    "milk": true,
+    "sweet": "vừa"
+   },
+   "name": "Mousse Tiramisu",
+   "old_names": [
+    "Bánh Tiramisu"
+   ],
+   "source": "claude",
+   "vi": "Bánh mousse tiramisu với phô mai mascarpone, kem tươi, cà phê và bột cacao"
+  },
+  "fd118fb9cb": {
+   "aliases": [
+    "affogato",
+    "kem cà phê"
+   ],
+   "description": "Robusta espresso, coconut ice cream, and sliced almonds.",
+   "drafted_on": "2026-11-19",
+   "has": [
+    "espresso Robusta",
+    "kem dừa",
+    "hạnh nhân lát"
+   ],
+   "marks": {
+    "coffee": true,
+    "sweet": "vừa"
+   },
+   "name": "Affogato - Kem Cà Phê",
+   "old_names": [
+    "Affogato (kem cà phê)"
+   ],
+   "source": "claude",
+   "vi": "Espresso Robusta rưới lên kem dừa, rắc hạnh nhân lát"
+  }
+ },
+ "reviewed_on": "2026-11-19",
+ "schema_version": 1,
+ "synonyms": [
+  [
+   "kem tươi",
+   "whipped cream",
+   "whipping cream"
+  ],
+  [
+   "sữa",
+   "milk"
+  ],
+  [
+   "sữa đặc",
+   "condensed milk",
+   "sweetened condensed milk"
+  ],
+  [
+   "sữa tươi",
+   "fresh milk",
+   "pasteurized milk"
+  ],
+  [
+   "sữa chua",
+   "yogurt",
+   "yaourt"
+  ],
+  [
+   "kem",
+   "cream"
+  ],
+  [
+   "phô mai",
+   "cheese"
+  ],
+  [
+   "cà phê",
+   "coffee",
+   "cafe"
+  ],
+  [
+   "trà",
+   "tea"
+  ],
+  [
+   "trà xanh",
+   "green tea"
+  ],
+  [
+   "socola",
+   "sô cô la",
+   "chocolate",
+   "choco",
+   "cacao",
+   "cocoa"
+  ],
+  [
+   "mật ong",
+   "honey"
+  ],
+  [
+   "dừa",
+   "coconut"
+  ],
+  [
+   "xoài",
+   "mango"
+  ],
+  [
+   "dâu",
+   "dâu tây",
+   "strawberry"
+  ],
+  [
+   "việt quất",
+   "blueberry"
+  ],
+  [
+   "chanh dây",
+   "passion fruit"
+  ],
+  [
+   "cam",
+   "orange"
+  ],
+  [
+   "chanh",
+   "lemon",
+   "lime"
+  ],
+  [
+   "nhãn",
+   "longan"
+  ],
+  [
+   "lựu",
+   "pomegranate"
+  ],
+  [
+   "bạc hà",
+   "mint",
+   "spearmint"
+  ],
+  [
+   "quế",
+   "cinnamon"
+  ],
+  [
+   "hạnh nhân",
+   "almond",
+   "almonds"
+  ],
+  [
+   "đậu đỏ",
+   "red bean",
+   "red beans"
+  ],
+  [
+   "trứng muối",
+   "salted egg"
+  ],
+  [
+   "đường",
+   "sugar"
+  ],
+  [
+   "siro",
+   "syrup"
+  ],
+  [
+   "đá",
+   "ice"
+  ],
+  [
+   "giăm bông",
+   "ham"
+  ],
+  [
+   "rượu",
+   "rum",
+   "baileys",
+   "liqueur",
+   "wine"
+  ],
+  [
+   "hạt phỉ",
+   "hazelnut"
+  ],
+  [
+   "caramel",
+   "caramen"
+  ],
+  [
+   "nha đam",
+   "aloe vera"
+  ]
+ ]
+}

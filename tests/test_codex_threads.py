@@ -182,7 +182,7 @@ def resumable_host(svc, *, resume_fails=False, fusion_failures=0, voice_failures
     codex = host.codex
     log = []
 
-    async def create_thread(tools, on_tool, on_event, catalog=None):
+    async def create_thread(tools, on_tool, on_event, catalog=None, knowledge=None):
         log.append("create")
         return await type(codex).create_thread(codex, tools, on_tool, on_event, catalog)
 

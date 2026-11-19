@@ -227,6 +227,7 @@ def main():
     os.chdir(ROOT)
     RUNTIME.mkdir(exist_ok=True)
     env = service_environment(os.environ, RUNTIME / "kiosk.env")
+    launched = set()
     for name, (port, command) in SERVICES.items():
         if args.service not in ("all", name):
             continue
@@ -267,9 +268,29 @@ def main():
                 raise SystemExit(f"{name}: startup failed; see .runtime/kiosk-{name}.log")
             info = {"pid": child.pid, "started": started, "boot": boot_id()}
             (RUNTIME / f"kiosk-{name}.json").write_text(json.dumps(info))
+            launched.add(name)
         print(
             f"{name}: {'running pid ' + str(info['pid']) if info else 'not managed'}; port {port} {'listening' if listening(port) else 'not ready'}"
         )
+    if "api" in launched:
+        # Menu sync, then the item knowledge refresh, detached: start-up never waits on them
+        # (2026-11-19 menu knowledge design; the timer does the same every six hours).
+        with (RUNTIME / "menu-knowledge.log").open("ab") as log:
+            subprocess.Popen(
+                [
+                    str(ROOT / ".venv/bin/python"),
+                    "-B",
+                    str(ROOT / "scripts/menu_knowledge.py"),
+                    "refresh",
+                    "--sync",
+                ],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
     if args.action == "start":
         print("Open http://127.0.0.1:8080 — model warm-up continues in the background.")
 

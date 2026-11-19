@@ -59,3 +59,37 @@ def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
     assert "Reply in the guest's language, Vietnamese or English (Vietnamese when unsure)" in flat
     assert '"Dạ"' in flat
     assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"
+
+
+def test_warm_thread_not_reused_after_knowledge_change():
+    """A thread prepared before a knowledge edit is never handed to a guest (2026-11-19)."""
+
+    class Ready:
+        failed = False
+        peer = type("P", (), {"connectionState": "connected"})()
+        channel = type("C", (), {"readyState": "open"})()
+
+    def knowledge(vi):
+        item = {"name": "A", "description": "", "vi": vi}
+        return {"synonyms": [], "items": {"p1": item}, "reviewed": set()}
+
+    async def run(prepared_with, guest_with):
+        codex = CodexVoice(".")
+        catalog = [{"id": "a", "product_id": "p1", "name": "A", "description": ""}]
+        stopped = []
+
+        async def fresh(*args, **kwargs):
+            return "fresh"
+
+        async def stop(thread):
+            stopped.append(thread)
+
+        codex._create_thread, codex.stop_voice = fresh, stop
+        codex.peers["warm"] = Ready()
+        codex._thread_voices["warm"] = codex.voice
+        codex.prepared = ("warm", codex._snapshot(catalog, prepared_with))
+        thread = await codex.create_thread([], None, None, catalog, guest_with)
+        return thread, stopped
+
+    assert asyncio.run(run(knowledge("a"), knowledge("a"))) == ("warm", [])
+    assert asyncio.run(run(knowledge("a"), knowledge("b"))) == ("fresh", ["warm"])

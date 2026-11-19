@@ -27,7 +27,7 @@ class FakeCodex:
     async def list_voices(self):
         return ["cove", "maple", "rio"]
 
-    async def create_thread(self, tools, on_tool, on_event, catalog=None):
+    async def create_thread(self, tools, on_tool, on_event, catalog=None, knowledge=None):
         ident = f"thread-{len(self.threads) + 1}"
         self.threads.append(ident)
         self.callbacks[ident] = (on_tool, on_event)

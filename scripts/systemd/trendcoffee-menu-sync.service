@@ -1,5 +1,6 @@
 [Unit]
 Description=Refresh the Trend Coffee public menu
+OnSuccess=trendcoffee-menu-knowledge.service
 
 [Service]
 Type=oneshot

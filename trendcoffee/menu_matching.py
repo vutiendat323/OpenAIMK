@@ -153,15 +153,73 @@ def _phrase(term, catalog):
     return [], _suggestions(ranked), "fuzzy", False
 
 
-def match_menu(items, terms):
+def _hint_sound(word):
+    """How speech recognition hears a written word: Vietnamese finals and the vowel after k/c
+    are swapped ("kem" for "cam"). Used only for the knowledge file's other names."""
+    word = re.sub(r"^k", "c", word)
+    word = re.sub(r"(?:nh|ng|n|m)$", "N", word)
+    return re.sub(r"(?:ch|c|t|p)$", "T", word)
+
+
+def _hint_names(hints, items):
+    """(item, normalized words) for every other name in ``hints`` of an item in ``items``."""
+    by_id = {item["id"]: item for item in items}
+    return [
+        (by_id[ident], _normalize(name).split())
+        for ident, names in (hints or {}).items()
+        if ident in by_id
+        for name in names
+        if _normalize(name)
+    ]
+
+
+def _within(words, name, by_sound):
+    """Whether ``name`` occurs in ``words``; by sound only for names of two or more words."""
+    size = len(name)
+    for start in range(len(words) - size + 1):
+        window = words[start : start + size]
+        if window == name:
+            return True
+        # By sound only with one word heard exactly ("kem tươi" for "cam tươi"): two loose
+        # words at once matched "đá say" to "dâu xay" (live 2026-11-19 11:57).
+        if by_sound and size >= 2 and any(a == b for a, b in zip(window, name, strict=True)):
+            pairs = zip(window, name, strict=True)
+            if all(_token_similarity(_hint_sound(a), _hint_sound(b)) >= 2 / 3 for a, b in pairs):
+                return True
+    return False
+
+
+def _hinted(part, confident, suggest):
+    """Item names from the knowledge file, tried only when no real name matched exactly.
+
+    A confident alias resolves its item; any other alias or old name, heard exactly or as a
+    sound-alike ("kem tươi" for the old name "Cam tươi"), is only a suggestion the guest
+    confirms (2026-11-19 menu knowledge design).
+    """
+    words = _clean(part).split()
+    # Resolved only when the alias is the whole spoken name: "nước ép cam" holds the alias
+    # "nước ép" but means Ép Cam, and "bạc xỉu dừa" is not plain Bạc Xỉu (final review
+    # 2026-11-19). Inside a longer name an alias only suggests.
+    resolved = list(dict.fromkeys(item["id"] for item, name in confident if words == name))
+    if len(resolved) == 1:
+        return resolved, []
+    found = [item for item, name in confident + suggest if _within(words, name, True)]
+    unique = list({item["id"]: item for item in found}.values())
+    return [], [{"item_id": i["id"], "name": i["name"], "score": 1.0} for i in unique]
+
+
+def match_menu(items, terms, confident=None, suggest=None):
     """Return resolved catalog IDs and at most three uncertain candidates per query.
 
     ``items`` includes candidates for display. Only ``resolved_item_ids`` are
     confident selections; ``suggestions`` require the customer's clarification.
     Original queries (and their quantities) are retained verbatim in ``matches``.
     The caller owns query validation and catalog freshness/stock annotations.
+    ``confident`` and ``suggest`` map item ids to other names for them (aliases, old
+    names; see menu_knowledge.name_hints): real names always match first.
     """
     catalog = [(item, _normalize(item["name"])) for item in items]
+    hints = (_hint_names(confident, items), _hint_names(suggest, items))
     matches, selected, unmatched = [], set(), []
     for original in terms:
         resolved, suggestions, kinds, missing = [], [], [], False
@@ -173,6 +231,16 @@ def match_menu(items, terms):
         )
         for part in filter(str.strip, parts):
             ids, candidates, kind, unknown = _phrase(part, catalog)
+            if kind != "exact" and (hints[0] or hints[1]):
+                hinted, hinted_suggestions = _hinted(part, *hints)
+                if hinted and not ids:
+                    ids, candidates, kind, unknown = hinted, [], "alias", False
+                else:
+                    # What the real names found stays; the aliases only add suggestions.
+                    extra = [s for s in hinted_suggestions if s["item_id"] not in ids]
+                    if extra:
+                        candidates = extra + candidates
+                        kind, unknown = ("mixed" if ids else "alias"), False
             resolved.extend(ids)
             suggestions.extend(candidates)
             kinds.append(kind)

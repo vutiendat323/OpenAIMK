@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from . import menu_knowledge
 from .merchant import from_environment
 from .service import Service
 
@@ -25,7 +26,11 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--requests", type=int, default=300)
     args = parser.parse_args(argv)
-    service = Service(args.db, merchant=from_environment())
+    service = Service(
+        args.db,
+        merchant=from_environment(),
+        menu_knowledge_paths=(menu_knowledge.REVIEWED_PATH, menu_knowledge.AUTO_PATH),
+    )
     if args.command in ["init", "import"]:
         service.ingest(json.loads(Path(args.bundle).read_text()))
         print(json.dumps({"imported": True, "menu_items": len(service.menu()), "db": args.db}))

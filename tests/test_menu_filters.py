@@ -9,6 +9,7 @@ filters return every matching item, ordered by price when asked, and the screen 
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import pytest
 from test_kiosk_runtime import FakeCodex
@@ -198,3 +199,59 @@ def test_the_menu_snapshot_keeps_every_item_and_drops_only_repeated_fields(catal
         separators=(",", ":"),
     )
     assert len(text) < 0.75 * len(old)
+
+
+# 2026-11-19 menu knowledge (docs/superpowers/specs/2026-11-19-menu-knowledge-design.md).
+def _fixture_rows():
+    path = Path(__file__).parent / "fixtures" / "menu-2026-11-19.json"
+    return json.loads(path.read_text())
+
+
+def test_snapshot_with_empty_knowledge_differs_only_by_alcohol():
+    rows = _fixture_rows()
+    plain = [row for row in rows if row["name"].strip() != "Coffee Trend"]
+    plain = [row for row in plain if "rum" not in row["description"]]
+    plain = [row for row in plain if "Baileys" not in row["description"]]
+    empty = {"synonyms": [], "items": {}, "reviewed": set()}
+    assert compact_catalog(plain, empty) == compact_catalog(plain) == compact_catalog(plain, None)
+    legend, body = compact_catalog(rows).split("\n")
+    data = {row["name"].strip(): row for row in json.loads(body)}
+    assert data["Coffee Trend"]["alcohol"] == "Baileys"
+    assert data["Tiramisu Choco Đá Xay"]["alcohol"] == "rum"
+    assert "alcohol" not in data["Cà Phê Đen"]
+    assert "never 'no'" in legend
+
+
+def test_snapshot_rows_carry_applying_knowledge():
+    rows = _fixture_rows()
+    matcha = next(row for row in rows if row["name"] == "Matcha Đá Xay")
+    black = next(row for row in rows if row["name"] == "Cà Phê Đen")
+    knowledge = {
+        "synonyms": [],
+        "reviewed": set(),
+        "items": {
+            matcha["product_id"]: {
+                "name": matcha["name"],
+                "description": matcha["description"],
+                "vi": "Matcha xay với đá, phủ kem tươi",
+                "has": ["matcha", "kem tươi"],
+                "marks": {"tea": True, "milk": True, "sweet": "ngọt", "serve": "đá xay"},
+                "aliases": ["matcha xay"],
+                "old_names": ["Matcha cũ"],
+            },
+            black["product_id"]: {"name": "Cà phê đen cũ", "description": "", "vi": "x"},
+        },
+    }
+    legend, body = compact_catalog(rows, knowledge).split("\n")
+    data = {row["name"].strip(): row for row in json.loads(body)}
+    row = data["Matcha Đá Xay"]
+    assert row["vi"] == "Matcha xay với đá, phủ kem tươi"
+    assert row["has"] == ["matcha", "kem tươi"]
+    assert row["tea"] is row["milk"] is True
+    # Aliases stay out of the snapshot (final review 2026-11-19: has is the fuller fact and the
+    # token budget fits one of the two); kiosk_menu's name matching reads them.
+    assert (row["sweet"], row["serve"]) == ("ngọt", "đá xay") and "alias" not in row
+    assert "description" not in row and "Matcha cũ" not in body
+    assert data["Cà Phê Đen"]["description"] == black["description"]
+    assert "vi" not in data["Cà Phê Đen"]
+    assert "a missing field is unknown, never 'no'" in legend

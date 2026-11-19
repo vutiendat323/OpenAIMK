@@ -122,7 +122,7 @@ class FakeReader:
     def __init__(self, transcript=None):
         self.transcript, self.voice, self.said, self.stopped = transcript, "x", [], False
 
-    async def create_thread(self, tools, on_tool, on_event, catalog=None):
+    async def create_thread(self, tools, on_tool, on_event, catalog=None, knowledge=None):
         self.on_event = on_event
         return "thread"
 

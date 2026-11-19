@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from . import menu_knowledge
 from .agent import Agent
 from .merchant import from_environment
 from .service import Service, ServiceError
@@ -83,7 +84,9 @@ class TimingUpdate(Input):
 
 def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     svc = service or Service(
-        os.environ.get("TREND_DB", ".runtime/trendcoffee.db"), merchant=from_environment()
+        os.environ.get("TREND_DB", ".runtime/trendcoffee.db"),
+        merchant=from_environment(),
+        menu_knowledge_paths=(menu_knowledge.REVIEWED_PATH, menu_knowledge.AUTO_PATH),
     )
     from .kiosk_timing import KioskTiming
 

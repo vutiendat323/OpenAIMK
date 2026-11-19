@@ -312,7 +312,9 @@ def test_the_prompt_gives_each_drink_in_full_and_has_one_lookup_rule():
     assert "never clear the cart to change a quantity" in flat.lower()
     assert "resolve EACH independently with kiosk_menu" not in flat
     assert "clearly named drink in the snapshot: use its ID directly" in flat
-    assert len(INSTRUCTIONS.split()) < 1300, len(INSTRUCTIONS.split())
+    # +150 words for the menu knowledge rules (ingredients, staff-like suggestions, alcohol,
+    # allergy), 2026-11-19.
+    assert len(INSTRUCTIONS.split()) < 1460, len(INSTRUCTIONS.split())
 
 
 def test_the_prompt_swaps_a_drink_by_removing_the_old_one():
@@ -326,7 +328,7 @@ def test_the_prompt_swaps_a_drink_by_removing_the_old_one():
     assert "call kiosk_cart action=remove for the old drink" in flat
     assert "a line never removes another drink" in flat.lower()
     assert "check the returned cart" in flat.lower()
-    assert len(INSTRUCTIONS.split()) < 1350, len(INSTRUCTIONS.split())
+    assert len(INSTRUCTIONS.split()) < 1460, len(INSTRUCTIONS.split())
 
 
 def test_the_checkout_tool_says_it_replaces_a_waiting_drink_and_waits_for_a_yes():

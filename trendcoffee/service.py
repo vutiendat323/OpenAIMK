@@ -12,6 +12,7 @@ import unicodedata
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from . import menu_knowledge
 from .menu_matching import SORTS, in_category, match_menu, resolve_category
 from .store import Store
 
@@ -22,9 +23,18 @@ class ServiceError(Exception):
         self.code, self.status = code, status
 
 
-def _menu_filters(category, min_price_vnd, max_price_vnd, sort):
+def _menu_filters(
+    category, min_price_vnd, max_price_vnd, sort, ingredient=None, without_ingredient=None
+):
     """Validated menu filters that were given; an empty dict when there are none."""
     filters = {}
+    if ingredient is not None and without_ingredient is not None:
+        raise ServiceError("invalid_menu_filter")
+    for name, value in (("ingredient", ingredient), ("without_ingredient", without_ingredient)):
+        if value is not None:
+            if not isinstance(value, str) or not 0 < len(value.strip()) <= 100:
+                raise ServiceError("invalid_menu_filter")
+            filters[name] = value.strip()
     if category is not None:
         if not isinstance(category, str) or not 0 < len(category.strip()) <= 100:
             raise ServiceError("invalid_menu_filter")
@@ -86,8 +96,10 @@ def timestamp(value):
 class Service:
     catalog_max_age = 24 * 3600
 
-    def __init__(self, path, merchant=None, printer=None):
+    def __init__(self, path, merchant=None, printer=None, menu_knowledge_paths=()):
         self.store = Store(path)
+        # Item knowledge files, first one winning (menu_knowledge.py); none unless passed.
+        self.menu_knowledge_paths = tuple(menu_knowledge_paths)
         self.merchant = merchant
         from .invoices import InvoicePrinter
         from .printer import CupsPrinter
@@ -220,6 +232,10 @@ class Service:
     def menu(self, query=""):
         return self.menu_search(query)["items"]
 
+    def menu_knowledge(self):
+        """The item knowledge Codex reads, read fresh: the refresh may have changed it."""
+        return menu_knowledge.load(*self.menu_knowledge_paths)
+
     def tables(self, table_label=None):
         if not self.merchant:
             raise ServiceError("live_tables_unavailable", 503)
@@ -254,6 +270,8 @@ class Service:
         min_price_vnd=None,
         max_price_vnd=None,
         sort=None,
+        ingredient=None,
+        without_ingredient=None,
     ):
         with self.store.connect() as db:
             db.execute("BEGIN")  # Read products and category metadata from one snapshot.
@@ -273,7 +291,9 @@ class Service:
             categories = list(groups.values())
         for item in items:
             item["stale"] = time.time() - timestamp(item["verified_at"]) > self.catalog_max_age
-        filters = _menu_filters(category, min_price_vnd, max_price_vnd, sort)
+        filters = _menu_filters(
+            category, min_price_vnd, max_price_vnd, sort, ingredient, without_ingredient
+        )
         if item_ids is not None and filters:
             raise ServiceError("invalid_menu_selection")
         if item_ids is not None:
@@ -308,11 +328,26 @@ class Service:
             items = [item for item in items if item["price_vnd"] >= filters["min_price_vnd"]]
         if filters.get("max_price_vnd") is not None:
             items = [item for item in items if item["price_vnd"] <= filters["max_price_vnd"]]
+        knowledge = self.menu_knowledge()
+        unlisted = None
+        word = filters.get("ingredient") or filters.get("without_ingredient")
+        if word:
+            # The kiosk finds every item with (or without) the ingredient; Codex only words
+            # the answer (2026-11-19: scanning the snapshot itself missed Matcha Đá Xay).
+            without = "without_ingredient" in filters
+            ids, unlisted = menu_knowledge.ingredient_search(
+                items, knowledge, word, without=without
+            )
+            wanted = set(ids)
+            items = [item for item in items if item["id"] in wanted]
         terms = ([query] if query.strip() else []) + (queries or [])
         if len(terms) > 20 or any(not isinstance(q, str) or len(q) > 500 for q in terms):
             raise ServiceError("invalid_menu_queries")
-        result = match_menu(items, terms)
+        hints = menu_knowledge.name_hints(knowledge, items)
+        result = match_menu(items, terms, *hints)
         result["categories"] = categories
+        if unlisted is not None and "without_ingredient" in filters:
+            result["unlisted_item_ids"] = unlisted
         if terms and result["requires_clarification"]:
             # An unmatched phrase can be a preference rather than a product name.
             # Let the model inspect the full source instead of inferring absence.

@@ -2812,3 +2812,50 @@ No configuration met all four (VERDICT: NO-GO).
 - Applied 15:57: frontend built (only these 4 frontend files changed since the 2026-11-16 14:04
   build; bundle `index-BuSPdMOI.js`), API restarted (PID 95945; health ok, kiosk and Visual link
   15:57:09, worker MossFormer2 15:57:23). The kiosk page shows it after a reload (F5).
+
+## Menu knowledge: richer item facts, ingredient lookup, aliases — 2026-11-19
+
+- Design `docs/superpowers/specs/2026-11-19-menu-knowledge-design.md`, plan
+  `docs/superpowers/plans/2026-11-19-menu-knowledge.md` (user approved; executed inline).
+- `data/menu-knowledge.json`: 52 entries drafted by Claude from the merchant data (Vietnamese
+  description, ingredients, coffee/tea/milk marks, sweetness, hot/iced only where the data says,
+  aliases, old names), 34 synonym groups. Alcohol is computed from the merchant text, never stored.
+  Read and approved by the user 2026-11-19.
+- Codex's snapshot carries vi, has and marks (aliases stay out for the token budget);
+  `kiosk_menu(ingredient=…, without_ingredient=…)` finds items on the kiosk side (marks and dairy
+  words count, accents kept when given, unlisted items never called free of anything); confident
+  aliases resolve only as the whole spoken name, old names and drafts only suggest.
+  New Codex rules: ingredients, staff-like suggestions that never end at "không có", alcohol,
+  allergy (148 words; INSTRUCTIONS word caps in `tests/test_voice_checkout.py` raised to 1500/1510,
+  other uncommitted rules had already reached 1,350).
+- Refresh: `scripts/menu_knowledge.py refresh` (after the 6-hourly menu sync via `OnSuccess=` and at
+  kiosk start, detached) drafts new/changed items with `codex exec --ephemeral` into the git-ignored
+  `.runtime/menu-knowledge-auto.json`; one real draft 6.0 s, no session file left.
+- Live eval (`scripts/menu_knowledge_eval.py`, 7 questions × 3, `output/menu-knowledge-eval-2026-11-19/`):
+  baseline median 5.51 s, 10,844 input tokens → after median 5.38 s, 12,569 (+1,725). Whipped cream:
+  baseline named 3–4 of 6 items, after 6 of 6 with `ingredient=` in 3/3; "cho bé" never names an
+  alcoholic item; alcohol answered with the spirit; no answer ends at "không có"; "bạc sỉu" →
+  Cà Phê Bạc Xỉu 3/3.
+- Final review (fresh reviewer): 2 critical + 3 important fixed with tests (alias inside a longer
+  name, without_ingredient ignoring marks/dairy, accents, reviewed entry hiding its draft, has vs
+  aliases in the snapshot); 4 minors deferred (ledger `.superpowers/sdd/2026-11-19-menu-knowledge/`).
+- User approved the knowledge file 2026-11-19 (`reviewed_on` set). Deployed 11:55: both systemd
+  units installed (`OnSuccess=` live), one refresh run (nothing to draft; check: missing [],
+  ignored [], auto []), API restarted (PID 188593; only this plan's files changed since 09:01);
+  the start hook ran sync + refresh. Kiosk page needs no rebuild. Not committed. Not yet tried by
+  a guest.
+- 2026-11-19 12:0x, first live guest (11:57): "yogurt đá say" got the suggestions Yaourt Dâu and Dâu
+  Kem (not Yaourt Xoài), because the alias sound-alike matched two loose words at once ("đá"~"dâu",
+  "say"~"xay"). Fix: a sound-alike alias needs one word heard exactly
+  (`test_sound_alike_alias_needs_one_exact_word`); aliases "yogurt đá xay"/"sữa chua đá xay" on both
+  Yaourt items, so the guest is asked which of the two. API restarted (PID 192949).
+  Same session, not from this feature: the voice promised twice without handing over (kiosk
+  takeover, as 74 times before in the log) and then spoke the takeover note to the guest ("lúc nãy em
+  chưa chuyển yêu cầu đó đi…", "em vẫn đang đợi phản hồi…").
+- 2026-11-19 12:2x: the promise takeover note (`claim_guard.takeover_note`) is now private: it tells
+  the voice never to mention the check, delegating, Codex or waiting, and gives one wait phrase
+  ("Dạ, bạn chờ em một chút nhé."). Test `test_takeover_note_is_private_and_gives_a_short_wait_phrase`.
+  Synthetic probe (`scripts/takeover_note_eval.py`, text items, 6 runs each,
+  `output/takeover-note-eval-2026-11-19/`): old 1/6 and new 1/6 flagged (new one "để em kiểm tra
+  một chút"); the live leak was not reproduced by text items, so this is "no worse", not proof.
+  API restarted. Watch the next live takeovers.

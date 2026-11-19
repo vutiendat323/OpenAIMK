@@ -1,0 +1,1250 @@
+[
+ {
+  "id": "009d435ea6",
+  "name": "Ép Cam ",
+  "description": "Fresh orange juice, sugar, spearmint, and dried orange.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 45000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "6706183e96",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "f16356be2b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "03d9fe8299",
+  "name": "Trà Đào Nhãn",
+  "description": "",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 58000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "1dcb6f6e29",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "5b604afdab",
+  "evidence": "public_api"
+ },
+ {
+  "id": "0824183336",
+  "name": "Affogato - Kem Cà Phê",
+  "description": "Robusta espresso, coconut ice cream, and sliced almonds.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 55000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "fd118fb9cb",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "a2e1545a8b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "0fb3dc7672",
+  "name": "Passion Fruit Mousse",
+  "description": "Passion fruit puree, whipping cream, sugar, gelatin, and sponge cake.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 39000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "34cd56d950",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "d76ebc9fe7",
+  "evidence": "public_api"
+ },
+ {
+  "id": "11317f74ab",
+  "name": "Cinnamon Rolls",
+  "description": "Brown sugar cinnamon pastry, cinnamon powder.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 46000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "94419d7903",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "e68c64b687",
+  "evidence": "public_api"
+ },
+ {
+  "id": "14b7c5a334",
+  "name": "Yaourt Dâu Đá Xay",
+  "description": "Ice, sweetened condensed milk, fresh lime, frappe powder, strawberry jam, yogurt foam, and dried strawberry pieces.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 65000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "f0e8b1465d",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "f16e322720",
+  "evidence": "public_api"
+ },
+ {
+  "id": "17a9ea0529",
+  "name": "Matcha Coco ",
+  "description": "Matcha Kem Dừa",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 60000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "02b4e9d8ea",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "c7a6f4b1a9",
+  "evidence": "public_api"
+ },
+ {
+  "id": "1d8be39d98",
+  "name": "Matcha Đá Xay",
+  "description": "Matcha powder, fresh milk, sugar, frappe powder, caramel sauce, whipped cream, ice, and matcha powder.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 65000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "6c39112089",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "1bd95eb56b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "1e0c69ddae",
+  "name": "Chocolate Coco",
+  "description": "Chocolate Kem Dừa",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 60000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "f1758d2c75",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "e0e74007a2",
+  "evidence": "public_api"
+ },
+ {
+  "id": "37f59783d8",
+  "name": "Cold Brew Original",
+  "description": "100% cold brew coffee.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 52000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "7dd3899ef1",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "191c790993",
+  "evidence": "public_api"
+ },
+ {
+  "id": "3a2b2e85ae",
+  "name": "Pizza Hải sản",
+  "description": "Pizza Seafood ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 226000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "3924bba0a6",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "98641c51d4",
+  "evidence": "public_api"
+ },
+ {
+  "id": "3a776674aa",
+  "name": "Pizza Tôm sốt Mayo",
+  "description": "Pizza Shrimp Mayo ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 215000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "d63aab42fd",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "b76f01c84c",
+  "evidence": "public_api"
+ },
+ {
+  "id": "3c3a7d1000",
+  "name": "Strawberry matcha latte",
+  "description": "Strawberry matcha latte",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 60000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "f1fb9b1ae7",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "9399084dfd",
+  "evidence": "public_api"
+ },
+ {
+  "id": "3e71664002",
+  "name": "Matcha Latte",
+  "description": "Japanese matcha powder, pasteurized milk, sweetened condensed milk, and non-dairy creamer.",
+  "category": "matcha",
+  "category_id": "285daf31aa",
+  "price_vnd": 55000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "2e1d698f8a",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "a6efec63e9",
+  "evidence": "public_api"
+ },
+ {
+  "id": "44a5c06118",
+  "name": "Cold Brew Yuzu Xoài",
+  "description": "Cold brew coffee, syrup, mango jam, mint leaves, and dried orange.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 52000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "59aee752f6",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "50c3d6f588",
+  "evidence": "public_api"
+ },
+ {
+  "id": "4522692d25",
+  "name": "Yaourt Xoài Đá Xay",
+  "description": "Ice, sweetened condensed milk, fresh lime, frappe powder, mango jam, and yogurt foam.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 65000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "2ac9c59369",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "c041a7cfd8",
+  "evidence": "public_api"
+ },
+ {
+  "id": "4b975e456b",
+  "name": "Matcha Trend",
+  "description": "Japanese matcha, fresh milk, sweetened condensed milk, Rich's creamer, Baileys Irish Cream liqueur, caramel sauce, cream foam, and sugar candy.",
+  "category": "matcha",
+  "category_id": "285daf31aa",
+  "price_vnd": 60000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "47d8f8f865",
+  "is_top_sell": true,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "cdd17c9959",
+  "evidence": "public_api"
+ },
+ {
+  "id": "541171e383",
+  "name": "Pizza thịt nguội",
+  "description": "Pizza Meatlove ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 205000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "9c3ebf7e5f",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "2c67189feb",
+  "evidence": "public_api"
+ },
+ {
+  "id": "55dee01f23",
+  "name": "Pizza Gà sốt lươn",
+  "description": "Pizza Chicken Unagi  ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 150000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "eedff088f7",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "dcc19cbf24",
+  "evidence": "public_api"
+ },
+ {
+  "id": "56e8a82f8e",
+  "name": "Trà Thảo Mộc Mật Ong",
+  "description": "Herbal tea blend and honey.",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 49000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "9b2e64a826",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "465712c3db",
+  "evidence": "public_api"
+ },
+ {
+  "id": "59e77e43ed",
+  "name": "Bánh lạnh",
+  "description": "",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 39000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "61559f1a5e",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "4affee3ceb",
+  "evidence": "public_api"
+ },
+ {
+  "id": "613bacd3b8",
+  "name": "Mousse Tiramisu",
+  "description": "Mascarpone cheese, whipping cream, coffee, cocoa powder, sugar, and sponge cake.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 39000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "f74cd4a56a",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "520d420119",
+  "evidence": "public_api"
+ },
+ {
+  "id": "646e9c2227",
+  "name": "Espresso",
+  "description": "100% Arabica coffee beans",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 45000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "5969c51624",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "4049894baa",
+  "evidence": "public_api"
+ },
+ {
+  "id": "6e9386a60c",
+  "name": "Pizza Rau củ",
+  "description": "Pizza Veggie",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 129000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "aeb9af77d3",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "085161bd78",
+  "evidence": "public_api"
+ },
+ {
+  "id": "7000690925",
+  "name": "Pizza 4 loại phô mai",
+  "description": "Pizza Four cheese ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 150000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "1f5e1244fb",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "bac988656d",
+  "evidence": "public_api"
+ },
+ {
+  "id": "719628a805",
+  "name": "Blueberry Mousse",
+  "description": "Blueberry puree, whipping cream, sugar, gelatin, and sponge cake.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 39000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "02958af6a2",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "c63bda742b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "7c4f10298d",
+  "name": "Matcha Ribbon Croissant",
+  "description": "Bow-shaped pastry, matcha cream filling, matcha powder.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 46000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "9623c6083f",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "cb75ca8629",
+  "evidence": "public_api"
+ },
+ {
+  "id": "7c7b9ab0b8",
+  "name": "Pizza Thịt heo muối Parma & Phô mai Burrata",
+  "description": "Pizza Parma & Burrata ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 377000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "0d7a7f4460",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "6e406cc096",
+  "evidence": "public_api"
+ },
+ {
+  "id": "7d8b575a98",
+  "name": "Salted Egg Danish",
+  "description": "Danish pastry, salted egg custard, crushed salted egg yolk, Rich's cream.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 46000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "e9619009d0",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "f4bd6f90f0",
+  "evidence": "public_api"
+ },
+ {
+  "id": "8873b2deef",
+  "name": "Dâu Kem Đá Xay",
+  "description": "Ice, strawberry jam, sweetened condensed milk, frappe powder, fresh milk, whipped cream, and freeze-dried strawberry.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 65000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "db5c602d8c",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "de4b236ec9",
+  "evidence": "public_api"
+ },
+ {
+  "id": "89061675fb",
+  "name": "Pain Suisse",
+  "description": "Chocolate chip pastry roll, chocolate sauce, honey.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 46000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "f6cf366066",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "1bc4191076",
+  "evidence": "public_api"
+ },
+ {
+  "id": "8d682f0c40",
+  "name": "Trà Lựu Nhãn",
+  "description": "Green tea, pomegranate and aloe vera jam, pomegranate syrup, sugar, longan,  mint, and dried orange.",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 55000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "d68a13f553",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "21ed1c09ba",
+  "evidence": "public_api"
+ },
+ {
+  "id": "916658e604",
+  "name": "Cà Phê Sữa",
+  "description": "Robusta coffee and sweetened condensed milk.\n",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 40000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "6f30478a3d",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "9c64b898ca",
+  "evidence": "public_api"
+ },
+ {
+  "id": "94c13206f4",
+  "name": "Cà Phê Muối ",
+  "description": "Coffee, salted cream foam, sweetened condensed milk, and cocoa powder.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 52000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "88364dc9f0",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "c08240314c",
+  "evidence": "public_api"
+ },
+ {
+  "id": "9669f3e18b",
+  "name": "Đậu Đỏ Đá Xay",
+  "description": "Ice, red beans, sugar syrup, and Rich's non-dairy creamer.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 55000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "943371828d",
+  "is_top_sell": true,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "0573c43207",
+  "evidence": "public_api"
+ },
+ {
+  "id": "9b462a432f",
+  "name": "Nước Dừa",
+  "description": "Fresh coconut water.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 39000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "721cd01523",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "9ddf3e75ce",
+  "evidence": "public_api"
+ },
+ {
+  "id": "a416ea5091",
+  "name": "Cà Phê Bạc Xỉu",
+  "description": "Robusta coffee, pasteurized milk, sweetened condensed milk, and Rich's creamer.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 48000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "725b037f8b",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "a524908a0b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "a69f6ceccc",
+  "name": "Croissant Ham & Cheese",
+  "description": "Butter croissant, ham, and cheese.",
+  "category": "món bánh",
+  "category_id": "29e0552928",
+  "price_vnd": 49000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "91654f2d02",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "3481f17a4d",
+  "evidence": "public_api"
+ },
+ {
+  "id": "b4ace78210",
+  "name": "Choco Latte ",
+  "description": "Chocolate sauce, sweetened condensed milk, fresh milk, chocolate powder, and marshmallows.\n",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 50000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "c5fb8d4f4a",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "8daa612431",
+  "evidence": "public_api"
+ },
+ {
+  "id": "cb201f3041",
+  "name": "Trà Nho Xanh Kiwi",
+  "description": "",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 55000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "ea113ceea8",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "b7d7a52a60",
+  "evidence": "public_api"
+ },
+ {
+  "id": "d409dab0fb",
+  "name": "Cà Phê Tiramisu",
+  "description": "Coffee Tiramisu.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 52000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "a433dc5046",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "57cdefd523",
+  "evidence": "public_api"
+ },
+ {
+  "id": "d5de540d4c",
+  "name": "Cà Phê Đen",
+  "description": "Robusta coffee and sugar.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 35000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "23f99adf51",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "2db53c5024",
+  "evidence": "public_api"
+ },
+ {
+  "id": "d8876d1f59",
+  "name": "Pizza Bò sốt nước tương",
+  "description": "Pizza Soy Beef ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 194000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "258c5f880e",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "1281aff99f",
+  "evidence": "public_api"
+ },
+ {
+  "id": "dca9e8648e",
+  "name": "Tiramisu Choco Đá Xay",
+  "description": "Ice, cocoa powder, sugar syrup, tiramisu syrup, rum, frappe powder, whipped cream, crushed Oreo cookies, and chocolate sauce.",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 65000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "c7f1e73c50",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "993724928b",
+  "evidence": "public_api"
+ },
+ {
+  "id": "ddbb5e01f2",
+  "name": "Americano",
+  "description": "Arabica espresso and filtered water.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 50000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "79468ddcbe",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "4424d91dd1",
+  "evidence": "public_api"
+ },
+ {
+  "id": "ddd67f773a",
+  "name": "Cà Phê Hạt Dẻ Cười",
+  "description": "Robusta coffee, pasteurized milk, hazelnut syrup, sweetened condensed milk, and caramel sauce.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 52000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "613ab383b5",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "159b3abea3",
+  "evidence": "public_api"
+ },
+ {
+  "id": "e04c114796",
+  "name": "Nước ép các loại",
+  "description": "",
+  "category": "sinh tố",
+  "category_id": "e6cfb79d94",
+  "price_vnd": 49000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "b531e1a1f0",
+  "is_top_sell": false,
+  "is_new": true,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "93af23ddbe",
+  "evidence": "public_api"
+ },
+ {
+  "id": "e62b3e891c",
+  "name": "Trà Sữa Bá Tước ",
+  "description": "",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 58000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "82bd49f25a",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "7d353aa2cb",
+  "evidence": "public_api"
+ },
+ {
+  "id": "ea887d07d9",
+  "name": "Coffee Trend",
+  "description": "Coffee, fresh milk, sweetened condensed milk, Rich's creamer, Baileys Irish Cream liqueur, chocolate sauce, cream foam, chocolate powder, and sugar candy.",
+  "category": "cà phê",
+  "category_id": "d07665b001",
+  "price_vnd": 60000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "b6390e4a95",
+  "is_top_sell": true,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "a3a3fbbdf7",
+  "evidence": "public_api"
+ },
+ {
+  "id": "f02ac3eb8d",
+  "name": "Pizza Truyền Thống Ý",
+  "description": "Pizza Margherita ",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 107000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "23e16ffae8",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "da84ccf734",
+  "evidence": "public_api"
+ },
+ {
+  "id": "f3206f9882",
+  "name": "Pizza Njuda & Mushroom ",
+  "description": "Pizza Thịt cay & Nấm",
+  "category": "món ăn",
+  "category_id": "24dffe01f6",
+  "price_vnd": 160000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "01c157d92c",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "e38d08a399",
+  "evidence": "public_api"
+ },
+ {
+  "id": "f3beccfac9",
+  "name": "Trà Lipton Chanh Mật Ong",
+  "description": "Lipton tea, fresh lemon juice, lemon slices, and honey.",
+  "category": "món trà",
+  "category_id": "a87d969ab5",
+  "price_vnd": 49000,
+  "options": {
+   "size": [
+    "tiêu chuẩn"
+   ]
+  },
+  "product_id": "e57dbb7519",
+  "is_top_sell": false,
+  "is_new": false,
+  "availability": "unknown",
+  "approved": true,
+  "verified_at": "2026-11-19T00:38:23.893Z",
+  "source_url": "https://trendcoffee.net/api/latest/menu/specific/public?date=2026-11-19&branch=ba9355f797&page=1",
+  "branch_id": "ba9355f797",
+  "variant_name": "tiêu chuẩn",
+  "menu_item_id": "2cc8f7ce8a",
+  "evidence": "public_api"
+ }
+]

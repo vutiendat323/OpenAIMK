@@ -148,3 +148,168 @@ def test_empty_query_returns_full_catalog_without_clarification(items):
     assert result["items"] == items
     assert result["matches"] == []
     assert result["requires_clarification"] is False
+
+
+# 2026-11-19 menu knowledge: aliases and old names (menu_knowledge.name_hints).
+def _rows():
+    return json.loads((Path(__file__).parent / "fixtures" / "menu-2026-11-19.json").read_text())
+
+
+def _hints(rows, reviewed=None, auto=None):
+    from trendcoffee import menu_knowledge
+
+    def items(fields_by_name):
+        found = {}
+        for name, fields in (fields_by_name or {}).items():
+            row = next(r for r in rows if r["name"].strip() == name)
+            found[row["product_id"]] = {
+                "name": row["name"],
+                "description": row["description"],
+                **fields,
+            }
+        return found
+
+    knowledge = {
+        "synonyms": [],
+        "items": {**items(auto), **items(reviewed)},
+        "reviewed": set(items(reviewed)),
+    }
+    return menu_knowledge.name_hints(knowledge, rows)
+
+
+def _match(rows, query, hints):
+    return match_menu(rows, [query], *hints)["matches"][0]
+
+
+def _id(rows, name):
+    return next(r["id"] for r in rows if r["name"].strip() == name)
+
+
+def test_confident_alias_resolves():
+    rows = _rows()
+    hints = _hints(rows, reviewed={"Cà Phê Bạc Xỉu": {"aliases": ["bạc xỉu"]}})
+    match = _match(rows, "bạc xỉu", hints)
+    assert match["resolved_item_ids"] == [_id(rows, "Cà Phê Bạc Xỉu")]
+    assert match["requires_clarification"] is False
+
+
+def test_old_name_is_only_a_suggestion():
+    rows = _rows()
+    hints = _hints(rows, reviewed={"Trà Đào Nhãn": {"old_names": ["Trà vải đào"]}})
+    match = _match(rows, "cho mình một trà vải đào", hints)
+    assert match["resolved_item_ids"] == []
+    assert [s["item_id"] for s in match["suggestions"]] == [_id(rows, "Trà Đào Nhãn")]
+    assert match["requires_clarification"] is True
+
+
+def test_auto_alias_is_only_a_suggestion():
+    rows = _rows()
+    hints = _hints(rows, auto={"Cà Phê Bạc Xỉu": {"aliases": ["bạc xỉu"]}})
+    match = _match(rows, "bạc xỉu", hints)
+    assert match["resolved_item_ids"] == []
+    assert match["requires_clarification"] is True
+
+
+def test_shared_or_subset_alias_is_a_suggestion():
+    rows = _rows()
+    hints = _hints(rows, reviewed={"Cold Brew Original": {"aliases": ["cold brew"]}})
+    match = _match(rows, "cold brew", hints)
+    assert match["resolved_item_ids"] == []
+    assert {s["item_id"] for s in match["suggestions"]} == {
+        _id(rows, "Cold Brew Original"),
+        _id(rows, "Cold Brew Yuzu Xoài"),
+    }
+    shared = _hints(
+        rows,
+        reviewed={
+            "Cà Phê Đen": {"aliases": ["cà phê nhà"]},
+            "Cà Phê Sữa": {"aliases": ["cà phê nhà"]},
+        },
+    )
+    assert _match(rows, "cà phê nhà", shared)["resolved_item_ids"] == []
+
+
+def test_misheard_kem_tuoi_suggests_ep_cam():
+    rows = _rows()
+    hints = _hints(rows, reviewed={"Ép Cam": {"old_names": ["Cam tươi."]}})
+    match = _match(rows, "cho mình một kem tươi", hints)
+    assert match["resolved_item_ids"] == []
+    assert _id(rows, "Ép Cam") in [s["item_id"] for s in match["suggestions"]]
+
+
+def test_real_names_still_resolve_with_hints():
+    rows = _rows()
+    hints = _hints(
+        rows,
+        reviewed={
+            "Cà Phê Bạc Xỉu": {"aliases": ["bạc xỉu", "Cà Phê Sữa"]},
+            "Cold Brew Original": {"aliases": ["cold brew"]},
+            "Ép Cam": {"old_names": ["Cam tươi."]},
+        },
+    )
+    for row in rows:
+        match = _match(rows, row["name"], hints)
+        assert match["resolved_item_ids"] == [row["id"]], row["name"]
+
+
+def test_real_names_still_resolve_with_the_committed_knowledge():
+    from trendcoffee import menu_knowledge
+
+    rows = _rows()
+    hints = menu_knowledge.name_hints(menu_knowledge.load(menu_knowledge.REVIEWED_PATH), rows)
+    for row in rows:
+        match = _match(rows, row["name"], hints)
+        assert match["resolved_item_ids"] == [row["id"]], row["name"]
+    cold = _match(rows, "cold brew", hints)
+    assert cold["resolved_item_ids"] == [] and len(cold["suggestions"]) == 2
+    assert _match(rows, "bạc xỉu", hints)["resolved_item_ids"] == [_id(rows, "Cà Phê Bạc Xỉu")]
+    misheard = _match(rows, "cho mình một kem tươi", hints)
+    assert misheard["resolved_item_ids"] == []
+    assert _id(rows, "Ép Cam") in [s["item_id"] for s in misheard["suggestions"]]
+
+
+# Final review 2026-11-19 (C1): an alias resolves only when it is the whole spoken name, and
+# never drops what the real names already found.
+@pytest.mark.parametrize(
+    "query,not_resolved",
+    [
+        ("cho mình một nước ép cam", "Nước ép các loại"),
+        ("hai bạc xỉu một cold brew", "Cà Phê Bạc Xỉu"),
+        ("trà đào cam sả", "Trà Đào Nhãn"),
+        ("bạc xỉu dừa", "Cà Phê Bạc Xỉu"),
+        ("matcha sữa dâu", "Matcha Latte"),
+        ("nước ép dừa", "Nước ép các loại"),
+        ("bánh quế", "Cinnamon Rolls"),
+    ],
+)
+def test_alias_inside_a_longer_name_is_only_a_suggestion(query, not_resolved):
+    from trendcoffee import menu_knowledge
+
+    rows = _rows()
+    hints = menu_knowledge.name_hints(menu_knowledge.load(menu_knowledge.REVIEWED_PATH), rows)
+    match = _match(rows, query, hints)
+    assert _id(rows, not_resolved) not in match["resolved_item_ids"]
+
+
+def test_alias_never_drops_a_real_name_match():
+    from trendcoffee import menu_knowledge
+
+    rows = _rows()
+    hints = menu_knowledge.name_hints(menu_knowledge.load(menu_knowledge.REVIEWED_PATH), rows)
+    match = _match(rows, "cà phê sữa trà đào", hints)
+    assert _id(rows, "Cà Phê Sữa") in match["resolved_item_ids"]
+
+
+# Live 2026-11-19 11:57: "yogurt đá say" sounded like the aliases "dâu xay" and "yaourt dâu"
+# word by word ("đá"~"dâu", "say"~"xay"), so the guest was offered Dâu Kem and not Yaourt Xoài.
+# A sound-alike needs at least one word heard exactly.
+def test_sound_alike_alias_needs_one_exact_word():
+    from trendcoffee import menu_knowledge
+
+    rows = _rows()
+    hints = menu_knowledge.name_hints(menu_knowledge.load(menu_knowledge.REVIEWED_PATH), rows)
+    match = _match(rows, "cho mình một yogurt đá say", hints)
+    suggested = {s["name"].strip() for s in match["suggestions"]}
+    assert "Dâu Kem Đá Xay" not in suggested
+    assert match["resolved_item_ids"] == []
+    assert {"Yaourt Dâu Đá Xay", "Yaourt Xoài Đá Xay"} <= suggested
