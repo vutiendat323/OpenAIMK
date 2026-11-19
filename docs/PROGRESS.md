@@ -2868,3 +2868,41 @@ No configuration met all four (VERDICT: NO-GO).
   Mayo and Pizza Rau củ via `ingredient=` lookups; no `kiosk_knowledge`; 12,620 input tokens
   (+1,776 on the baseline), median 5.64 s. One run still said Pizza Hải sản "có tôm" (no data
   says so). API restarted.
+
+## Voice: barge-in over Trend, reply start, other names, hourly menu — 2026-11-19
+
+- Menu sync hourly (was 00/06/12/18): `scripts/systemd/trendcoffee-menu-sync.timer`, installed and
+  restarted 15:59; 16:00 run fetched 52 items, knowledge refresh drafted nothing. A rename or new
+  item reaches the voice's name list and Codex's menu within the hour (each guest's thread reads the
+  menu when it starts).
+- Speaker plays a new reply from its first words (`kiosk.py`, `tests/test_reply_resume.py`). Live
+  15:32: a guest spoke while Trend was silent (speaker stopped); the next reply's first words came
+  1.1 s before native's assistant-turn event (which waits for the guest's transcript), so its start
+  was likely lost. Now the first assistant transcript delta of a new turn resumes the speaker, only
+  when the guest turn cut no reply (the rest of a cut reply can come under a new turn id, 15:35:28,
+  and stays stopped). Live check: every `resumed: first_words` in `fusion_recent` should be followed
+  by `turn: assistant` within ~1.5 s, and the guest's next packets should not be `silenced_echo`.
+- Other names in the voice's hearing list (`codex_voice.voice_context(catalog, knowledge)`,
+  `menu_knowledge.spoken_names`): reviewed aliases and old names whose words the item's own name
+  lacks (69 names, context 344 -> 551 words). Synthetic A/B (`scripts/voice_names_eval.py`,
+  `output/voice-names-eval-2026-11-19/`): item words heard equal (old clips 49/60 both, alias clips
+  29/48 both), Codex handoffs not lower (48/60 vs 29/60; the maple sessions broke down in both
+  arms); one "bạc xỉu" heard as the alias spelling "bạc sỉu" (still resolves). No measured gain on
+  clean clips; shipped as no harm. Pain Suisse heard as "bên sushi" live is not fixed by this (the
+  name was already in the list); that needs Codex/`kiosk_menu` sound-alike suggestions.
+  Committed: `spoken_names` and its test; the `voice_context` wiring, `tests/test_voice_names.py`
+  and the eval script stay uncommitted (they build on the uncommitted 2026-11-14 `voice_context`).
+- Voice gate, barge-in over Trend (user decision, direction 2; `voice_gate.py`, tests in
+  `tests/test_voice_gate.py`): live 16:17:45 a ~0.8 s guest phrase under Trend was dropped
+  (`silenced_guest_silent`): the held barge-in waited for its voice score, and the still face in the
+  pause after it vetoed twice one packet before the score came (0.539, Trend 0.145). Now a still face
+  in a pause (VAD < 0.5) is no veto while a barge-in waits for its score, and a scored guest voice
+  (>= 0.45; Trend's echo scored up to 0.435 against the guest's voiceprint in 301 echo packets) lets
+  packets Trend played over pass on heard words and ASD >= 0.5. Replay of 30 logs / 8023 packets
+  (`output/voice-gate-counterfactual-2026-11-19.json`): 3 newly kept, all the guest's ("xóa hết đi"
+  15:35:26), none newly cut. Barge-ins shorter than ~1 s (no score) are still dropped.
+- Found, not fixed: a guest request said while Trend relays an answer can be ignored (16:17:23
+  "Xóa hết cho tôi": the voice finished its old sentence, never delegated; the open-turn handoff
+  does not fire because the voice did reply). 16:18:06 a "Thanh toán" guest turn with no gate audio
+  cut the QR sentence before "thẻ số 8". Full suite: 1033 passed; failures are the known 2 + 2
+  greeting tests + flaky `test_kiosk_socket`. API restarted 16:45.
