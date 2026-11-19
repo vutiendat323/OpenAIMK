@@ -985,6 +985,10 @@ class InteractionHost:
         # Results Trend states must come from a kiosk tool (see claim_guard.py).
         guard = ClaimGuard()
         reply_stopped = [False]
+        # Whether Trend's reply has words not yet finished, and whether the speaker may play the
+        # next reply from its first words (only when a guest turn cut no reply: see below).
+        reply_open = [False]
+        early_resume = [False]
         paid_verified = [False]  # set only by a tool result that says paid
         paid_flagged = set()
         card_flagged = set()  # replies already stopped for naming the wrong pickup card
@@ -1368,6 +1372,7 @@ class InteractionHost:
                     if self.speaker is not None:
                         dropped = self.speaker.audible_ms()
                         self.speaker.interrupt()
+                    early_resume[0] = not (reply_open[0] or speaking or dropped)
                     self._recent_fusion(turn="user", dropped_ms=dropped)
                     if dropped or speaking:
                         self._reply_cut(dropped)
@@ -1397,6 +1402,22 @@ class InteractionHost:
                     open_turn["at"] = self.clock()  # words still arriving: not a stuck turn
                 if key not in transcript_buffers:
                     self._recent_fusion(tr=role, final=False)  # when, never what
+                    if (
+                        role == "assistant"
+                        and early_resume[0]
+                        and getattr(self.speaker, "suspended", False)
+                        and not reply_stopped[0]
+                    ):
+                        # A new reply's first words: play it now. Native announces the
+                        # assistant turn only after the guest's transcript is done, 1.1 s after
+                        # the reply began (live 2026-11-19 15:32), and its start was lost. Only
+                        # when the guest turn cut no reply: the rest of a cut reply can come
+                        # under a new turn id (15:35:28) and must stay stopped.
+                        early_resume[0] = False
+                        self.speaker.resume()
+                        self._recent_fusion(resumed="first_words")
+                    if role == "assistant":
+                        reply_open[0] = True
                 text = (transcript_buffers.get(key, "") + str(params.get("delta", "")))[:4000]
                 transcript_buffers[key] = text
                 if role == "assistant" and guard.reply(str(turn_id), text, self.clock()):
@@ -1432,6 +1453,8 @@ class InteractionHost:
                 turn_id = params.get("turnId")
                 if role in ("user", "assistant") and text.strip():
                     history.append((role, text.strip()[:240]))
+                if role == "assistant":
+                    reply_open[0] = False
                 if role == "user":
                     open_turn["open"] = False  # the voice closed the guest turn itself
                     self.activity_at = self.guest_activity_at = self.clock()

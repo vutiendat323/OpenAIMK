@@ -1,0 +1,81 @@
+"""The server speaker plays a new reply from its first words, not from the late turn event.
+
+Live 2026-11-19 15:32: a guest spoke while Trend was silent, which stops the speaker; Trend's
+next reply began (its first words arrived) 1.1 s before the native voice announced the
+assistant turn, which waits for the guest's transcript to finish, so the start of the reply
+("Dạ, …") was not played. The rest of a reply the guest cut off can arrive under a new turn id
+(15:35:28, the rest of "Dạ, em đã thêm Cà Phê Hạt Dẻ Cười vào giỏ ạ."), so it must stay
+stopped.
+"""
+
+import asyncio
+
+from test_claim_guard import voice_host
+from test_speaker import native_audio
+
+from trendcoffee.speaker import SpeakerTrack
+
+SPEECH = b"\x10\x00" * 960
+
+
+async def speaker_host(svc):
+    host, _, _, _, on_event = await voice_host(svc)
+    speaker = SpeakerTrack(lambda playing: None)
+    speaker.connected = True
+    host.speaker = speaker
+    host.playing = False
+    await on_event("thread/realtime/assistantTurn/started", {"turnId": "a1"})
+    await on_event(
+        "thread/realtime/transcript/delta", {"role": "assistant", "delta": "Dạ, em", "turnId": "a1"}
+    )
+    return host, speaker, on_event
+
+
+async def plays(speaker, on_event):
+    """Whether Trend's next audio reaches the speaker's queue."""
+    queued = speaker.buffered_ms()
+    await on_event("thread/realtime/outputAudio/delta", native_audio(SPEECH))
+    return speaker.buffered_ms() > queued
+
+
+def test_a_new_reply_after_a_quiet_guest_turn_plays_from_its_first_words(svc):
+    async def run():
+        host, speaker, on_event = await speaker_host(svc)
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "assistant", "text": "Dạ, em chào bạn ạ.", "turnId": "a1"},
+        )
+        await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})
+        assert speaker.suspended
+        assert not await plays(speaker, on_event), "no reply yet: nothing is played"
+        await on_event(
+            "thread/realtime/transcript/delta",
+            {"role": "assistant", "delta": "Dạ, em ghi", "turnId": "assistant-3"},
+        )
+        assert await plays(speaker, on_event), "the new reply plays before its turn event"
+        host.speaker = None
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_the_rest_of_a_cut_reply_stays_stopped_under_a_new_turn_id(svc):
+    async def run():
+        host, speaker, on_event = await speaker_host(svc)
+        await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})  # cuts a1
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "assistant", "text": "Dạ, em nghe", "turnId": "a1"},
+        )
+        await on_event(
+            "thread/realtime/transcript/delta",
+            {"role": "assistant", "delta": "mình nói rồi ạ.", "turnId": "assistant-3"},
+        )
+        assert speaker.suspended, "the rest of the cut reply is not played"
+        assert not await plays(speaker, on_event)
+        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a4"})
+        assert await plays(speaker, on_event), "the next announced reply plays"
+        host.speaker = None
+        await host.close()
+
+    asyncio.run(run())
