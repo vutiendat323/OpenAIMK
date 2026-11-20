@@ -2,7 +2,8 @@
 
 Model: Google's Face Landmarker landmark network converted to ONNX
 (huggingface.co/naklitechie/face-landmarks-onnx): a 256x256 RGB [0, 1] face
-crop in, 478 (x, y, z) points out.  11 ms per face on the laptop CPU.
+crop in, 478 (x, y, z) points out.  On the kiosk host (2026-11-20) 1.8 ms per face on
+the GPU, 9.7 ms on the CPU.
 """
 from __future__ import annotations
 
@@ -18,9 +19,17 @@ _CROP_SCALE = 1.5  # MediaPipe's face-box expansion
 class LipReader:
     """Inner-lip gap over inner-lip width for one face box."""
 
-    def __init__(self, model_path: str):
-        # CPU on purpose: 11 ms/face, and the GPU stays with SCRFD and depth.
-        self._session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    def __init__(self, model_path: str, device: str = "cpu"):
+        # GPU when the service runs on CUDA (2026-11-20): on the CPU three faces took 29 ms of
+        # a 34 ms camera frame, and the track loop also feeds Trend's "others talking" signal.
+        if device == "cuda":
+            ort.preload_dlls()  # as Light-ASD: ORT may not find the pip CUDA libraries itself
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        else:
+            providers = ["CPUExecutionProvider"]
+        self._session = ort.InferenceSession(model_path, providers=providers)
+        self.provider = self._session.get_providers()[0]
+        print(f"[lips] face landmarks on {self.provider}")
         self._input = self._session.get_inputs()[0].name
         self._dst = np.float32([[0, 0], [_SIZE, 0], [0, _SIZE]])
 

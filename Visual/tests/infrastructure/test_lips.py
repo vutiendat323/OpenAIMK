@@ -26,3 +26,30 @@ def test_box_outside_the_frame_is_still_answered_without_error():
     reader = LipReader(MODEL)
     frame = np.zeros((480, 640, 3), np.uint8)
     reader.opening(frame, (600.0, 400.0, 700.0, 520.0))
+
+
+class _Session:
+    def __init__(self, path, providers=None, **_):
+        self.providers = providers
+
+    def get_inputs(self):
+        return [type("Input", (), {"name": "input"})()]
+
+    def get_providers(self):
+        return list(self.providers)
+
+
+def test_lips_run_on_the_gpu_when_the_service_runs_on_cuda(monkeypatch):
+    # 2026-11-20 on the kiosk host: 1.8 ms per face on the GPU, 9.7 ms on the CPU; three faces
+    # took 29 ms of a 34 ms camera frame on the CPU.
+    from Visual.infrastructure.faces import lips
+
+    preloaded = []
+    monkeypatch.setattr(lips.ort, "InferenceSession", _Session)
+    monkeypatch.setattr(lips.ort, "preload_dlls", lambda *a, **k: preloaded.append(True))
+    gpu = lips.LipReader("face_landmarks.onnx", device="cuda")
+    assert gpu._session.providers == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert preloaded and gpu.provider == "CUDAExecutionProvider"
+    preloaded.clear()
+    cpu = lips.LipReader("face_landmarks.onnx", device="cpu")
+    assert cpu._session.providers == ["CPUExecutionProvider"] and not preloaded

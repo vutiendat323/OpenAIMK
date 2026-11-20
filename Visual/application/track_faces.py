@@ -120,12 +120,11 @@ def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
                         state.asd.push_colour(
                             chosen_id, frame_ts, prepare_face_view(frame, chosen_box))
 
-        elapsed = time.perf_counter() - t0
         state.scene.observe_faces(tracked, face_distances, face_landmarks,
                                   frame_seq=frame_seq, captured_at=frame_ts)
         if lip_reader is not None and confirmed:
-            # The three largest faces: the customer is near, and each read
-            # costs ~11 ms on the CPU.
+            # The three largest faces: the customer is near (about 2 ms per face
+            # on the GPU, 10 ms on the CPU).
             openings = {}
             for _, tid, box in sorted(confirmed, reverse=True)[:3]:
                 try:
@@ -136,6 +135,8 @@ def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
                 if opening is not None:
                     openings[tid] = opening
             state.scene.observe_mouths(openings)
+        # Lip reading included (2026-11-20: it was left out, so the console hid it).
+        elapsed = time.perf_counter() - t0
         state.set_timing("track", elapsed * 1000.0)
 
         # Sleep only for the time the cap has left, so a slow inference

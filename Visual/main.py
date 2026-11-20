@@ -122,7 +122,7 @@ def build_models(cfg: Config) -> dict:
 
     def _lip_reader():
         from Visual.infrastructure.faces.lips import LipReader
-        return LipReader(cfg.lip_model_path)
+        return LipReader(cfg.lip_model_path, device=cfg.device)
 
     models = {
         "face_detector": face_detector,

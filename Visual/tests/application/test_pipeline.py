@@ -418,3 +418,30 @@ def test_a_lip_sync_model_makes_the_buffer_ask_for_colour_views():
 
     assert run(_Sync()) is True
     assert run(None) is False
+
+
+class _SlowLips(_Lips):
+    def opening(self, frame, box):
+        time.sleep(0.03)
+        return super().opening(frame, box)
+
+
+def test_the_track_timing_includes_reading_the_lips():
+    # The lips were read after the track timing was taken, so the console never showed them.
+    state = SharedState()
+    state.put_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+    lips = _SlowLips()
+    models = {"face_detector": _Faces(), "tracker": ByteTrack(15, 0.5, 0.3, 0.5, 0.7),
+              "embedder": None, "spoof_detector": None, "depth_estimator": None,
+              "person_detector": None, "lip_reader": lips, "active_speaker": None}
+    threads = start_workers(state, _cfg(), models)
+    try:
+        deadline = time.monotonic() + 5.0
+        while lips.calls < 3 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert lips.calls >= 3
+        assert state.timings()["track"] >= 25.0
+    finally:
+        state.running = False
+        for t in threads:
+            t.join(timeout=2.0)
