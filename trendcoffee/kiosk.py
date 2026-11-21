@@ -1342,6 +1342,9 @@ class InteractionHost:
                 return
             if method == "turn/started":
                 codex_turn_at[0] = self.clock()
+                # Codex took up new work: it answers that, so the old answer is not asked for again
+                # (a turn/start sent now would also join this turn; live 2026-11-21 12:56:02).
+                unheard[0] = None
                 return
             if method == "item/completed":
                 item = params.get("item") or {}
@@ -1365,6 +1368,7 @@ class InteractionHost:
                 and self.greeted
             ):
                 if "/userTurn/" in method:
+                    unheard[0] = None  # the guest moved on, as at the end of a guest turn
                     dropped = None
                     # Pet plays through the server speaker; Avatar 3D plays in the browser,
                     # which reports playback, so `playing` covers both characters.

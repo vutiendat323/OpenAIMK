@@ -148,6 +148,40 @@ def test_a_new_guest_turn_drops_the_old_answer(svc):
     asyncio.run(run())
 
 
+def test_a_guest_turn_that_has_just_started_drops_the_old_answer(svc):
+    """Live 2026-11-21 12:56:01: the guest began "Cho mình hai cà phê sữa" before its transcript
+    was final; the kiosk still asked for the old answer, its "call no tool" text joined the turn
+    Codex ran for the new request, and the request was lost."""
+
+    async def run():
+        host, _, _, _, on_event = await delegating_host(svc)
+        await guest_asks(host, on_event)
+        await answered(on_event, LATTE_QUESTION)
+        await trend_says(on_event, LATTE_ACK)
+        await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})
+        await asyncio.sleep(0.3)
+        assert host.codex.turns == []
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_a_codex_turn_started_after_the_answer_drops_it(svc):
+    """The voice handed a new request to Codex (turn/started) before the kiosk asked again."""
+
+    async def run():
+        host, _, _, _, on_event = await delegating_host(svc)
+        await guest_asks(host, on_event)
+        await answered(on_event, LATTE_QUESTION)
+        await trend_says(on_event, LATTE_ACK)
+        await on_event("turn/started", {"threadId": "t", "turn": {"id": "c2"}})
+        await asyncio.sleep(0.3)
+        assert host.codex.turns == []
+        await host.close()
+
+    asyncio.run(run())
+
+
 def test_the_answer_is_asked_for_once_per_guest_request(svc):
     async def run():
         host, _, _, _, on_event = await delegating_host(svc)
