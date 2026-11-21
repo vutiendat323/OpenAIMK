@@ -57,3 +57,11 @@ If either makes the guest hear something or lose a request, stop and bring it ba
 
 How the warm-up's events are told apart (turn id from the `turn/start` response, or ordering);
 the test layout; the log wording.
+
+## Outcome (2026-11-21): abandoned
+
+The spike gate failed (`output/codex-warm-cache-2026-11-21/README.md`, section "Spike"): a warm-up
+answer that reaches a live voice makes it speak before the guest (4/4: "Dạ, em nghe rồi ạ, để em
+kiểm tra ngay nhé.") and left the guest's next request undelegated (2/2). Warming before the voice
+starts (approach C) is safe but delays the greeting about as much as it saves. The user chose to drop
+the warm-up; no product code was written.
