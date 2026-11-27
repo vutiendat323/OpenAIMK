@@ -1,0 +1,22 @@
+[package]
+name = "kiosk-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Live read-only terminal monitor of the Trend Coffee kiosk (Rust port of scripts/kiosk_monitor.py)"
+publish = false
+
+[dependencies]
+ratatui = "0.30"
+serde_json = { version = "1", features = ["preserve_order"] }
+memchr = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+unicode-width = "0.2"
+unicode-normalization = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = 3
