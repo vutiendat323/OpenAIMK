@@ -29,7 +29,9 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     stored('trendcoffee.language', ['vi', 'en'], 'vi'),
   )
   const [character, setCharacter] = useState<Character>(() =>
-    stored('trendcoffee.character', ['avatar3d', 'pet'], 'avatar3d'),
+    // The Pet by default (user decision 2026-11-14): the 3D avatar's service no longer starts
+    // with the kiosk (scripts/kiosk.py OPT_IN).
+    stored('trendcoffee.character', ['avatar3d', 'pet'], 'pet'),
   )
   useLayoutEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)')

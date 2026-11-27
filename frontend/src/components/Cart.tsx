@@ -9,6 +9,9 @@ import { Button } from '@/components/ui/button'
 import type { Action, KioskState } from '../state'
 import { money } from '../api'
 import { ProductImage } from './ProductImage'
+import { MemberKeypad } from './MemberKeypad'
+import { PayMethodSwitch } from './PayMethodSwitch'
+import { VoucherBlock } from './VoucherBlock'
 import type { Fulfillment, ImageMap } from '../types'
 import cartBucket from '../../Category/green-open-bucket-no-drumstick.png'
 
@@ -86,6 +89,10 @@ export function Cart({
   tables,
   tablesLoading,
   merchantConnected,
+  tablePickerVisible,
+  loyalty,
+  voucherEntryOpen,
+  onVoucherEntry,
 }: {
   state: KioskState
   dispatch: Dispatch<Action>
@@ -95,9 +102,14 @@ export function Cart({
   tables: { id: string; name: string; status: string; available: boolean }[]
   tablesLoading: boolean
   merchantConnected: boolean
+  tablePickerVisible: boolean
+  // Member, points and VietQR|Xu live on the kiosk host: without a voice session taps do nothing.
+  loyalty: boolean
+  // The typed-code field of the voucher block; the host can open it by voice.
+  voucherEntryOpen: boolean
+  onVoucherEntry: (open: boolean) => void
 }) {
   const { t } = usePreferences()
-  const [tableOpen, setTableOpen] = useState(false)
   const [editingLine, setEditingLine] = useState<string | null>(null)
   const count = state.cart.reduce((sum, line) => sum + line.quantity, 0)
   const total = state.cart.reduce((sum, line) => sum + line.quantity * line.item.price_vnd, 0)
@@ -117,11 +129,10 @@ export function Cart({
         </div>
         <div className="kfc-cart-header-actions">
           <Select.Root
+            key={tablePickerVisible ? 'staff' : 'guest'}
             value={state.tableLabel}
-            open={tableOpen}
             onOpenChange={(open) => {
-              setTableOpen(open)
-              if (open) onFulfillment('at_table')
+              if (tablePickerVisible && open) onFulfillment('at_table')
             }}
             disabled={submitting}
             onValueChange={(value) => dispatch({ type: 'table', value })}
@@ -137,6 +148,7 @@ export function Cart({
                 const button = (
                   <Button
                     key={mode}
+                    id={mode === 'at_table' ? 'table-label' : undefined}
                     variant="outline"
                     className="kfc-cart-mode"
                     aria-label={t(mode === 'takeaway' ? 'Mang đi' : 'Tại quán')}
@@ -148,19 +160,16 @@ export function Cart({
                     }
                     disabled={submitting}
                     onClick={
-                      mode === 'at_table'
+                      mode === 'at_table' && tablePickerVisible
                         ? undefined
-                        : () => {
-                            setTableOpen(false)
-                            onFulfillment(mode)
-                          }
+                        : () => onFulfillment(mode)
                     }
                   >
                     {t(mode === 'takeaway' ? 'Mang đi' : 'Tại quán')}
                   </Button>
                 )
-                return mode === 'at_table' ? (
-                  <Select.Trigger key={mode} id="table-label" asChild>
+                return mode === 'at_table' && tablePickerVisible ? (
+                  <Select.Trigger key={mode} asChild>
                     {button}
                   </Select.Trigger>
                 ) : (
@@ -232,7 +241,7 @@ export function Cart({
               {count}
             </span>
           </span>
-          <strong>{money(total)}</strong>
+          <strong>{money(state.payableVnd ?? total)}</strong>
         </div>
       </div>
       <div className="order-lines kfc-cart-lines">
@@ -331,6 +340,52 @@ export function Cart({
           </label>
         </div>
       </div>
+      {count > 0 && loyalty && (
+        <div className="kfc-cart-loyalty">
+          <MemberKeypad
+            member={state.member}
+            disabled={submitting}
+            qrReady={state.memberQrReady}
+            scanning={state.memberScan}
+            onScan={(value) => dispatch({ type: 'member_scan', value })}
+            onPhone={(value) => dispatch({ type: 'member_phone', value })}
+            onForget={() => dispatch({ type: 'member_forget' })}
+          />
+          <VoucherBlock
+            voucher={state.voucher}
+            member={state.member}
+            entryAllowed={state.voucherEntry}
+            entryOpen={voucherEntryOpen}
+            disabled={submitting}
+            onCode={(value) => dispatch({ type: 'voucher_code', value })}
+            onOff={() => dispatch({ type: 'voucher_off' })}
+            onOn={() => dispatch({ type: 'voucher_on' })}
+            onChoose={(value) => dispatch({ type: 'voucher_choose', value })}
+            onOpenEntry={onVoucherEntry}
+          />
+          {state.member && state.member.points > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              className="points-switch"
+              aria-pressed={state.pointsUsed > 0}
+              disabled={submitting}
+              onClick={() => dispatch({ type: 'points', value: state.pointsUsed > 0 ? 0 : 'all' })}
+            >
+              {state.pointsUsed > 0
+                ? `${t('Đang dùng')} ${state.pointsUsed} ${t('điểm')}`
+                : `${t('Dùng')} ${state.member.points} ${t('điểm')}`}
+            </Button>
+          )}
+          <PayMethodSwitch
+            value={state.paymentMethod}
+            disabled={submitting}
+            member={state.member !== null}
+            qrCamera={state.qrCamera}
+            onChange={(value) => dispatch({ type: 'pay_method', value })}
+          />
+        </div>
+      )}
     </section>
   )
 }

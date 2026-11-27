@@ -1,5 +1,22 @@
 export type Fulfillment = '' | 'takeaway' | 'at_table'
 export type Options = Record<string, string>
+export type PaymentMethod = 'vietqr' | 'xu'
+// The loyalty member the kiosk host looked up: never a phone number or the merchant's slug.
+export interface Member {
+  label: string
+  points: number
+  usualItems: { id: string; name: string }[]
+}
+// The voucher the kiosk host applied to this cart. `title` null with an `error` means no voucher
+// now but a message to show (a code the guest typed that did not work).
+export interface Voucher {
+  title: string | null
+  percent: number | null
+  discountVnd: number | null
+  off: boolean
+  options: { title: string; percent: number }[]
+  error: string | null
+}
 export interface MenuCategory {
   id: string
   name: string
@@ -55,6 +72,7 @@ export interface Order extends Omit<Quote, 'confirmation_token' | 'expires_at'> 
   payment_status: string
   created_at: string
   delivery: string
+  payment_method?: PaymentMethod
   merchant?: { state: string; order_slug?: string; error?: string }
   payment?: Payment
 }

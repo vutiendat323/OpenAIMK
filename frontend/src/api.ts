@@ -19,6 +19,19 @@ const messages: Record<string, string> = {
   staff_forbidden: 'Mã nhân viên không đúng.',
   staff_disabled: 'Server chưa bật mã nhân viên (TREND_STAFF_TOKEN).',
   invalid_kiosk_timing: 'Có giá trị nằm ngoài giới hạn cho phép.',
+  face_id_unsure: 'Trend chưa nhìn rõ bạn. Bạn nhìn thẳng vào màn hình rồi chạm Đồng ý lại nhé.',
+  invalid_face_id_name: 'Tên cần từ 1 đến 40 ký tự.',
+  face_id_unavailable: 'Chưa lưu được lúc này. Bạn thử lại ở lần sau nhé.',
+  invalid_phone: 'Số điện thoại cần đủ 10 số. Bạn nhập lại nhé.',
+  member_lookup_unavailable: 'Chưa tra được điểm thành viên lúc này. Bạn thử lại nhé.',
+  order_locked: 'Đơn đã lên mã QR nên không đổi được điểm hay cách trả.',
+  points_need_member: 'Bạn chạm Tích điểm và nhập số điện thoại trước nhé.',
+  payment_method_locked: 'Đơn này đã lên mã QR nên chỉ đổi được từ Xu sang VietQR.',
+  xu_unavailable: 'Lúc này chưa trả bằng Xu được. Bạn chọn VietQR nhé.',
+  xu_attempt_running: 'Đang trừ Xu, bạn chờ một chút nhé.',
+  xu_scan_closed: 'Đơn này không còn chờ quét mã Xu.',
+  voucher_dropped: 'Voucher không còn áp dụng, bạn xem lại tổng tiền nhé',
+  voucher_unverified: 'Chưa kiểm tra được voucher, bạn thử lại hoặc bỏ voucher nhé',
 }
 export class ApiError extends Error {
   code: string

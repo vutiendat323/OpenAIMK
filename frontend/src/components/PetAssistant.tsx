@@ -159,6 +159,7 @@ export default function PetAssistant({ state }: { state: PetState }) {
       onDoubleClick={celebrate}
     >
       <div className="pet-floating-body">
+        <img className="pet-banner" src="/TCCTABanner.png" alt="" draggable={false} />
         {renderer !== 'webgl' && (
           <img
             className="pet-fallback"

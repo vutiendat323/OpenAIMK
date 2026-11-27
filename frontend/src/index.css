@@ -7,6 +7,7 @@
 @import '@fontsource/be-vietnam-pro/600.css';
 @import '@fontsource/be-vietnam-pro/700.css';
 @import '@fontsource/be-vietnam-pro/800.css';
+@import '@fontsource/be-vietnam-pro/900-italic.css';
 @custom-variant dark (&:where(.dark, .dark *));
 @theme inline {
   --font-sans: 'Be Vietnam Pro', sans-serif;
@@ -53,6 +54,22 @@
 * {
   box-sizing: border-box;
   border-color: var(--line);
+}
+/* A slim scrollbar with no arrow buttons (the old one had an up and a down arrow). A panel that
+   sets scrollbar-width itself keeps its own. */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-button {
+  display: none;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #a3a3a3;
 }
 html,
 body {
@@ -647,6 +664,51 @@ p {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
+}
+/* The menu in parts: a bold capital heading over each category's grid. */
+.menu-category + .menu-category {
+  margin-top: 28px;
+}
+.menu-category-heading {
+  margin: 0 0 12px;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+/* "All" shows the same cards as a chosen category, only smaller (photo on top, name and price
+   under it), so four or five categories fit on a screen. */
+.menu-main .menu-category.is-compact .product-grid {
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+.menu-main .menu-category.is-compact .product-card {
+  padding: 6px;
+  border-radius: 6px;
+}
+.menu-main .menu-category.is-compact .product-card-body {
+  padding: 3px 0 0;
+}
+.menu-main .menu-category.is-compact .product-name {
+  min-height: 36px;
+  max-height: 36px;
+  font-size: 13px;
+  line-height: 1.25;
+}
+.menu-main .menu-category.is-compact .product-price {
+  margin-top: 2px;
+}
+.menu-main .menu-category.is-compact .product-price > strong {
+  font-size: 13px;
+}
+.menu-main .menu-category.is-compact .menu-category-heading {
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+.menu-main .menu-category.is-compact + .menu-category {
+  margin-top: 10px;
 }
 .product-card {
   border: 1px solid #d1d5db;
@@ -2404,7 +2466,7 @@ p {
 .assistant-heading {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   gap: 8px;
   min-height: 24px;
 }
@@ -2415,12 +2477,71 @@ p {
 }
 .assistant-phase {
   max-width: 72%;
+  text-align: right;
   line-height: 1.5;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 10px;
   color: #53634b;
+}
+.assistant-promotion {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #bde12b;
+  color: #fff;
+  font-style: italic;
+  font-weight: 900;
+  line-height: 1;
+  text-align: center;
+  pointer-events: none;
+  transform: rotate(-10deg);
+}
+.assistant-promotion-label {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.assistant-promotion strong {
+  font-size: 43px;
+  font-weight: 900;
+  letter-spacing: -3px;
+}
+.assistant-promotion:lang(en) .assistant-promotion-label {
+  order: 1;
+}
+.simple-kiosk.assistant-idle .assistant-promotion {
+  top: 18px;
+  left: clamp(12px, 3vw, 32px);
+  width: clamp(96px, 12vw, 144px);
+}
+.simple-kiosk.assistant-idle .assistant-promotion-label {
+  font-size: clamp(13px, 1.6vw, 20px);
+}
+.simple-kiosk.assistant-idle .assistant-promotion strong {
+  font-size: clamp(43px, 5.4vw, 64px);
+}
+@media (max-width: 1000px) {
+  .simple-kiosk:not(.assistant-idle) .assistant-promotion {
+    top: 12px;
+    left: 12px;
+    width: 60px;
+  }
+  .simple-kiosk:not(.assistant-idle) .assistant-promotion-label {
+    font-size: 9px;
+  }
+  .simple-kiosk:not(.assistant-idle) .assistant-promotion strong {
+    font-size: 28px;
+    letter-spacing: -2px;
+  }
 }
 @keyframes status-dot-pulse {
   0%,
@@ -3655,7 +3776,6 @@ p {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .simple-kiosk .reference-cart .empty-cart {
@@ -4233,8 +4353,6 @@ p {
   min-width: 0;
   overflow-y: auto;
   padding: 0 8px 0 0;
-  scrollbar-width: thin;
-  scrollbar-color: var(--settings-outline) transparent;
 }
 .settings-theme > p {
   margin: 0 0 10px;
@@ -5068,7 +5186,6 @@ p {
   max-height: inherit;
   padding: 5px;
   overflow-y: auto;
-  scrollbar-width: thin;
 }
 .cart-table-option {
   display: flex;
@@ -5448,7 +5565,7 @@ p {
   width: 100%;
   min-height: 0;
   margin: 0;
-  padding: 20px 8px;
+  padding: 8px 8px 20px;
   border: 0;
   border-radius: 0;
   background: var(--card);
@@ -5476,15 +5593,30 @@ p {
   font-weight: 600;
   text-transform: uppercase;
 }
-.simple-kiosk .checkout-result .merchant-qr {
+.merchant-qr-frame {
+  position: relative;
   width: min(100%, 210px);
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 0;
+  padding: 3px;
   background: #fff;
 }
-.simple-kiosk .checkout-result .payment-qr > strong {
-  font-size: 22px;
+.merchant-qr-frame .merchant-qr {
+  display: block;
+  width: 100%;
+}
+.merchant-qr-frame::after {
+  --qr-frame: #169b36;
+  position: absolute;
+  inset: 8px;
+  pointer-events: none;
+  content: '';
+  background:
+    conic-gradient(from 90deg at 2px 2px, transparent 25%, var(--qr-frame) 0) left top,
+    conic-gradient(from 180deg at right 2px top 2px, transparent 25%, var(--qr-frame) 0) right top,
+    conic-gradient(from 270deg at right 2px bottom 2px, transparent 25%, var(--qr-frame) 0) right
+      bottom,
+    conic-gradient(at left 2px bottom 2px, transparent 25%, var(--qr-frame) 0) left bottom;
+  background-size: 20px 20px;
+  background-repeat: no-repeat;
 }
 .simple-kiosk .checkout-result .payment-qr p {
   font-size: 12px;
@@ -5525,13 +5657,74 @@ p {
   text-transform: uppercase;
   overflow-wrap: anywhere;
 }
-.simple-kiosk .checkout-result .payment-expiry,
-.simple-kiosk .checkout-result .payment-order-id,
-.simple-kiosk .checkout-result .payment-order-place {
-  font-size: 12px;
+.qr-box-content {
+  width: min(100%, 360px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 2px 8px rgb(25 62 51 / 8%);
+  text-align: left;
+}
+.qr-box-content h4 {
+  margin: 0;
+  padding: 14px 14px 10px;
+  font-size: 15px;
   font-weight: 700;
-  text-transform: uppercase;
+}
+.qr-box-content dl {
+  margin: 0;
+  padding: 0 14px 6px;
+}
+.qr-box-content dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.qr-box-content dt {
+  color: var(--muted-foreground);
+}
+.qr-box-content dd {
+  min-width: 0;
+  max-width: 60%;
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
   overflow-wrap: anywhere;
+}
+.qr-box-content .qr-box-amount {
+  color: var(--primary);
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.qr-box-content .payment-expiry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 8px;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--foreground);
+}
+.qr-box-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.qr-box-timer > span {
+  min-width: 26px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--card);
+  text-align: center;
 }
 .simple-kiosk .checkout-check[data-slot='button'] {
   width: min(100%, 180px);
@@ -5540,7 +5733,7 @@ p {
   margin-top: 4px;
   padding: 0 24px;
   border: 0;
-  border-radius: 2px;
+  border-radius: 9999px;
   background: var(--primary);
   color: #fff;
   font-size: 13px;
@@ -5672,7 +5865,7 @@ p {
 .simple-kiosk.checkout-open .navigation-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
   position: fixed;
   inset: 0 0 var(--checkout-dock-height) auto;
   z-index: 70;
@@ -5684,7 +5877,7 @@ p {
   min-width: 0;
   grid-column: auto;
   grid-row: auto;
-  padding: 20px 16px;
+  padding: 6px 16px 20px;
   background: var(--background);
   border: 0;
   outline: 0;
@@ -5692,10 +5885,82 @@ p {
   overflow-y: auto;
 }
 .sidebar-heading {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 8px;
+  min-height: 38px;
+  /* A thin divider under the header, edge to edge across the sidebar's side padding. */
+  margin: 0 -16px;
+  padding: 0 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 14%, var(--background));
+}
+/* The Trend Coffee logo sits in the middle of the header, the close button at its right edge. */
+.sidebar-logo {
+  display: block;
+  width: auto;
+  max-width: calc(100% - 112px);
+  height: 28px;
+  object-fit: contain;
+}
+.sidebar-heading .navigation-toggle {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  transform: translateY(-50%);
+}
+.simple-kiosk .sidebar-heading .navigation-toggle[data-slot='button'] {
+  width: 36px;
+  height: 36px;
+}
+.checkout-processing {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  min-height: 360px;
+  padding: 28px 8px;
+  text-align: center;
+  color: var(--foreground);
+}
+.checkout-processing h2,
+.checkout-processing h3 {
+  margin: 0;
+  font-weight: 900;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+.checkout-processing h2 {
+  font-size: clamp(18px, 2.2vw, 26px);
+}
+.checkout-processing h3 {
+  font-size: clamp(22px, 2.5vw, 30px);
+}
+.checkout-processing p {
+  margin: -12px 0 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.checkout-processing-spinner {
+  width: 120px;
+  height: 120px;
+  flex-shrink: 0;
+  margin: 12px 0;
+  border: 7px solid #d0d0d0;
+  border-top-color: #e4002b;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+.checkout-pending :is(.product-photo, .checkout-dock button):disabled {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .checkout-processing-spinner {
+    animation: none;
+  }
 }
 .simple-kiosk .navigation-toggle[data-slot='button'] {
   width: 44px;
@@ -5735,7 +6000,7 @@ p {
   justify-content: flex-start;
   gap: 8px;
   height: auto;
-  min-height: 76px;
+  min-height: 68px;
   padding: 0 3px;
   border: 0;
   background: transparent;
@@ -6616,6 +6881,70 @@ p {
   line-height: 1;
   text-align: center;
 }
+.payment-card-pickup {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  place-items: center;
+  gap: 6px 10px;
+  width: min(100%, 336px);
+  margin: 0;
+  text-align: center;
+}
+.payment-card-pickup figcaption {
+  grid-column: 1 / -1;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.4;
+  text-shadow: 0 2px 3px rgb(0 0 0 / 12%);
+}
+.payment-card-dock,
+.payment-card-signal,
+.payment-card-bill {
+  display: grid;
+  place-items: center;
+  width: min(100%, 100px);
+  aspect-ratio: 1;
+  border: 1px solid color-mix(in srgb, var(--foreground) 18%, var(--card));
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 6px 14px rgb(0 0 0 / 12%);
+}
+.payment-card-dock img {
+  width: 125%;
+  max-width: none;
+}
+.payment-card-bill img {
+  width: 62%;
+}
+.payment-card-signal {
+  position: relative;
+}
+.payment-card-signal img {
+  width: 100%;
+}
+.payment-qr .payment-card-signal .payment-card-number {
+  position: absolute;
+  top: 55%;
+  left: 47.5%;
+  transform: translate(-50%, -50%) rotate(7deg);
+  color: #1c4435;
+  font-size: 27px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .payment-card-signal img {
+    display: none;
+  }
+  .payment-card-signal::before {
+    position: absolute;
+    inset: 24% 28% 14% 23%;
+    transform: rotate(7deg);
+    border: 3px solid #1c4435;
+    border-radius: 10px;
+    background: #f7f4eb;
+    content: '';
+  }
+}
 
 /* Staff code prompt: Settings and the microphone buttons are staff-only. Title, short hint,
    one outlined field and two pill buttons (outlined Cancel, solid Open), as in the reference
@@ -6787,4 +7116,78 @@ p {
     height: 40px;
     min-width: 0;
   }
+}
+
+/* Face-ID (2026-11-25): the recognised guest as a loyalty-member chip in the top bar (KFC style):
+   yellow circle with the initial, name in grey, a small red "Quên tôi" under it. */
+.face-id-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 190px;
+  padding: 5px 12px 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.face-id-member-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 2px solid #e5a11c;
+  border-radius: 50%;
+  background: #fdbb2f;
+  color: #2b2b2b;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.face-id-member-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.1;
+}
+
+.face-id-member-name {
+  overflow: hidden;
+  color: var(--muted-text);
+  font-size: 15px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.face-id-member-forget {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #e4002b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.1;
+  cursor: pointer;
+}
+
+/* The chip stays small like the reference; the tap target grows invisibly around the red text
+   (little upward, so a tap on the name never deletes anything). */
+.face-id-member-forget::after {
+  content: '';
+  position: absolute;
+  inset: -3px -12px -10px -12px;
+}
+
+/* The consent card rides above every kiosk layer (the checkout dock is 1001). */
+.face-id-consent {
+  z-index: 1005;
 }

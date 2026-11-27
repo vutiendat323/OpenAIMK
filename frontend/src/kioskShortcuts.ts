@@ -1,6 +1,6 @@
 // Staff keyboard shortcuts on the kiosk: Ctrl+Alt+S hides or shows the header Settings
-// button and the assistant's microphone buttons (display only: using them asks for the staff
-// code); Ctrl+Alt+K turns the on-screen keyboard off or on (useful with a physical keyboard).
+// button, the assistant's microphone buttons (using them asks for the staff code), and the
+// dine-in table picker; Ctrl+Alt+K turns the on-screen keyboard off or on.
 // The keyboard choice is kept per browser (storage may be unavailable); the staff buttons start
 // hidden on every page load (2026-11-10), so App does not read or save the Settings choice.
 

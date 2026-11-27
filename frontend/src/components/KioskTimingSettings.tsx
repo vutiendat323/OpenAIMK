@@ -108,7 +108,9 @@ export function KioskTimingSettings() {
                       {t(
                         error === 'warning'
                           ? 'Phải nhỏ hơn thời lượng tối đa.'
-                          : 'Ngoài giới hạn cho phép.',
+                          : error === 'stay'
+                            ? 'Không được nhỏ hơn khoảng cách bắt đầu phiên.'
+                            : 'Ngoài giới hạn cho phép.',
                       )}
                     </small>
                   )}

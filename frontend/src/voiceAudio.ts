@@ -58,7 +58,7 @@ export class VoicePlayer {
       !Number.isInteger(chunk.sampleRate) ||
       chunk.sampleRate < 8000 ||
       chunk.sampleRate > 96000 ||
-      chunk.data.length > 600000
+      chunk.data.length > 1280000 // 10 s of 48 kHz mono, the longest kiosk clip
     )
       throw new Error('invalid_voice_audio')
     const raw = atob(chunk.data)

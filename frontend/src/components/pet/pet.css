@@ -42,3 +42,33 @@
 .pet-webgl[hidden] {
   display: none;
 }
+
+/* The "Trò chuyện cùng Trend AI" banner above Volt's head. It lives inside the dragged element,
+   so it moves with the pet. --pet-antenna is how far the antenna tip is above the picture's
+   centre. In the side panel Volt is small: 32.7% of the width in a tall box, 39.7% of the height
+   in a wide one. Full screen Volt is bigger: 39.7% of the picture's height (picture height is
+   100cqh, or 125cqw when the box is taller than that). Measured at 1080x1920, 1280x1024 and
+   1920x1080. Under the middle of the lettering the banner picture is empty for 48% of its
+   height (16% of its width), so it is lowered by that much; the letters stay 34px above the
+   antenna. */
+.pet-banner {
+  --pet-banner-width: min(100cqw, 400px);
+  --pet-antenna: min(32.7cqw, 39.7cqh);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: block;
+  width: var(--pet-banner-width);
+  height: auto;
+  max-width: none;
+  pointer-events: none;
+  transform: translate(
+    -50%,
+    calc(-100% - var(--pet-antenna) + var(--pet-banner-width) * 0.16 - 34px)
+  );
+}
+
+.simple-kiosk.assistant-idle .pet-banner {
+  --pet-antenna: min(49.6cqw, 39.7cqh);
+}

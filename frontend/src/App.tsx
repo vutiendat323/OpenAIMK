@@ -13,6 +13,7 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { ProductImage } from './components/ProductImage'
 import { Cart } from './components/Cart'
+import { CheckoutProcessing } from './components/CheckoutProcessing'
 import { ProductPanel, CheckoutResult } from './components/OrderDialogs'
 import { ProgressPanel } from './components/ProgressPanel'
 import { PaymentQr } from './components/PaymentQr'
@@ -20,6 +21,9 @@ import { AvatarAssistant } from './components/AvatarAssistant'
 import { SettingsDialog } from './components/SettingsDialog'
 import { VirtualKeyboard } from './components/VirtualKeyboard'
 import { StaffUnlock } from './components/StaffUnlock'
+import { FaceIdConsent, FaceIdMember } from './components/FaceIdConsent'
+import { faceIdInitial, faceIdOnEvent } from './faceId'
+import { QR_HINTS } from './qrHints'
 import { staffPromptRequired } from './staffPrompt'
 import { matchShortcut, saveShown, storedShown } from './kioskShortcuts'
 import { DEFAULT_IDLE_SECONDS } from './kioskTiming'
@@ -31,6 +35,7 @@ import { ApiError, api, money } from './api'
 import { initialState, reducer } from './state'
 import type { Action, KioskState } from './state'
 import { useKioskVoice } from './useKioskVoice'
+import { publishPreview, publishRead, resetPreview } from './qrPreview'
 import type { Fulfillment, ImageMap, MenuCategory, MenuItem, Options, Order } from './types'
 import allCategory from '../Category/tat-ca-clean.png'
 import bestSellerCategory from '../Category/Rising flame and star icon-2.png'
@@ -76,6 +81,7 @@ export default function App() {
   const [token, setToken] = useState('')
   const [generation, setGeneration] = useState(0)
   const [bootRevision, setBootRevision] = useState(0)
+  const [faceId, setFaceId] = useState(faceIdInitial)
   const epoch = useRef(0)
   const [loading, setLoading] = useState(true)
   const [bootError, setBootError] = useState('')
@@ -84,15 +90,36 @@ export default function App() {
   const [voiceMenuIds, setVoiceMenuIds] = useState<string[] | null>(null)
   const [selected, setSelected] = useState<MenuItem | null>(null)
   const [navigation, navigate] = useReducer(navigationReducer, initialNavigation)
-  const [sidebarWidth, setSidebarWidth] = useState(440)
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
+  const [customSidebarWidth, setCustomSidebarWidth] = useState<number | null>(null)
+  const maxSidebarWidth = Math.floor(viewportWidth * 0.94)
+  const minSidebarWidth = Math.min(280, maxSidebarWidth)
+  const sidebarWidth = Math.min(
+    maxSidebarWidth,
+    customSidebarWidth ?? Math.max(360, Math.round(viewportWidth * 0.4)),
+  )
+  useEffect(() => {
+    const updateViewportWidth = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', updateViewportWidth)
+    return () => window.removeEventListener('resize', updateViewportWidth)
+  }, [])
+  function resizeSidebar(width: number) {
+    setCustomSidebarWidth(Math.max(minSidebarWidth, Math.min(maxSidebarWidth, Math.round(width))))
+  }
   const navigationButton = useRef<HTMLButtonElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  // A short list (a category, search results) can sit above the screen when the menu is scrolled down.
+  function scrollMenuToTop() {
+    menuScroll.current?.scrollTo({ top: 0, behavior: 'instant' })
+  }
   function showView(view: NavigationAction) {
+    if (submitLock.current) return
     setSelected(null)
     navigate(view)
     if (view === 'menu') navigationButton.current?.focus()
   }
   function closeSidebar() {
+    if (submitLock.current) return
     navigate('close')
     navigationButton.current?.focus()
   }
@@ -113,8 +140,8 @@ export default function App() {
     sidebar.current?.focus({ preventScroll: true })
     return () => window.removeEventListener('keydown', onKey)
   }, [navigation.open, navigation.view])
-  // Staff buttons (Settings, microphone, start talking) start hidden on every page load and
-  // Ctrl+Alt+S shows them; the choice is not remembered (user request 2026-11-10).
+  // Staff controls (Settings, microphone, start talking, table picker) start hidden on every
+  // page load. Ctrl+Alt+S shows them; the choice is not remembered.
   const [settingsVisible, setSettingsVisible] = useState(false)
   const [keyboardEnabled, setKeyboardEnabled] = useState(() => storedShown('keyboard'))
   // Staff-only actions (Settings, microphone on/off) need the staff code once per page load.
@@ -139,6 +166,7 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false)
   const [success, setSuccess] = useState<Order | null>(null)
   const [error, setError] = useState('')
+  const [voucherEntryOpen, setVoucherEntryOpen] = useState(false)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const menuScroll = useRef<HTMLDivElement>(null)
   const lastActivity = useRef(0)
@@ -147,6 +175,8 @@ export default function App() {
   const checkoutAttempt = useRef<{ signature: string; id: string } | null>(null)
   const tableRequest = useRef(0)
   const voice = useKioskVoice((event) => {
+    if (event.type === 'session' || event.type === 'ended' || event.type.startsWith('face_id_'))
+      setFaceId((state) => faceIdOnEvent(state, event))
     if (event.type === 'session' || event.type === 'ended') {
       clearGuestState()
       if (event.type === 'session' && event.session_token) {
@@ -160,6 +190,15 @@ export default function App() {
             orderNote: ('orderNote' in event && event.orderNote) || '',
             quote: event.quote || null,
             revision: event.revision || 0,
+            member: event.member ?? null,
+            pointsUsed: event.pointsUsed || 0,
+            paymentMethod: event.paymentMethod || 'vietqr',
+            voucher: event.voucher ?? null,
+            payableVnd: event.payableVnd ?? null,
+            voucherEntry: event.voucherEntry === true,
+            memberScan: event.memberScan === true,
+            qrCamera: event.qrCamera === true,
+            memberQrReady: event.memberQrReady === true,
           },
           newGuest: true,
         })
@@ -179,6 +218,15 @@ export default function App() {
           orderNote: ('orderNote' in event && event.orderNote) || '',
           quote: event.quote || null,
           revision: event.revision || 0,
+          member: event.member ?? null,
+          pointsUsed: event.pointsUsed || 0,
+          paymentMethod: event.paymentMethod || 'vietqr',
+          voucher: event.voucher ?? null,
+          payableVnd: event.payableVnd ?? null,
+          voucherEntry: event.voucherEntry === true,
+          memberScan: event.memberScan === true,
+          qrCamera: event.qrCamera === true,
+          memberQrReady: event.memberQrReady === true,
         } as KioskState,
       })
     } else if (event.type === 'view') {
@@ -190,13 +238,40 @@ export default function App() {
       if (['menu', 'cart', 'payment', 'progress'].includes(event.view || '')) {
         showView(event.view as NavigationAction)
       }
+    } else if (event.type === 'action' && event.name === 'voucher_entry') {
+      // The host opened the code entry (the guest spoke of a voucher): show the cart with it.
+      if (!submitLock.current) {
+        setVoucherEntryOpen(true)
+        showView('cart')
+      }
+    } else if (event.type === 'qr_hint') {
+      // The camera read a QR the kiosk could not use: say why, in words the guest can act on.
+      const hint = QR_HINTS[event.code ?? '']
+      if (hint) setError(hint)
+    } else if (event.type === 'qr_preview') {
+      // The picture goes to the preview store, not to state: ten a second must not render the page.
+      if (event.jpeg) publishPreview(event.jpeg)
+    } else if (event.type === 'qr_read') {
+      publishRead()
+    } else if (event.type === 'checkout') {
+      submitLock.current = event.pending === true
+      setSubmitting(event.pending === true)
+      if (event.pending) {
+        setError('')
+        setSelected(null)
+        navigate('payment')
+      } else if (event.error) {
+        setError(new ApiError(event.error).message)
+        navigate('cart')
+      }
     } else if (event.type === 'order' && event.order) {
       checkoutAttempt.current = null
       setSuccess(event.order)
     }
   }, token)
   function dispatch(action: Action) {
-    if (submitLock.current) return
+    // Stopping the camera scan still goes out while an order is placed: the keypad closes then.
+    if (submitLock.current && action.type !== 'member_scan') return
     if (action.type === 'table') tableRequest.current += 1
     if (
       voice.isActive() &&
@@ -209,9 +284,26 @@ export default function App() {
         'fulfillment',
         'table',
         'clear',
+        'member_phone',
+        'member_forget',
+        'member_scan',
+        'xu_shop_qr',
+        'points',
+        'pay_method',
+        'voucher_code',
+        'voucher_off',
+        'voucher_on',
+        'voucher_choose',
       ].includes(action.type)
     ) {
-      void voice.action(action).catch((error) => setError(errorText(error)))
+      void voice
+        .action(action)
+        .then((reply) => {
+          // The reply to a typed number says only whether the member exists, never the number.
+          if (action.type === 'member_phone' && (reply as { found?: boolean })?.found === false)
+            setError('Chưa thấy số này trong danh sách thành viên. Bạn kiểm tra lại số nhé.')
+        })
+        .catch((error) => setError(errorText(error)))
     } else localDispatch(action)
   }
   async function selectFulfillment(value: Fulfillment) {
@@ -275,6 +367,7 @@ export default function App() {
     }
   }, [bootRevision])
   function clearGuestState() {
+    resetPreview()
     epoch.current += 1
     setGeneration(epoch.current)
     setBootError('')
@@ -286,6 +379,7 @@ export default function App() {
     checkoutAttempt.current = null
     setSuccess(null)
     setError('')
+    setVoucherEntryOpen(false)
     setQuery('')
     setVoiceMenuIds(null)
     setCategory('all')
@@ -396,6 +490,8 @@ export default function App() {
     }
     submitLock.current = true
     setSubmitting(true)
+    setSelected(null)
+    navigate('payment')
     setError('')
     const captured = epoch.current
     const payload = {
@@ -434,6 +530,7 @@ export default function App() {
     } catch (error) {
       if (captured === epoch.current) {
         setError(errorText(error))
+        navigate('cart')
         if (
           error instanceof ApiError &&
           [
@@ -517,6 +614,28 @@ export default function App() {
     if (category === '__new_product__') return item.is_new === true
     return (item.category_id || item.category.trim()) === category
   })
+  // "All" shows the menu in parts, one heading per category in the rail's order; a chosen
+  // category (or Best sellers / New) is one grid under its own title.
+  const sections = (() => {
+    if (category !== 'all') return [{ key: category, label: '', items: visible }]
+    const groups = new Map<string, MenuItem[]>()
+    for (const item of visible) {
+      const key = item.category_id || item.category.trim()
+      groups.set(key, [...(groups.get(key) ?? []), item])
+    }
+    const known = orderedCatalogs
+      .filter(({ id }) => groups.has(id))
+      .map(({ id, name }) => ({
+        key: id,
+        label: name.charAt(0).toLocaleUpperCase('vi') + name.slice(1),
+        items: groups.get(id) ?? [],
+      }))
+    const knownKeys = new Set(known.map((section) => section.key))
+    const rest = [...groups]
+      .filter(([key]) => !knownKeys.has(key))
+      .map(([key, list]) => ({ key, label: list[0].category.trim(), items: list }))
+    return [...known, ...rest]
+  })()
   const cart = (
     <Cart
       key={generation}
@@ -528,6 +647,10 @@ export default function App() {
       tables={tables}
       tablesLoading={tablesLoading}
       merchantConnected={merchantConnected}
+      tablePickerVisible={settingsVisible}
+      loyalty={voice.active}
+      voucherEntryOpen={voucherEntryOpen}
+      onVoucherEntry={setVoucherEntryOpen}
     />
   )
   const cartCount = state.cart.reduce((count, line) => count + line.quantity, 0)
@@ -558,12 +681,13 @@ export default function App() {
         (voice.enabled ? ' avatar-kiosk' : '') +
         (assistantIdle ? ' assistant-idle' : '') +
         (success ? ' checkout-open' : '') +
+        (submitting ? ' checkout-pending' : '') +
         (navigation.open ? ' sidebar-open' : ' sidebar-closed')
       }
       data-character={character}
     >
       {!assistantIdle && (
-        <header className="topbar">
+        <header className="topbar" inert={submitting}>
           <a
             href="/"
             className="brand brand-noel"
@@ -574,12 +698,19 @@ export default function App() {
               setCategory('all')
               setQuery('')
               setVoiceMenuIds(null)
+              scrollMenuToTop()
             }}
           >
             <img src={brandLogo} alt="Trend Coffee" className="brand-logo-img" draggable={false} />
           </a>
           <div className="header-actions">
             {settingsVisible && <SettingsDialog voice={voice} staffOnly={staffOnly} />}
+            <FaceIdMember
+              name={faceId.recognized}
+              onForget={() => {
+                voice.command({ type: 'face_id_forget' }).catch(() => {})
+              }}
+            />
             <Button
               variant="ghost"
               className="navigation-toggle header-cart"
@@ -619,6 +750,7 @@ export default function App() {
         )}
         <div
           className="menu-workspace"
+          inert={submitting}
           hidden={assistantIdle}
           ref={menuScroll}
           onScroll={(event) => setShowScrollTop(event.currentTarget.scrollTop > 200)}
@@ -634,6 +766,7 @@ export default function App() {
                     setCategory(key)
                     setQuery('')
                     setVoiceMenuIds(null)
+                    scrollMenuToTop()
                   }}
                 >
                   <span className="category-icon">
@@ -729,64 +862,83 @@ export default function App() {
                       setQuery('')
                       setVoiceMenuIds(null)
                       setCategory('all')
+                      scrollMenuToTop()
                     }}
                   >
                     {t('Xem tất cả món')}
                   </Button>
                 </div>
               ) : (
-                <div className="product-grid">
-                  {visible.map((item, index) => (
-                    <article
-                      className={
-                        'product-card' +
-                        (item.stale || item.availability === 'sold_out' ? ' is-unavailable' : '')
-                      }
-                      key={item.id}
-                      onClick={() => {
-                        if (!item.stale && item.availability !== 'sold_out') {
-                          setSelected(item)
-                        }
-                      }}
+                sections.map((section, sectionIndex) => {
+                  const offset = sections
+                    .slice(0, sectionIndex)
+                    .reduce((total, previous) => total + previous.items.length, 0)
+                  return (
+                    <section
+                      key={section.key}
+                      className={'menu-category' + (category === 'all' ? ' is-compact' : '')}
                     >
-                      <button
-                        type="button"
-                        className="product-photo"
-                        aria-label={t('Xem') + ' ' + item.name}
-                        disabled={submitting}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setSelected(item)
-                        }}
-                      >
-                        <ProductImage item={item} images={images} eager={index < 3} />
-                      </button>
-                      <div className="product-card-body">
-                        <button
-                          type="button"
-                          className="product-name"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setSelected(item)
-                          }}
-                        >
-                          {item.name}
-                        </button>
-                        {item.variant_name && item.variant_name !== 'tiêu chuẩn' && (
-                          <p className="product-variant">{item.variant_name}</p>
-                        )}
-                        <div className="product-price">
-                          <strong>{money(item.price_vnd)}</strong>
-                        </div>
-                        {(item.stale || item.availability === 'sold_out') && (
-                          <small className="unavailable">
-                            {item.stale ? t('Cần cập nhật thực đơn') : t('Tạm hết món')}
-                          </small>
-                        )}
+                      {section.label && <h3 className="menu-category-heading">{section.label}</h3>}
+                      <div className="product-grid">
+                        {section.items.map((item, position) => {
+                          const index = offset + position
+                          return (
+                            <article
+                              className={
+                                'product-card' +
+                                (item.stale || item.availability === 'sold_out'
+                                  ? ' is-unavailable'
+                                  : '')
+                              }
+                              key={item.id}
+                              onClick={() => {
+                                if (!item.stale && item.availability !== 'sold_out') {
+                                  setSelected(item)
+                                }
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="product-photo"
+                                aria-label={t('Xem') + ' ' + item.name}
+                                disabled={submitting}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  setSelected(item)
+                                }}
+                              >
+                                <ProductImage item={item} images={images} eager={index < 3} />
+                              </button>
+                              <div className="product-card-body">
+                                <button
+                                  type="button"
+                                  className="product-name"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    setSelected(item)
+                                  }}
+                                >
+                                  {item.name}
+                                </button>
+                                {item.variant_name && item.variant_name !== 'tiêu chuẩn' && (
+                                  <p className="product-variant">{item.variant_name}</p>
+                                )}
+                                <div className="product-price">
+                                  <strong>{money(item.price_vnd)}</strong>
+                                </div>
+                                {(item.stale || item.availability === 'sold_out') && (
+                                  <small className="unavailable">
+                                    {item.stale ? t('Cần cập nhật thực đơn') : t('Tạm hết món')}
+                                  </small>
+                                )}
+                              </div>
+                            </article>
+                          )
+                        })}
                       </div>
-                    </article>
-                  ))}
-                </div>
+                    </section>
+                  )
+                })
               )}
             </section>
           </main>
@@ -795,19 +947,20 @@ export default function App() {
           <button
             className="sidebar-backdrop"
             aria-label={t('Đóng thanh bên')}
+            disabled={submitting}
             onClick={closeSidebar}
           />
         )}
-        {navigation.open && !assistantIdle && (
+        {navigation.open && !assistantIdle && !submitting && (
           <div
             className="sidebar-resize"
-            style={{ right: `min(${sidebarWidth}px, 94vw)` }}
+            style={{ right: sidebarWidth }}
             role="separator"
             aria-label={t('Thay đổi độ rộng thanh bên')}
             aria-orientation="vertical"
-            aria-valuemin={280}
-            aria-valuemax={Math.max(280, Math.floor(window.innerWidth * 0.94))}
-            aria-valuenow={Math.min(sidebarWidth, Math.floor(window.innerWidth * 0.94))}
+            aria-valuemin={minSidebarWidth}
+            aria-valuemax={maxSidebarWidth}
+            aria-valuenow={sidebarWidth}
             tabIndex={0}
             onPointerDown={(event) => {
               event.currentTarget.setPointerCapture(event.pointerId)
@@ -815,26 +968,13 @@ export default function App() {
             }}
             onPointerMove={(event) => {
               if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                setSidebarWidth(
-                  Math.max(
-                    280,
-                    Math.min(window.innerWidth * 0.94, window.innerWidth - event.clientX),
-                  ),
-                )
+                resizeSidebar(viewportWidth - event.clientX)
               }
             }}
             onKeyDown={(event) => {
               if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault()
-                setSidebarWidth((width) =>
-                  Math.max(
-                    280,
-                    Math.min(
-                      window.innerWidth * 0.94,
-                      width + (event.key === 'ArrowLeft' ? 20 : -20),
-                    ),
-                  ),
-                )
+                resizeSidebar(sidebarWidth + (event.key === 'ArrowLeft' ? 20 : -20))
               }
             }}
           />
@@ -844,82 +984,96 @@ export default function App() {
           tabIndex={-1}
           id="checkout-panel"
           className="cart-sidebar navigation-sidebar"
-          style={{ width: `min(${sidebarWidth}px, 94vw)` }}
+          style={{ width: sidebarWidth }}
           aria-label={t('Giỏ hàng và thanh toán')}
+          aria-busy={submitting}
           hidden={assistantIdle || !navigation.open}
         >
-          <header className="sidebar-heading">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="navigation-toggle"
-              aria-label={t('Đóng thanh bên')}
-              onClick={closeSidebar}
-            >
-              <X />
-            </Button>
-          </header>
-          <nav className="sidebar-navigation" aria-label={t('Điều hướng kiosk')}>
-            {(
-              [
-                ['cart', 'Giỏ hàng', ShoppingCart],
-                ['payment', 'Thanh toán / QR', QrCode],
-                ['progress', 'Đơn đã đặt', ClipboardList],
-              ] as const
-            ).map(([view, label, Icon]) => (
-              <Button
-                key={view}
-                variant="ghost"
-                className="sidebar-step"
-                aria-pressed={navigation.view === view}
-                onClick={() => showView(view)}
-              >
-                <span className="sidebar-step-icon">
-                  <Icon aria-hidden="true" />
-                </span>
-                <span className="sidebar-step-label">
-                  {view === 'payment' && language === 'vi' ? 'Thanh toán' : t(label)}
-                </span>
-              </Button>
-            ))}
-          </nav>
-          {error && (
-            <div className="global-error no-results-banner" role="alert">
-              <div className="global-error-body">
-                <AlertCircle className="no-results-icon" aria-hidden="true" />
-                <span className="no-results-title">{t(error)}</span>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t('Đóng thông báo')}
-                onClick={() => setError('')}
-              >
-                <X />
-              </Button>
-            </div>
-          )}
-          {navigation.view === 'cart' && cart}
-          {navigation.view === 'payment' &&
-            (success ? (
-              <CheckoutResult
-                order={success}
+          {submitting ? (
+            <CheckoutProcessing />
+          ) : (
+            <>
+              <header className="sidebar-heading">
+                <img className="sidebar-logo" src="/logo-trend.png" alt="Trend Coffee" />
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="navigation-toggle"
+                  aria-label={t('Đóng thanh bên')}
+                  onClick={closeSidebar}
+                >
+                  <X />
+                </Button>
+              </header>
+              <nav className="sidebar-navigation" aria-label={t('Điều hướng kiosk')}>
+                {(
+                  [
+                    ['cart', 'Giỏ hàng', ShoppingCart],
+                    ['payment', 'Thanh toán / QR', QrCode],
+                    ['progress', 'Đơn đã đặt', ClipboardList],
+                  ] as const
+                ).map(([view, label, Icon]) => (
+                  <Button
+                    key={view}
+                    variant="ghost"
+                    className="sidebar-step"
+                    aria-pressed={navigation.view === view}
+                    onClick={() => showView(view)}
+                  >
+                    <span className="sidebar-step-icon">
+                      <Icon aria-hidden="true" />
+                    </span>
+                    <span className="sidebar-step-label">
+                      {view === 'payment' && language === 'vi' ? 'Thanh toán' : t(label)}
+                    </span>
+                  </Button>
+                ))}
+              </nav>
+              {error && (
+                <div className="global-error no-results-banner" role="alert">
+                  <div className="global-error-body">
+                    <AlertCircle className="no-results-icon" aria-hidden="true" />
+                    <span className="no-results-title">{t(error)}</span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t('Đóng thông báo')}
+                    onClick={() => setError('')}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              )}
+              {navigation.view === 'cart' && cart}
+              {navigation.view === 'payment' &&
+                (success ? (
+                  <CheckoutResult
+                    order={success}
+                    token={token}
+                    onProgress={() => showView('progress')}
+                    onSwitchToVietQr={
+                      voice.active
+                        ? () => dispatch({ type: 'pay_method', value: 'vietqr' })
+                        : undefined
+                    }
+                    onShowShopQr={voice.active ? () => dispatch({ type: 'xu_shop_qr' }) : undefined}
+                  />
+                ) : (
+                  token && <PaymentQr key={token} token={token} />
+                ))}
+              <ProgressPanel
+                key={'progress-' + generation}
+                open={progress}
                 token={token}
-                onProgress={() => showView('progress')}
+                images={images}
               />
-            ) : (
-              token && <PaymentQr key={token} token={token} />
-            ))}
-          <ProgressPanel
-            key={'progress-' + generation}
-            open={progress}
-            token={token}
-            images={images}
-          />
+            </>
+          )}
         </aside>
       </div>
       {!assistantIdle && (
-        <nav className="checkout-dock" aria-label={t('Giỏ hàng và thanh toán')}>
+        <nav className="checkout-dock" aria-label={t('Giỏ hàng và thanh toán')} inert={submitting}>
           <div className="dock-order-preview">
             <button
               type="button"
@@ -969,7 +1123,7 @@ export default function App() {
             </div>
             <div className="dock-total">
               <span>{t('Tạm tính')}</span>
-              <strong>{money(cartTotal)}</strong>
+              <strong>{money(state.payableVnd ?? cartTotal)}</strong>
             </div>
           </div>
           <div className="dock-controls">
@@ -1033,6 +1187,22 @@ export default function App() {
           onClose={() => setStaffAction(null)}
         />
       )}
+      <FaceIdConsent
+        open={faceId.open}
+        name={faceId.name}
+        busy={faceId.busy}
+        error={faceId.error}
+        onNameChange={(name) => setFaceId((state) => ({ ...state, name, error: '' }))}
+        onAgree={() => {
+          setFaceId((state) => ({ ...state, busy: true, error: '' }))
+          voice
+            .command({ type: 'face_id_consent', name: faceId.name })
+            .catch((error: Error) =>
+              setFaceId((state) => ({ ...state, busy: false, error: error.message })),
+            )
+        }}
+        onDecline={() => setFaceId((state) => ({ ...state, open: false, error: '' }))}
+      />
       {keyboardEnabled && <VirtualKeyboard />}
     </div>
   )

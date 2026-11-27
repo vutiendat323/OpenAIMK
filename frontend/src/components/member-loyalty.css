@@ -1,0 +1,343 @@
+/* Loyalty block of the cart: the points keypad, the points switch and VietQR | Xu. */
+.kfc-cart-loyalty {
+  display: grid;
+  flex-shrink: 0;
+  gap: 10px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--line);
+}
+.member-keypad,
+.member-card {
+  display: grid;
+  gap: 10px;
+}
+.member-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.member-card-info {
+  display: grid;
+  min-width: 0;
+}
+.member-card-info strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.member-card-info span {
+  color: var(--muted-text);
+  font-size: 12px;
+}
+.member-keypad-open[data-slot='button'],
+.member-card-forget[data-slot='button'],
+.points-switch[data-slot='button'],
+.pay-method-option[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 700;
+}
+.member-keypad-open[data-slot='button'] {
+  text-transform: uppercase;
+}
+.points-switch[data-slot='button'][aria-pressed='true'],
+.pay-method-option[data-slot='button'][aria-checked='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+.member-keypad-pad {
+  display: grid;
+  gap: 8px;
+}
+.member-keypad-digits {
+  display: block;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 1px;
+}
+.member-keypad-keys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.member-keypad-key[data-slot='button'],
+.member-keypad-done[data-slot='button'] {
+  min-height: 52px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 18px;
+  font-weight: 700;
+}
+.member-keypad-done[data-slot='button']:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+  font-size: 14px;
+  text-transform: uppercase;
+}
+.pay-method-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pay-method-line {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+.pay-method-line {
+  grid-column: 1 / -1;
+}
+.payment-xu-waiting {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+.payment-xu-amount {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.payment-xu-shop-qr[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 700;
+}
+.payment-xu-hint {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
+.payment-switch-vietqr[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 700;
+}
+/* Voucher line, the other vouchers to pick, and the typed-code field. */
+.voucher-block,
+.voucher-line,
+.voucher-entry {
+  display: grid;
+  gap: 8px;
+}
+.voucher-line-applied,
+.voucher-entry {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.voucher-line-applied {
+  display: grid;
+  gap: 8px;
+}
+.voucher-line-text {
+  font-size: 14px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.voucher-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.voucher-button[data-slot='button'],
+.voucher-open[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 700;
+}
+.voucher-open[data-slot='button'] {
+  text-transform: uppercase;
+}
+.voucher-input {
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 16px;
+}
+.voucher-apply[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--primary);
+  border-radius: 2px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.voucher-error {
+  margin: 0;
+  color: var(--destructive, #b3261e);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* The scan dialog of "Tích điểm" and the camera picture in it (also on the Xu waiting panel). */
+.qr-scan-dialog {
+  max-width: min(420px, calc(100% - 2rem));
+  z-index: 1006;
+}
+/* Above the cart sidebar (70), its resize handle (71), the checkout dock (1001) and the
+   Face-ID consent (1005); the shadcn default z-50 left the dialog's right half behind the cart. */
+.qr-scan-overlay {
+  z-index: 1006;
+}
+.qr-scan-tabs {
+  display: grid;
+  gap: 12px;
+}
+.qr-scan-tablist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 2px;
+  background: var(--background);
+}
+.qr-scan-tab {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+}
+.qr-scan-tab[data-state='active'] {
+  background: var(--primary);
+  color: #fff;
+}
+.qr-scan-tab:disabled {
+  opacity: 0.45;
+}
+.qr-scan-panel {
+  display: grid;
+  gap: 10px;
+}
+.qr-scan-note,
+.qr-scan-instruction {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 13px;
+  text-align: center;
+}
+.qr-scan-instruction {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.qr-scan-expired {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 0;
+}
+.qr-scan-expired p {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 600;
+}
+.camera-preview {
+  --bracket: #ef7d1a;
+  --bracket-read: #2a8a4f;
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 4 / 3;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #1b1f1c;
+}
+.camera-preview[data-flash='true'] {
+  --bracket: var(--bracket-read);
+}
+.camera-preview-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.camera-preview-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.45);
+}
+.camera-preview-placeholder svg {
+  width: 56px;
+  height: 56px;
+}
+.camera-preview-corner {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border: 0 solid var(--bracket);
+  transition: border-color 120ms;
+  pointer-events: none;
+}
+.camera-preview-corner[data-corner='tl'] {
+  top: 12px;
+  left: 12px;
+  border-top-width: 4px;
+  border-left-width: 4px;
+  border-top-left-radius: 6px;
+}
+.camera-preview-corner[data-corner='tr'] {
+  top: 12px;
+  right: 12px;
+  border-top-width: 4px;
+  border-right-width: 4px;
+  border-top-right-radius: 6px;
+}
+.camera-preview-corner[data-corner='bl'] {
+  bottom: 12px;
+  left: 12px;
+  border-bottom-width: 4px;
+  border-left-width: 4px;
+  border-bottom-left-radius: 6px;
+}
+.camera-preview-corner[data-corner='br'] {
+  right: 12px;
+  bottom: 12px;
+  border-right-width: 4px;
+  border-bottom-width: 4px;
+  border-bottom-right-radius: 6px;
+}

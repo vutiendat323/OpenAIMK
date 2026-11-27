@@ -144,10 +144,14 @@ export function CheckoutResult({
   order,
   token,
   onProgress,
+  onSwitchToVietQr,
+  onShowShopQr,
 }: {
   order: Order | null
   token: string
   onProgress: () => void
+  onSwitchToVietQr?: () => void
+  onShowShopQr?: () => void
 }) {
   const { t } = usePreferences()
   if (!order) return null
@@ -166,6 +170,10 @@ export function CheckoutResult({
           variant="checkout"
           card={order.vibrating_card}
           fulfillment={order.fulfillment}
+          method={order.payment_method}
+          merchantError={order.merchant?.error}
+          onSwitchToVietQr={onSwitchToVietQr}
+          onShowShopQr={onShowShopQr}
         />
       )}
       <section className="checkout-result-details" aria-labelledby="checkout-summary-title">

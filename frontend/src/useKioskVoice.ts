@@ -9,6 +9,8 @@ import { RtcCamera } from './cameraRtc'
 import type { VoiceAudio } from './voiceAudio'
 import { appendTranscript, waveformLevels, SpeakingIndicator } from './assistantState'
 import type { VoiceMessage } from './assistantState'
+import { voiceTurnAction } from './voiceTurn'
+import { ApiError } from './api'
 
 export interface KioskEvent extends Partial<KioskState> {
   type: string
@@ -22,6 +24,7 @@ export interface KioskEvent extends Partial<KioskState> {
   quote?: Quote | null
   order?: Order
   role?: string
+  name?: string
   text?: string
   turnId?: string
   partial?: boolean
@@ -34,6 +37,12 @@ export interface KioskEvent extends Partial<KioskState> {
   playing?: boolean
   id?: string
   error?: string
+  // A `qr_hint` event: why the camera's QR was not taken (see qrHints.ts).
+  code?: string
+  // A `qr_preview` event: the camera's picture while it scans (base64 JPEG, newest only).
+  jpeg?: string
+  pending?: boolean
+  hold?: boolean
   result?: unknown
 }
 type CameraSource = 'local' | 'device'
@@ -410,7 +419,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       setMessages([])
       speakingIndicator.current?.reset()
       setState('off')
-      setStatus('Đã tắt mic')
+      setStatus('Giọng nói đang tắt')
       if (wasActive) callback.current({ type: 'ended', generation: runtime.generation + 1 })
     }
   }
@@ -620,7 +629,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
             clearTimeout(pending.timer)
             runtime.pending.delete(event.id!)
             if (event.type === 'result') pending.resolve(event.result)
-            else pending.reject(new Error(event.error || 'Chưa xử lý được yêu cầu.'))
+            else pending.reject(new ApiError(event.error || 'invalid_request'))
           }
           return
         }
@@ -661,11 +670,14 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
           runtime.locked = event.locked === true
           setLocked(runtime.locked)
         }
-        if (event.type === 'voice_turn' && runtime.player) {
-          if (event.role === 'user') {
-            runtime.player.interrupt()
+        const turn = voiceTurnAction(event)
+        if (turn && runtime.player) {
+          if (turn === 'resume') runtime.player.resume()
+          else {
+            if (turn === 'interrupt') runtime.player.interrupt()
+            else runtime.player.stop()
             speakingIndicator.current?.reset()
-          } else runtime.player.resume()
+          }
         }
         if (event.type === 'transcript') {
           setTranscript(event.text || '')

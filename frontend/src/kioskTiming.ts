@@ -3,6 +3,7 @@
 
 export type TimingField =
   | 'presence_distance_m'
+  | 'presence_stay_m'
   | 'enter_seconds'
   | 'leave_seconds'
   | 'idle_seconds'
@@ -29,6 +30,13 @@ export const timingGroups: {
   {
     title: 'Kết thúc phiên',
     fields: [
+      {
+        name: 'presence_stay_m',
+        label: 'Khoảng cách giữ phiên',
+        unit: 'm',
+        step: 0.05,
+        hint: 'Khách đang trong phiên lùi xa hơn mức này thì tính là rời đi.',
+      },
       { name: 'leave_seconds', label: 'Kết thúc sau khi rời đi', unit: 's', step: 1 },
       { name: 'session_limit_seconds', label: 'Thời lượng tối đa', unit: 's', step: 30 },
       { name: 'warning_seconds', label: 'Cảnh báo trước', unit: 's', step: 5 },
@@ -57,7 +65,7 @@ export function parseTimingInput(text: string) {
 
 /** Fields whose value cannot be saved, with the reason to show. */
 export function timingErrors(values: TimingValues, limits: KioskTimingInfo['limits']) {
-  const errors: Partial<Record<TimingField, 'range' | 'warning'>> = {}
+  const errors: Partial<Record<TimingField, 'range' | 'warning' | 'stay'>> = {}
   for (const name of Object.keys(limits) as TimingField[]) {
     const value = values[name]
     if (!Number.isFinite(value) || value < limits[name].min || value > limits[name].max) {
@@ -66,6 +74,13 @@ export function timingErrors(values: TimingValues, limits: KioskTimingInfo['limi
   }
   if (!errors.warning_seconds && values.warning_seconds >= values.session_limit_seconds) {
     errors.warning_seconds = 'warning'
+  }
+  if (
+    !errors.presence_stay_m &&
+    !errors.presence_distance_m &&
+    values.presence_stay_m < values.presence_distance_m
+  ) {
+    errors.presence_stay_m = 'stay'
   }
   return errors
 }

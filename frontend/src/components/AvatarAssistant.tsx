@@ -11,7 +11,7 @@ const PetAssistant = lazy(() => import('./PetAssistant'))
 
 type Voice = ReturnType<typeof useKioskVoice>
 const labels = {
-  off: 'Đã tắt mic',
+  off: 'Giọng nói đang tắt',
   connecting: 'Đang kết nối',
   waiting: 'Sẵn sàng',
   listening: 'Đang lắng nghe',
@@ -114,6 +114,12 @@ export function AvatarAssistant({
               : t(voice.avatarStatus || voice.status || labels[phase])}
           </span>
         </header>
+        <div className="assistant-promotion" role="img" aria-label={t('Giảm giá 10%')}>
+          <span className="assistant-promotion-label" aria-hidden="true">
+            {t('GIẢM GIÁ')}
+          </span>
+          <strong aria-hidden="true">10%</strong>
+        </div>
         <div className="assistant-scene">
           <div className="avatar-stage" aria-hidden="true">
             {character === 'pet' ? (

@@ -1,4 +1,13 @@
-import type { CartLine, Fulfillment, MenuItem, Options, Quote } from './types'
+import type {
+  CartLine,
+  Fulfillment,
+  Member,
+  MenuItem,
+  Options,
+  PaymentMethod,
+  Quote,
+  Voucher,
+} from './types'
 
 export interface KioskState {
   cart: CartLine[]
@@ -7,6 +16,21 @@ export interface KioskState {
   orderNote: string
   quote: Quote | null
   revision: number
+  // Owned by the kiosk host: the page only shows them and sends the actions below.
+  member: Member | null
+  pointsUsed: number
+  paymentMethod: PaymentMethod
+  voucher: Voucher | null
+  // The cart total after voucher and points; null with no drinks.
+  payableVnd: number | null
+  // Whether a voucher code can be typed now.
+  voucherEntry: boolean
+  // The C920 is reading member ID codes now (the keypad is open and no member is attached).
+  memberScan: boolean
+  // The C920 can read QR codes: a Xu order may be paid by showing the app's code to the camera.
+  qrCamera: boolean
+  // The C920 works and the staff is signed in: a member ID QR can be read and looked up.
+  memberQrReady: boolean
 }
 export const initialState = (): KioskState => ({
   cart: [],
@@ -15,6 +39,15 @@ export const initialState = (): KioskState => ({
   orderNote: '',
   quote: null,
   revision: 0,
+  member: null,
+  pointsUsed: 0,
+  paymentMethod: 'vietqr',
+  voucher: null,
+  payableVnd: null,
+  voucherEntry: false,
+  memberScan: false,
+  qrCamera: false,
+  memberQrReady: false,
 })
 export type Action =
   | { type: 'hydrate'; state: KioskState; newGuest?: boolean }
@@ -26,9 +59,31 @@ export type Action =
   | { type: 'fulfillment'; value: Fulfillment }
   | { type: 'table'; value: string }
   | { type: 'quote'; quote: Quote; revision: number }
+  | { type: 'member_phone'; value: string }
+  | { type: 'member_forget' }
+  | { type: 'member_scan'; value: boolean }
+  | { type: 'xu_shop_qr' }
+  | { type: 'points'; value: number | 'all' }
+  | { type: 'pay_method'; value: PaymentMethod }
+  | { type: 'voucher_code'; value: string }
+  | { type: 'voucher_off' }
+  | { type: 'voucher_on' }
+  | { type: 'voucher_choose'; value: string }
   | { type: 'clear' }
   | { type: 'reset' }
 
+const HOST_ACTIONS: string[] = [
+  'member_phone',
+  'member_forget',
+  'member_scan',
+  'xu_shop_qr',
+  'points',
+  'pay_method',
+  'voucher_code',
+  'voucher_off',
+  'voucher_on',
+  'voucher_choose',
+]
 const validQuantity = (n: number) => Number.isInteger(n) && n >= 1 && n <= 100
 const signature = (id: string, options: Options, note = '') =>
   id + JSON.stringify([Object.entries(options).sort(), note.trim()])
@@ -37,6 +92,8 @@ export function reducer(state: KioskState, action: Action): KioskState {
     return action.newGuest || action.state.revision >= state.revision ? action.state : state
   if (action.type === 'quote')
     return action.revision === state.revision ? { ...state, quote: action.quote } : state
+  // Loyalty and payment method live on the kiosk host; without it the page has nothing to change.
+  if (HOST_ACTIONS.includes(action.type)) return state
   if (action.type === 'reset') return { ...initialState(), revision: state.revision + 1 }
   if (action.type === 'clear')
     return { ...state, cart: [], orderNote: '', quote: null, revision: state.revision + 1 }
