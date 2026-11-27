@@ -22,6 +22,9 @@ _PACKET_BYTES = 1_280 * 2
 _MAX_PACKETS = 8
 _PROTOCOL_VERSION = 2  # asd_track pins and pushed asd events; 1 is the fallback
 _MAX_AGES = 512
+# A v1 Vision sends ASD with its faces events, outside this bridge: the wait
+# polls for it this often. A v2 push (`_on_asd`) wakes the wait at once.
+_EVIDENCE_POLL_SECS = 0.01
 
 
 def _now() -> float:
@@ -55,6 +58,8 @@ class VisionAudioBridge:
         # the session summary.
         self.asd_age_ms: deque[float] = deque(maxlen=_MAX_AGES)
         self.console = None
+        # Set by each pushed window; wakes wait_for_evidence.
+        self._asd_pushed = asyncio.Event()
         self._telemetry: dict | None = None
         self._monitor_ready = False
         self._control_task: asyncio.Task | None = None
@@ -144,6 +149,7 @@ class VisionAudioBridge:
         ):
             self.asd_age_ms.append((_now() - (t0 + 1.0)) * 1000.0)
         self._faces.add_asd(event)
+        self._asd_pushed.set()
 
     async def wait_for_evidence(
         self,
@@ -178,6 +184,8 @@ class VisionAudioBridge:
                 self.asd_late += 1
                 self.last_wait_timed_out = True
                 return
+            # Cleared before the check: a window pushed after it wakes us.
+            self._asd_pushed.clear()
             probability = faces.active_speaker(
                 track_id, t0, t1, stream_id=stream_id, now=time.time()
             )
@@ -188,7 +196,12 @@ class VisionAudioBridge:
                 self.asd_late += 1
                 self.last_wait_timed_out = True
                 return
-            await asyncio.sleep(min(0.01, remaining))
+            try:
+                await asyncio.wait_for(
+                    self._asd_pushed.wait(), min(_EVIDENCE_POLL_SECS, remaining)
+                )
+            except TimeoutError:
+                pass
 
     async def start(self) -> None:
         if self._task is None and not self._closed and not self._terminal:

@@ -256,6 +256,7 @@ class TestActiveSpeakerConfig:
         assert cfg.asd_model_path == os.path.expanduser(
             "~/.cache/openjarvis/light_asd/light_asd.onnx")
         assert cfg.asd_audio_offset_secs == 0.0
+        assert cfg.asd_tensorrt_cache == ""  # TensorRT off unless a host asks for it
 
     @pytest.mark.parametrize("value", [-1.0, -0.4, 0.4, 1.0])
     def test_offset_within_one_second_is_accepted(self, value):

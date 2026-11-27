@@ -218,3 +218,157 @@ class TestBackwardCompatibility:
         result = tracker.update([(10.0, 10.0, 50.0, 50.0, 0.9)])
         assert len(result) == 1
         tracker.reset()
+
+
+def _unit(*v):
+    v = np.array(v, dtype=np.float32)
+    return v / np.linalg.norm(v)
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _lose(tracker, frames):
+    for _ in range(frames):
+        tracker.update([], embeddings=[])
+
+
+class TestResumeLostIds:
+    """Face-ID 2026-11-25: a face that returns keeps its id; anyone else never gets it."""
+
+    A = (100.0, 100.0, 200.0, 200.0, 0.95)
+    B = (400.0, 120.0, 500.0, 220.0, 0.95)  # elsewhere in the frame: no IoU with A
+
+    def _tracker(self, clock=None, resume=0.8):
+        return ByteTrack(track_buffer=2, resume_thresh=resume, lost_keep_sec=30.0,
+                         clock=clock or _Clock())
+
+    def test_a_returning_face_resumes_its_lost_id(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        back = t.update([self.B], embeddings=[_unit(1, 0.05, 0)])
+        assert back[0][4] == first
+        assert t.resumes == 1
+
+    def test_a_different_face_never_resumes_a_lost_id(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        other = t.update([self.B], embeddings=[_unit(0, 1, 0)])
+        assert other[0][4] != first
+        assert t.resumes == 0
+
+    def test_a_lost_gallery_expires_after_lost_keep_sec(self):
+        clock = _Clock()
+        t = self._tracker(clock)
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        clock.now += 31.0
+        back = t.update([self.B], embeddings=[_unit(1, 0, 0)])
+        assert back[0][4] != first
+
+    def test_forget_lost_drops_every_kept_gallery(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        t.forget_lost()
+        assert t.update([self.B], embeddings=[_unit(1, 0, 0)])[0][4] != first
+
+    def test_one_lost_id_is_resumed_by_at_most_one_face(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        far = (100.0, 300.0, 200.0, 400.0, 0.95)
+        out = t.update([self.B, far], embeddings=[_unit(1, 0, 0), _unit(1, 0.02, 0)])
+        ids = [row[4] for row in out]
+        assert ids.count(first) == 1 and len(set(ids)) == 2
+
+    def test_clear_also_forgets_lost_galleries(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        t.clear()
+        assert t.update([self.B], embeddings=[_unit(1, 0, 0)])[0][4] != first
+
+    def test_no_resume_without_resume_thresh(self):
+        t = self._tracker(resume=None)
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        _lose(t, 4)
+        assert t.update([self.B], embeddings=[_unit(1, 0, 0)])[0][4] != first
+
+    def test_gallery_reports_centroid_and_count_of_an_active_track(self):
+        t = self._tracker()
+        tid = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        t.update([self.A], embeddings=[_unit(1, 0, 0)])
+        centroid, count = t.gallery(tid)
+        np.testing.assert_allclose(centroid, _unit(1, 0, 0), atol=1e-6)
+        assert count == 2
+        assert t.gallery(9999) is None
+
+
+class TestNewFaceRecords:
+    """Live check 2026-11-25: each new id says, in numbers only, which lost or still-kept
+    track it came closest to, so a missed resume can be told apart from a stranger."""
+
+    A = (100.0, 100.0, 200.0, 200.0, 0.95)
+    B = (400.0, 120.0, 500.0, 220.0, 0.95)  # no IoU with A
+
+    def _tracker(self, clock=None):
+        return ByteTrack(track_buffer=2, resume_thresh=0.8, lost_keep_sec=30.0,
+                         clock=clock or _Clock())
+
+    def test_a_resumed_face_names_the_lost_id_its_cosine_and_time_away(self):
+        clock = _Clock()
+        t = self._tracker(clock)
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        t.take_new_faces()
+        _lose(t, 4)
+        clock.now += 1.5
+        t.update([self.B], embeddings=[_unit(1, 0, 0)])
+        (record,) = t.take_new_faces()
+        assert record["id"] == first and record["resumed"] is True
+        assert record["lost_id"] == first and abs(record["lost_cos"] - 1.0) < 1e-5
+        assert abs(record["lost_for"] - 1.5) < 1e-6
+
+    def test_a_face_back_while_its_track_is_still_kept_names_that_track(self):
+        t = self._tracker()
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        t.take_new_faces()
+        _lose(t, 1)  # still inside track_buffer: not lost yet, so it cannot be resumed
+        back = _unit(0.4, 0.92, 0)  # a turned face: cosine 0.4 with the kept gallery
+        new_id = [r[4] for r in t.update([self.B], embeddings=[back]) if r[4] != first][0]
+        (record,) = t.take_new_faces()
+        assert record["id"] == new_id and record["resumed"] is False
+        assert record["lost_id"] is None
+        assert record["kept_id"] == first and abs(record["kept_cos"] - 0.4) < 0.01
+        assert record["kept_unseen"] == 2
+
+    def test_records_are_taken_once(self):
+        t = self._tracker()
+        t.update([self.A], embeddings=[_unit(1, 0, 0)])
+        assert len(t.take_new_faces()) == 1
+        assert t.take_new_faces() == []
+
+
+class TestAppearanceFloor:
+    """Final review 2026-11-25 (Important 5): another face in the same box never keeps the id."""
+
+    A = (100.0, 100.0, 200.0, 200.0, 0.95)
+
+    def test_a_different_face_in_the_same_box_gets_a_new_id(self):
+        t = ByteTrack(track_buffer=15, appearance_floor=0.2)
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        out = t.update([self.A], embeddings=[_unit(0, 1, 0)])
+        assert [row[4] for row in out if row[4] != first]
+
+    def test_the_same_face_keeps_its_id(self):
+        t = ByteTrack(track_buffer=15, appearance_floor=0.2)
+        first = t.update([self.A], embeddings=[_unit(1, 0, 0)])[0][4]
+        out = t.update([self.A], embeddings=[_unit(1, 0.3, 0)])
+        assert [row[4] for row in out] == [first]

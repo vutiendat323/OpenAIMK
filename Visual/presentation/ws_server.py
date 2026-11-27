@@ -43,7 +43,10 @@ _TEMPLATES = Environment(loader=FileSystemLoader(_CONSOLE_DIR),
                          autoescape=select_autoescape(("html",)), auto_reload=True)
 MONITOR_RATE = 1 / 15   # seconds; matches the track loop cap
 FACES_RATE = 0.1     # s; per-face mouth activity for voice clients (10 Hz)
+QR_RATE = 0.1        # s; how often the video owner's QR scan looks at a new frame
 JPEG_QUALITY = 75
+PREVIEW_SIZE = (480, 360)   # (width, height) of the QR dialog's live picture
+PREVIEW_QUALITY = 70
 MAX_COMMAND_CHARS = 8192   # an 80 ms asd_audio packet is ~3.5 KB of JSON
 ASD_PACKET_BYTES = 2560    # 1280 int16 samples: 80 ms at 16 kHz mono
 ASD_PROTOCOL_VERSIONS = (1, 2)  # 2 adds asd_track pins and pushed asd events
@@ -61,6 +64,16 @@ LIVE_KEYS = {
     "asd_audio_offset_secs": (-1.0, 1.0),
 }
 
+
+def preview_jpeg(frame: np.ndarray) -> str:
+    """*frame* downscaled to ``PREVIEW_SIZE`` as a base64 ASCII JPEG."""
+    small = cv2.resize(frame, PREVIEW_SIZE, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_QUALITY])
+    if not ok:
+        raise ValueError("preview encode failed")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
 # ---------------------------------------------------------------------------
 # Event builder (pure logic — easy to test without a running server)
 # ---------------------------------------------------------------------------
@@ -71,7 +84,7 @@ class VisionWSServer:
     PUSH_RATE = 0.2  # seconds (5 Hz)
 
     def __init__(self, state, host: str = "0.0.0.0", port: int = 9876, cfg=None,
-                 config_path: str | None = None, router=None):
+                 config_path: str | None = None, router=None, qr=None):
         self._state = state
         self._host = host
         self._port = port
@@ -98,6 +111,9 @@ class VisionWSServer:
         self._video_owner = None
         self._video_stream: str | None = None
         self._video_selected_at: float | None = None
+        # QR scanning (QrScan or None): on only while the video owner asks for it.
+        self._qr = qr
+        self._qr_seq = -1
 
     # -- event building (pure, testable) ------------------------------------
 
@@ -193,6 +209,7 @@ class VisionWSServer:
             "event": "monitor",
             "ts": time.time(),
             "fps": self._camera_fps,
+            "resumes": self._state.face_resumes,
             "timing_ms": {"track": round(timings["track"], 1),
                           "spoof": round(timings["spoof"], 1)},
             "threshold": self._cfg.distance_threshold if self._cfg else 1.0,
@@ -394,6 +411,14 @@ class VisionWSServer:
         elif cmd == "asd_audio_stop":
             if data.get("stream_id") == self._asd_stream:
                 self._release_asd(websocket)
+        elif cmd == "face_embedding" and websocket is self._video_owner:
+            await websocket.send(json.dumps(self._face_embedding(data)))
+        elif cmd == "face_forget" and websocket is self._video_owner:
+            self._state.request_face_forget()
+            await websocket.send(json.dumps({"event": "face_forget", "status": "ok"}))
+        elif cmd == "qr_scan" and websocket is self._video_owner:
+            if self._qr is not None and type(data.get("on")) is bool:
+                self._qr.set(data["on"])
         elif cmd == "video_start":
             await websocket.send(json.dumps(self._video_start(websocket, data)))
         elif cmd == "video_stop":
@@ -426,6 +451,22 @@ class VisionWSServer:
                                    camera_source=camera_source)
         return reply("ready")
 
+    def _face_embedding(self, data: dict) -> dict:
+        """One track's averaged embedding for the kiosk (Face-ID); the C920 only."""
+        track_id, request_id = data.get("track_id"), data.get("request_id")
+        reply = {"event": "face_embedding",
+                 "request_id": request_id if isinstance(request_id, str) else None,
+                 "track_id": track_id if type(track_id) is int else None,
+                 "embedding": None, "frames": 0}
+        if type(track_id) is not int or self._state.frame_source() != "local":
+            return reply
+        found = self._state.embedding(track_id)
+        if found is not None:
+            centroid, count = found
+            reply["embedding"] = [round(float(x), 5) for x in centroid]
+            reply["frames"] = int(count)
+        return reply
+
     def _video_frame(self, websocket, raw: bytes) -> None:
         """Decode one owner frame and hand it to the router; drop anything else."""
         if (websocket is not self._video_owner or self._router is None
@@ -446,6 +487,8 @@ class VisionWSServer:
             self._router.release_remote(self._video_stream)
             self._video_owner, self._video_stream = None, None
             self._video_selected_at = None
+            if self._qr is not None:
+                self._qr.set(False)
 
     # -- active-speaker audio (spec 6.1) -------------------------------------
 
@@ -637,6 +680,49 @@ class VisionWSServer:
                     _log.debug("WS faces send error: %s", e)
                     self._faces_clients.discard(client)
 
+    def _scan_and_preview(self, frame: np.ndarray, source: str) -> tuple[list[str], str | None]:
+        """The QR texts of *frame* and, for a local frame, its preview (worker thread)."""
+        texts = self._qr.scan(frame, source)
+        jpeg = None
+        if source == "local":
+            try:
+                jpeg = preview_jpeg(frame)
+            except Exception as e:  # the read codes still go out without their picture
+                _log.warning("[ws] qr preview failed: %s", type(e).__name__)
+        return texts, jpeg
+
+    async def _qr_loop(self):
+        """Decode the local camera's newest frame for the video owner while it asks.
+
+        The decode and the preview encode run off the event loop; a read text
+        and the preview picture go to the owner only and are never logged.
+        """
+        while True:
+            await asyncio.sleep(QR_RATE)
+            owner = self._video_owner
+            if self._qr is None or not self._qr.on or owner is None:
+                continue
+            snap = self._state.frame_snapshot()
+            if snap.frame is None or snap.seq == self._qr_seq:
+                continue
+            self._qr_seq = snap.seq
+            try:
+                texts, jpeg = await asyncio.to_thread(
+                    self._scan_and_preview, snap.frame, snap.source)
+            except Exception as e:
+                _log.warning("[ws] qr scan failed: %s", type(e).__name__)
+                continue
+            if owner is not self._video_owner or not self._qr.on:
+                continue  # the owner left or switched off while the frame was decoding
+            events = [{"event": "qr", "text": text} for text in texts]
+            if jpeg is not None:
+                events.append({"event": "qr_preview", "jpeg": jpeg})
+            for event in events:
+                try:
+                    await owner.send(json.dumps(event))
+                except Exception as e:
+                    _log.debug("WS qr send error: %s", type(e).__name__)
+
     # -- thread entry point -------------------------------------------------
 
     def _run_loop(self):
@@ -653,6 +739,7 @@ class VisionWSServer:
             asyncio.create_task(self._push_loop())
             asyncio.create_task(self._monitor_loop())
             asyncio.create_task(self._faces_loop())
+            asyncio.create_task(self._qr_loop())
             self._asd_published = asyncio.Event()
             self._state.asd.set_publish_listener(
                 self._publish_listener(asyncio.get_running_loop()))

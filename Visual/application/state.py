@@ -47,6 +47,12 @@ class SharedState:
         # disabled ASD until a restart).  The WS server answers asd_audio_start
         # with it, so it never needs to know about the provider itself.
         self.asd_status: str = "disabled"
+        # Face-ID (2026-11-25): each active track's embedding gallery, published by the track
+        # loop and read by the server on the kiosk's request; and the kiosk's "session ended".
+        self._face_lock = threading.Lock()
+        self._embeddings: dict[int, tuple[np.ndarray, int]] = {}
+        self._face_forget = False
+        self.face_resumes = 0  # lost faces that took their old id back (console telemetry)
         self._timing_lock = threading.Lock()
         self._timings = {"track": 0.0, "spoof": 0.0, "presence": 0.0}
         self.running: bool = True
@@ -63,6 +69,25 @@ class SharedState:
             self._frame_ts = ts
             self._frame_intrinsics = intrinsics
             self._frame_source = source
+
+    def publish_embeddings(self, galleries: dict[int, tuple[np.ndarray, int]]) -> None:
+        """Replace the published (centroid, count) per active track."""
+        with self._face_lock:
+            self._embeddings = dict(galleries)
+
+    def embedding(self, track_id: int) -> tuple[np.ndarray, int] | None:
+        with self._face_lock:
+            return self._embeddings.get(track_id)
+
+    def request_face_forget(self) -> None:
+        with self._face_lock:
+            self._face_forget = True
+
+    def take_face_forget(self) -> bool:
+        """True once per request: the track loop then drops the kept galleries."""
+        with self._face_lock:
+            asked, self._face_forget = self._face_forget, False
+            return asked
 
     def get_latest_frame(self) -> np.ndarray | None:
         """Return the current frame without copying — consumers only read it.

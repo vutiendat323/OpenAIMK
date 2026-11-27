@@ -6,11 +6,13 @@ Follows the same patterns as SCRFDFaceDetector — ONNX Runtime session,
 CUDA/CPU provider selection, batched inference.
 """
 
-from typing import List, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 import onnxruntime as ort
+
+from Visual.infrastructure.faces.align import align_arcface
 
 
 class FaceEmbedder:
@@ -21,6 +23,7 @@ class FaceEmbedder:
         model_path: str,
         device: str = "cpu",
         input_size: Tuple[int, int] = (112, 112),
+        preprocess: str = "insightface",
     ):
         """
         Args:
@@ -39,6 +42,10 @@ class FaceEmbedder:
             )
 
         self._input_size = input_size  # (W, H)
+        # Both InsightFace and CVLFace AdaFace take RGB scaled to [-1, 1].
+        if preprocess not in ("insightface", "adaface"):
+            raise ValueError(f"unknown embedder preprocess: {preprocess}")
+        self._preprocess = preprocess
 
         if device == "cuda":
             self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -76,6 +83,7 @@ class FaceEmbedder:
         self,
         frame_bgr: np.ndarray,
         bboxes: List[Tuple[float, float, float, float]],
+        landmarks: Optional[Sequence] = None,
     ) -> List[np.ndarray]:
         """
         Extract L2-normalized embeddings for each bbox.
@@ -83,6 +91,8 @@ class FaceEmbedder:
         Args:
             frame_bgr: BGR image (H, W, 3), uint8.
             bboxes: List of (x1, y1, x2, y2) in pixel coordinates.
+            landmarks: Optional five-point landmarks per bbox (or None per face). A face with
+                landmarks is aligned to the ArcFace template; one without is box-cropped.
 
         Returns:
             List of 1-D numpy arrays, one per bbox (same order),
@@ -96,7 +106,16 @@ class FaceEmbedder:
         h, w = frame_bgr.shape[:2]
 
         crops = []
-        for x1, y1, x2, y2 in bboxes:
+        for i, (x1, y1, x2, y2) in enumerate(bboxes):
+            points = landmarks[i] if landmarks is not None and i < len(landmarks) else None
+            if points is not None:
+                try:
+                    aligned = align_arcface(frame_bgr, points)
+                except ValueError:
+                    aligned = None
+                if aligned is not None:
+                    crops.append(self._normalize(aligned))
+                    continue
             # Clamp to frame bounds
             x1_c = max(0, int(x1))
             y1_c = max(0, int(y1))
@@ -109,14 +128,10 @@ class FaceEmbedder:
                 x2_c, y2_c = max(1, w), max(1, h)
 
             crop = frame_bgr[y1_c:y2_c, x1_c:x2_c]
-            crop_rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
             crop_resized = cv2.resize(
-                crop_rgb, (target_w, target_h), interpolation=cv2.INTER_LINEAR
+                crop, (target_w, target_h), interpolation=cv2.INTER_LINEAR
             )
-            # Normalize to [-1, 1] (InsightFace convention)
-            crop_f = crop_resized.astype(np.float32)
-            crop_f = (crop_f - 127.5) / 128.0
-            crops.append(crop_f)
+            crops.append(self._normalize(crop_resized))
 
         # Batch: (N, H, W, 3) → (N, 3, H, W)
         batch = np.stack(crops, axis=0)
@@ -135,3 +150,9 @@ class FaceEmbedder:
         embeddings = embeddings / norms
 
         return [embeddings[i].copy() for i in range(len(bboxes))]
+
+    @staticmethod
+    def _normalize(crop_bgr: np.ndarray) -> np.ndarray:
+        """112x112 BGR uint8 -> RGB float32 in [-1, 1], HWC."""
+        rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
+        return (rgb - 127.5) / 127.5

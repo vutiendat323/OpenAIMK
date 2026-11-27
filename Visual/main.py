@@ -62,7 +62,8 @@ def _build_active_speaker(cfg: Config):
 
     def _light_asd():
         from Visual.infrastructure.active_speaker.light_asd import LightASD
-        return LightASD(path, device=cfg.device)
+        return LightASD(path, device=cfg.device,
+                        tensorrt_cache=getattr(cfg, "asd_tensorrt_cache", "") or None)
 
     return _optional("active speaker", path, _light_asd)
 
@@ -116,7 +117,8 @@ def build_models(cfg: Config) -> dict:
 
     def _embedder():
         from Visual.infrastructure.faces.embedder import FaceEmbedder
-        e = FaceEmbedder(model_path=cfg.embedder_model_path, device=cfg.embedder_device)
+        e = FaceEmbedder(model_path=cfg.embedder_model_path, device=cfg.embedder_device,
+                         preprocess=cfg.embedder_preprocess)
         e.warmup()
         return e
 
@@ -130,6 +132,8 @@ def build_models(cfg: Config) -> dict:
             cfg.track_buffer, cfg.track_thresh, cfg.match_thresh,
             cfg.match_thresh_second, cfg.track_init_thresh,
             reid_weight=cfg.reid_weight, gallery_size=cfg.gallery_size,
+            resume_thresh=cfg.face_resume_thresh, lost_keep_sec=cfg.face_lost_keep_sec,
+            appearance_floor=cfg.face_appearance_floor,
         ),
         "embedder": _optional("embedder", cfg.embedder_model_path, _embedder),
         "lip_reader": _optional("lip reader", cfg.lip_model_path, _lip_reader),
@@ -231,9 +235,12 @@ def main():
     # --- Launch WebSocket server (always-on, primary output in headless mode) ---
     from Visual.presentation.ws_server import VisionWSServer
     from Visual.config import _resolve_yaml_path
+    from Visual.application.read_qr import QrScan
+    from Visual.infrastructure.qr.zxing_reader import ZxingQrReader
 
     ws_server = VisionWSServer(state, port=cfg.ws_port, cfg=cfg,
-                               config_path=_resolve_yaml_path(), router=router)
+                               config_path=_resolve_yaml_path(), router=router,
+                               qr=QrScan(ZxingQrReader()))
     ws_server.start()
     print(f"[ws] vision events on ws://0.0.0.0:{cfg.ws_port}")
     print(f"[ws] console on http://localhost:{cfg.ws_port}/")

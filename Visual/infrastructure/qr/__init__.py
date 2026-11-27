@@ -1,0 +1,1 @@
+"""QR decoding: zxing-cpp."""

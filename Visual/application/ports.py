@@ -36,7 +36,9 @@ class Tracker(Protocol):
 
 
 class Embedder(Protocol):
-    def extract(self, frame_bgr: np.ndarray, bboxes: Sequence[Box]) -> list[np.ndarray]: ...
+    def extract(self, frame_bgr: np.ndarray, bboxes: Sequence[Box],
+                landmarks: Sequence | None = None) -> list[np.ndarray]: ...
+    # landmarks: five points per box (or None) -> ArcFace-aligned crops
 
 
 class SpoofChecker(Protocol):
@@ -67,3 +69,7 @@ class ActiveSpeakerDetector(Protocol):
     def predict(self, pcm16: np.ndarray, crops: np.ndarray) -> np.ndarray: ...
     # pcm16: (16000,) int16 mono; crops: (25,112,112) uint8 grayscale face crops
     # -> (25,) float32 probabilities in [0, 1]
+
+
+class QrReader(Protocol):
+    def read(self, frame: np.ndarray) -> list[str]: ...   # texts of the valid QR codes

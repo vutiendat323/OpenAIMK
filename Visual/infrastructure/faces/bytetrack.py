@@ -9,6 +9,8 @@ Implements the core ByteTrack algorithm:
 Uses filterpy for the Kalman filter and scipy for the Hungarian algorithm.
 """
 
+import time
+from collections import deque
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -23,14 +25,18 @@ class STrack:
 
     _next_id = 1
 
-    def __init__(self, bbox: np.ndarray, score: float):
+    def __init__(self, bbox: np.ndarray, score: float, track_id: int | None = None):
         """
         Args:
             bbox: [x1, y1, x2, y2] in pixel coordinates.
             score: Detection confidence.
+            track_id: An id to resume (a lost face that came back); a new one when None.
         """
-        self.id = STrack._next_id
-        STrack._next_id += 1
+        if track_id is None:
+            self.id = STrack._next_id
+            STrack._next_id += 1
+        else:
+            self.id = track_id
 
         self.score = score
         self.hits = 1           # consecutive frames with a match
@@ -150,6 +156,10 @@ class ByteTrack:
         track_init_thresh: float = 0.7,
         reid_weight: float = 0.6,
         gallery_size: int = 10,
+        resume_thresh: float | None = None,
+        lost_keep_sec: float = 30.0,
+        clock=time.monotonic,
+        appearance_floor: float | None = None,
     ):
         """
         Args:
@@ -160,6 +170,12 @@ class ByteTrack:
             track_init_thresh: Minimum confidence to initialise a new track.
             reid_weight: Weight for appearance in fused cost (0=IoU only, 1=appearance only).
             gallery_size: Max embeddings stored per STrack.
+            resume_thresh: Cosine a new face needs against a lost track's gallery to take back
+                its id (Face-ID 2026-11-25); None keeps every new face on a new id.
+            lost_keep_sec: How long a lost track's gallery is kept for that, at most.
+            appearance_floor: When a detection and a track both have embeddings, a cosine below
+                this never matches them, however well the boxes overlap: another person stepping
+                into the guest's spot gets a new id (Face-ID final review 2026-11-25).
         """
         self.track_buffer = track_buffer
         self.track_thresh = track_thresh
@@ -169,7 +185,17 @@ class ByteTrack:
         self.reid_weight = reid_weight
         self.gallery_size = gallery_size
 
+        self.resume_thresh = resume_thresh
+        self.appearance_floor = appearance_floor
+        self.lost_keep_sec = lost_keep_sec
+        self._clock = clock
+        self.resumes = 0
+
         self._tracks: List[STrack] = []
+        # Lost tracks' galleries, kept for a bounded time: id -> (centroid, count, lost at).
+        self._lost: dict = {}
+        # One record per new id, numbers only (live check of resumes, 2026-11-25).
+        self._new_faces: deque = deque(maxlen=64)
 
     @property
     def active_tracks(self) -> List[STrack]:
@@ -274,7 +300,11 @@ class ByteTrack:
 
         for i, d in enumerate(dets_high):
             if tuple(d[:4]) not in all_matched_det_boxes and d[4] >= self.track_init_thresh:
-                track = STrack(d[:4], d[4])
+                emb = embs_high[i] if i < len(embs_high) else None
+                record = self._new_face_record(emb)
+                track = STrack(d[:4], d[4], track_id=self._resume_id(emb))
+                record["id"], record["resumed"] = track.id, track.id == record["lost_id"]
+                self._new_faces.append(record)
                 track._max_gallery = self.gallery_size
                 if i < len(embs_high) and embs_high[i] is not None:
                     track.add_embedding(embs_high[i])
@@ -320,14 +350,87 @@ class ByteTrack:
         iou_weight = 1.0 - self.reid_weight
         app_weight = self.reid_weight
         fused = iou_weight * iou_mat + app_weight * cos_mat
+        if self.appearance_floor is not None:
+            for di, det_emb in enumerate(det_embs):
+                if det_emb is None:
+                    continue
+                for ti, track in enumerate(tracks):
+                    if track.gallery_centroid is not None and cos_mat[di, ti] < self.appearance_floor:
+                        fused[di, ti] = 0.0
         return fused
 
     def _prune_tracks(self) -> None:
-        """Remove tracks that have been lost for too long."""
-        self._tracks = [
-            t for t in self._tracks
-            if t.time_since_update <= self.track_buffer
-        ]
+        """Remove tracks that have been lost for too long; keep their galleries a while."""
+        now = self._clock()
+        kept = []
+        for t in self._tracks:
+            if t.time_since_update <= self.track_buffer:
+                kept.append(t)
+            elif self.resume_thresh is not None and t.gallery_centroid is not None:
+                self._lost[t.id] = (t.gallery_centroid, len(t._embeddings), now)
+        self._tracks = kept
+        self._lost = {
+            tid: entry for tid, entry in self._lost.items()
+            if now - entry[2] <= self.lost_keep_sec
+        }
+
+    def _closest_lost(self, emb: np.ndarray) -> tuple[int | None, float | None, float | None]:
+        """(id, cosine, lost at) of the kept lost gallery closest to *emb*."""
+        now = self._clock()
+        best_id, best, at = None, None, None
+        for tid, (centroid, _count, lost_at) in self._lost.items():
+            if now - lost_at > self.lost_keep_sec:
+                continue
+            score = float(np.dot(emb, centroid))
+            if best is None or score >= best:
+                best_id, best, at = tid, score, lost_at
+        return best_id, best, at
+
+    def _new_face_record(self, emb: np.ndarray | None) -> dict:
+        """The closest lost gallery and the closest track still kept but unseen this frame."""
+        record = {"lost_id": None, "lost_cos": None, "lost_for": None,
+                  "kept_id": None, "kept_cos": None, "kept_unseen": None}
+        if emb is None:
+            return record
+        lost_id, lost_cos, lost_at = self._closest_lost(emb)
+        if lost_id is not None:
+            record.update(lost_id=lost_id, lost_cos=lost_cos, lost_for=self._clock() - lost_at)
+        for t in self._tracks:
+            centroid = t.gallery_centroid
+            if t.time_since_update == 0 or centroid is None:
+                continue
+            score = float(np.dot(emb, centroid))
+            if record["kept_cos"] is None or score > record["kept_cos"]:
+                record.update(kept_id=t.id, kept_cos=score, kept_unseen=t.time_since_update)
+        return record
+
+    def take_new_faces(self) -> list[dict]:
+        """The new-id records since the last call (each is handed out once)."""
+        records = list(self._new_faces)
+        self._new_faces.clear()
+        return records
+
+    def _resume_id(self, emb: np.ndarray | None) -> int | None:
+        """The lost id this new face takes back, if its embedding matches strictly."""
+        if self.resume_thresh is None or emb is None or not self._lost:
+            return None
+        best_id, best, _at = self._closest_lost(emb)
+        if best_id is None or best < self.resume_thresh:
+            return None
+        del self._lost[best_id]
+        self.resumes += 1
+        return best_id
+
+    def forget_lost(self) -> None:
+        """Drop every kept gallery (the kiosk's session ended)."""
+        self._lost.clear()
+
+    def gallery(self, track_id: int) -> tuple[np.ndarray, int] | None:
+        """(L2-normed centroid, embeddings behind it) of an active track, or None."""
+        for t in self._tracks:
+            if t.id == track_id and t.gallery_centroid is not None:
+                return t.gallery_centroid, len(t._embeddings)
+        return None
 
     def _format_output(self) -> List[Tuple[float, float, float, float, int, float]]:
         """Build output list from active tracks."""
@@ -343,10 +446,12 @@ class ByteTrack:
         return out
 
     def clear(self) -> None:
-        """Drop every track but keep counting ids, so none is ever reused."""
+        """Drop every track and kept gallery but keep counting ids, so none is ever reused."""
         self._tracks.clear()
+        self._lost.clear()
 
     def reset(self) -> None:
         """Clear all tracks and reset ID counter."""
         self._tracks.clear()
+        self._lost.clear()
         STrack.reset_id_counter()

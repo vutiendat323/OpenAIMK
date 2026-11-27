@@ -15,6 +15,18 @@ from Visual.config import Config
 from Visual.domain.geometry import face_distance, iou
 
 
+def _new_face_line(record: dict) -> str:
+    """One console line per new id, numbers only: what it came closest to (resume check)."""
+    def near(kind, tid, cos, extra):
+        return f"{kind}=none" if tid is None else f"{kind}={tid} cos={cos:.3f} {extra}"
+    lost = near("lost", record["lost_id"], record["lost_cos"],
+                f"after={record['lost_for']:.1f}s" if record["lost_id"] is not None else "")
+    kept = near("kept", record["kept_id"], record["kept_cos"],
+                f"unseen={record['kept_unseen']}f" if record["kept_id"] is not None else "")
+    return (f"[track] {time.strftime('%H:%M:%S')} new face id={record['id']} "
+            f"resumed={'yes' if record['resumed'] else 'no'} {lost} {kept}")
+
+
 def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
                 tracker: Tracker, embedder: Embedder | None = None,
                 lip_reader: LipReader | None = None) -> None:
@@ -65,11 +77,25 @@ def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
         track_embs = None
         if embedder is not None and dets:
             try:
-                track_embs = embedder.extract(frame, [(d[0], d[1], d[2], d[3]) for d in dets])
+                track_embs = embedder.extract(frame, [(d[0], d[1], d[2], d[3]) for d in dets],
+                                              landmarks=[d.landmarks for d in face_dets])
             except Exception as e:
                 print(f"[track] embedder error: {e}")
 
+        if state.take_face_forget() and hasattr(tracker, "forget_lost"):
+            tracker.forget_lost()
         tracked = tracker.update(dets, embeddings=track_embs)
+        if hasattr(tracker, "gallery"):
+            galleries = {}
+            for t in tracker.active_tracks:
+                gallery = tracker.gallery(t.id)
+                if gallery is not None:
+                    galleries[t.id] = gallery
+            state.publish_embeddings(galleries)
+            state.face_resumes = getattr(tracker, "resumes", 0)
+        if hasattr(tracker, "take_new_faces"):
+            for record in tracker.take_new_faces():
+                print(_new_face_line(record), flush=True)
 
         # Distance from face geometry, at tracker rate, only for tracks a
         # detection confirmed this frame: a coasting box has no landmarks.

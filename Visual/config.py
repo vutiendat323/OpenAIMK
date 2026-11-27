@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 import torch
@@ -154,7 +154,9 @@ class Config:
     # ------------------------------------------------------------------
     # SCRFD – Face Detection (ONNX)
     # ------------------------------------------------------------------
-    scrfd_model: str = field(default_factory=lambda: os.path.join(os.path.dirname(__file__), "models", "scrfd_2.5g_face.onnx"))  # Path to ONNX model file
+    # Face-ID bake-off 2026-11-25: SCRFD 10G (InsightFace buffalo_l) lifts recognition over 2.5G
+    # for 1.5 ms more per frame (output/face-id-bakeoff-2026-11-25/results.md).
+    scrfd_model: str = field(default_factory=lambda: os.path.join(os.path.dirname(__file__), "models", "scrfd_10g.onnx"))  # Path to ONNX model file
     scrfd_conf: float = 0.5            # Minimum confidence for a face detection
     scrfd_nms: float = 0.4             # NMS IoU threshold
     scrfd_input_size: Tuple[int, int] = (320, 320)  # Model input (W, H) — smaller=faster
@@ -167,6 +169,14 @@ class Config:
     match_thresh: float = 0.3         # IoU threshold for first association (lower = more tolerant to fast motion)
     match_thresh_second: float = 0.5  # IoU threshold for second association
     track_init_thresh: float = 0.7    # Min confidence to initialise a new track
+    # Face-ID 2026-11-25: a lost face whose embedding matches its kept gallery at least this
+    # well takes its old id back (None = off, set from the bake-off's resume_threshold); a kept
+    # gallery lives at most face_lost_keep_sec and is dropped at the kiosk's session end.
+    face_resume_thresh: Optional[float] = 0.45  # above look-alike sisters (0.423) in the bake-off
+    face_lost_keep_sec: float = 30.0
+    # Another face in the guest's box with a cosine below this gets a new id (final review
+    # 2026-11-25); different people score ~0.0 on average, the same face frame to frame ~0.8.
+    face_appearance_floor: Optional[float] = 0.2
     # Cap the track loop.  Uncapped it re-detects as fast as SCRFD returns
     # (~150 fps measured), which pins a full core and starves the TTS worker
     # sharing the box.  A kiosk only needs enough rate to keep a walking
@@ -178,9 +188,11 @@ class Config:
     # Face Embedder — ReID for appearance-based tracking
     # ------------------------------------------------------------------
     embedder_model_path: str = field(default_factory=lambda: os.path.join(
-        os.path.dirname(__file__), "models", "face_embedder.onnx"
-    ))  # Path to ONNX embedder model
+        os.path.dirname(__file__), "models", "face_recognition_w600k_r50.onnx"
+    ))  # buffalo_l ArcFace R50 (WebFace600K): bake-off 2026-11-25 winner
     embedder_device: str = "cuda"           # "cpu" or "cuda"
+    # Face-ID 2026-11-25: both supported models take RGB in [-1, 1]; aligned by five landmarks.
+    embedder_preprocess: str = "insightface"  # "insightface" | "adaface"
     reid_weight: float = 0.6               # Weight for appearance in fused cost (0=IoU only, 1=appearance only)
     gallery_size: int = 10                 # Max embeddings stored per track
 
@@ -200,6 +212,9 @@ class Config:
         "~/.cache/openjarvis/light_asd/light_asd.onnx"
     ))  # weights stay outside Git; the <path>.json manifest sits beside them
     asd_audio_offset_secs: float = 0.0     # video time = audio time + offset; -1.0..+1.0
+    # A directory: run Light-ASD on TensorRT (CUDA only, fp32) and keep its built engine there;
+    # "" keeps the CUDA EP. TensorRT needs the tensorrt-cu12-libs wheel (requirements.txt).
+    asd_tensorrt_cache: str = ""
 
     # Lip sync (SyncNet) — is the audio the speech of the ASD face? Runs in the ASD worker.
     sync_provider: str = "none"            # none | syncnet

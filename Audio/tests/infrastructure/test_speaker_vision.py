@@ -97,6 +97,49 @@ async def test_wait_for_asd_evidence_uses_current_chunk_deadline():
 
 
 @pytest.mark.anyio
+async def test_a_pushed_asd_window_ends_the_wait_at_once(monkeypatch):
+    # v2 pushes ASD windows: the wait wakes on the push, not on its next poll (2026-11-21: the
+    # 10 ms poll cost a speech packet 0-10 ms after its ASD window had already arrived).
+    from audio.infrastructure.vision import asd_bridge
+
+    monkeypatch.setattr(asd_bridge, "_EVIDENCE_POLL_SECS", 0.5)
+    now = time.time()
+    faces = FaceTrackBuffer()
+    faces.set_asd_stream("current")
+    faces.use_pushed_asd(True)
+    faces.add(
+        {"event": "faces", "ts": now, "tracks": [{"track_id": 7, "distance_m": 0.7}]}
+    )
+    bridge = VisionAudioBridge("ws://vision", "voice-1", faces)
+    bridge._ready = True
+    bridge._stream_id = "current"
+    bridge._start, bridge._samples = now - 1.2, 19200
+    pushed = []
+
+    async def push():
+        await asyncio.sleep(0.03)
+        pushed.append(time.monotonic())
+        bridge._on_asd(
+            {
+                "event": "asd",
+                "stream_id": "current",
+                "track_id": 7,
+                "t0": now - 0.9,
+                "frame_secs": 0.04,
+                "probabilities": [0.9] * 25,
+            },
+            "current",
+        )
+
+    task = asyncio.create_task(push())
+    await bridge.wait_for_evidence(faces, now - 0.08, now, timeout=0.12, track_id=7)
+    woke = time.monotonic()
+    await task
+    assert pushed and woke - pushed[0] < 0.005
+    assert not bridge.last_wait_timed_out
+
+
+@pytest.mark.anyio
 async def test_wait_follows_the_given_track_not_the_nearest_face():
     # Pinned to the customer, Vision pushes ASD for their track only; a
     # nearer bystander has none, so waiting on the nearest face times out.

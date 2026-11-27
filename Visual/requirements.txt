@@ -6,6 +6,12 @@ numpy>=1.23
 # Face Detection + ReID embedder (SCRFD, ONNX)
 onnxruntime-gpu>=1.18
 
+# Light-ASD on TensorRT (asd_tensorrt_cache; the kiosk turns it on): TensorRT 10 for the CUDA of
+# torch/onnxruntime (CUDA 13 here; ORT 1.30's TensorRT EP loads libnvinfer.so.10). From NVIDIA's
+# index: pip install --extra-index-url https://pypi.nvidia.com -r requirements.txt
+# Without it Light-ASD warns and runs on the CUDA EP.
+tensorrt-cu13-libs==10.16.1.11
+
 # Gate separator MossFormer2 (vendored from ClearVoice 0.1.2): rotary embeddings need both
 rotary-embedding-torch>=0.8,<0.10  # tested 0.9.2
 einops>=0.6
@@ -24,6 +30,9 @@ ultralytics>=8.3         # YOLO11n
 
 # Camera, geometry (solvePnP), JPEG encoding
 opencv-python>=4.8
+
+# QR codes the kiosk's camera reads for the Trend app (spec 2026-11-27 camera QR)
+zxing-cpp>=3.2
 
 # Service: WebSocket + HTTP for the kiosk and the console, YAML config
 websockets>=14.0         # the asyncio API with process_request(connection, request)

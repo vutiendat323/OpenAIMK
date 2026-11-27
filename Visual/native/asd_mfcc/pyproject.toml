@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "asd-mfcc"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "Light-ASD MFCC for Visual (Rust, PyO3)"
+
+[tool.maturin]
+module-name = "asd_mfcc"

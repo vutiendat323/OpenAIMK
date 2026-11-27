@@ -41,6 +41,52 @@ def test_audio_features_match_mfcc_on_int16_scale_values():
     assert not np.allclose(prepare_audio(pcm)[0], normalized)
 
 
+def _reference_mfcc(pcm):
+    """The model's contract (manifest): python_speech_features 0.6 mfcc on the padded window."""
+    return mfcc(np.concatenate([pcm.astype(np.float64), np.zeros(240)]),
+                16000, numcep=13, winlen=0.025, winstep=0.01)
+
+
+@pytest.mark.parametrize("name", ["silence", "noise", "full_scale", "click", "speech_like"])
+def test_audio_features_equal_python_speech_features_to_float32(name):
+    rng = np.random.default_rng(7)
+    t = np.arange(16000) / 16000
+    pcm = {
+        "silence": np.zeros(16000),
+        "noise": rng.standard_normal(16000) * 3000,
+        "full_scale": np.sign(np.sin(2 * np.pi * 440 * t)) * 32767,
+        "click": np.where(np.arange(16000) == 8000, 32767, 0),
+        "speech_like": 8000 * np.sin(2 * np.pi * 180 * t) * (1 + np.sin(2 * np.pi * 3 * t)),
+    }[name]
+    pcm = np.clip(pcm, -32768, 32767).astype(np.int16)
+    expected = _reference_mfcc(pcm).astype(np.float32)
+    got = prepare_audio(pcm)[0]
+    assert np.allclose(got, expected, rtol=1e-5, atol=1e-4), np.abs(got - expected).max()
+
+
+def test_the_rust_mfcc_is_used_when_it_is_installed(monkeypatch):
+    calls = []
+
+    class _Rust:
+        @staticmethod
+        def mfcc(pcm, fb, dct, lift):
+            calls.append((pcm.dtype, fb.shape, dct.shape, lift.shape))
+            return np.zeros((100, 13), np.float32)
+
+    monkeypatch.setattr(light_asd_module, "_rust_mfcc", _Rust)
+    features = prepare_audio(np.zeros(16000, np.int16))
+    assert calls == [(np.dtype(np.int16), (26, 257), (26, 13), (13,))]
+    assert features.shape == (1, 100, 13) and features.dtype == np.float32
+
+
+def test_without_the_rust_mfcc_numpy_gives_the_same_features(monkeypatch):
+    pcm = (np.random.default_rng(3).standard_normal(16000) * 4000).astype(np.int16)
+    monkeypatch.setattr(light_asd_module, "_rust_mfcc", None)
+    numpy_features = prepare_audio(pcm)
+    assert np.allclose(numpy_features[0], _reference_mfcc(pcm).astype(np.float32),
+                       rtol=1e-5, atol=1e-4)
+
+
 # ---------------------------------------------------------------------------
 # LightASD: fake ONNX session, no model file or torch needed.
 # ---------------------------------------------------------------------------
@@ -221,3 +267,99 @@ def test_cuda_requested_but_cpu_granted_fails_loudly(tmp_path, monkeypatch):
     monkeypatch.setattr(light_asd_module.ort, "InferenceSession", cpu_only)
     with pytest.raises(RuntimeError, match="CUDA"):
         LightASD(_write_model_and_manifest(tmp_path), device="cuda")
+
+
+# ---------------------------------------------------------------------------
+# TensorRT (2026-11-21): fp32 engine, cached on disk; CUDA EP when it cannot run.
+# ---------------------------------------------------------------------------
+
+def _trt_entry(cache):
+    return ("TensorrtExecutionProvider", {
+        "trt_fp16_enable": False,
+        "trt_engine_cache_enable": True,
+        "trt_engine_cache_path": str(cache),
+    })
+
+
+def _patch_trt_libs(monkeypatch, available=True):
+    loaded = []
+
+    def load():
+        if not available:
+            raise ImportError("no tensorrt_libs")
+        loaded.append(True)
+
+    monkeypatch.setattr(light_asd_module, "_load_tensorrt_libs", load)
+    return loaded
+
+
+def test_tensorrt_cache_asks_for_tensorrt_then_cuda_then_cpu(tmp_path, monkeypatch, capsys):
+    capture = {}
+    _patch_session(monkeypatch, _GOOD_OUTPUT, capture=capture)
+    loaded = _patch_trt_libs(monkeypatch)
+    cache = tmp_path / "trt"
+    LightASD(_write_model_and_manifest(tmp_path), device="cuda", tensorrt_cache=str(cache))
+    assert loaded == [True]
+    assert capture["providers"] == [_trt_entry(cache),
+                                    ("CUDAExecutionProvider", {"use_tf32": 0}),
+                                    "CPUExecutionProvider"]
+    assert cache.is_dir()
+    assert capsys.readouterr().out == "[asd] Light-ASD on TensorrtExecutionProvider\n"
+
+
+def test_missing_tensorrt_libraries_fall_back_to_cuda(tmp_path, monkeypatch, capsys):
+    capture = {}
+    _patch_session(monkeypatch, _GOOD_OUTPUT, capture=capture)
+    _patch_trt_libs(monkeypatch, available=False)
+    LightASD(_write_model_and_manifest(tmp_path), device="cuda",
+             tensorrt_cache=str(tmp_path / "trt"))
+    assert capture["providers"] == [("CUDAExecutionProvider", {"use_tf32": 0}),
+                                    "CPUExecutionProvider"]
+    out = capsys.readouterr().out
+    assert "TensorRT unavailable" in out
+    assert out.endswith("[asd] Light-ASD on CUDAExecutionProvider\n")
+
+
+def test_a_failed_tensorrt_session_falls_back_to_cuda(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def session(path, sess_options=None, providers=None):
+        calls.append(providers)
+        if providers[0][0] == "TensorrtExecutionProvider":
+            raise RuntimeError("engine build failed")
+        return _FakeSession(_GOOD_OUTPUT, providers)
+
+    monkeypatch.setattr(light_asd_module.ort, "InferenceSession", session)
+    _patch_trt_libs(monkeypatch)
+    LightASD(_write_model_and_manifest(tmp_path), device="cuda",
+             tensorrt_cache=str(tmp_path / "trt"))
+    assert calls[-1] == [("CUDAExecutionProvider", {"use_tf32": 0}), "CPUExecutionProvider"]
+    out = capsys.readouterr().out
+    assert "TensorRT unavailable" in out and "engine build failed" in out
+    assert out.endswith("[asd] Light-ASD on CUDAExecutionProvider\n")
+
+
+def test_tensorrt_that_onnx_runtime_drops_silently_still_runs_on_cuda(
+        tmp_path, monkeypatch, capsys):
+    class _NoTrtSession(_FakeSession):
+        def get_providers(self):
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    monkeypatch.setattr(light_asd_module.ort, "InferenceSession",
+                        lambda path, sess_options=None, providers=None:
+                        _NoTrtSession(_GOOD_OUTPUT, providers))
+    _patch_trt_libs(monkeypatch)
+    LightASD(_write_model_and_manifest(tmp_path), device="cuda",
+             tensorrt_cache=str(tmp_path / "trt"))
+    out = capsys.readouterr().out
+    assert "TensorRT unavailable" in out
+    assert out.endswith("[asd] Light-ASD on CUDAExecutionProvider\n")
+
+
+def test_tensorrt_is_ignored_on_the_cpu(tmp_path, monkeypatch):
+    capture = {}
+    _patch_session(monkeypatch, _GOOD_OUTPUT, capture=capture)
+    loaded = _patch_trt_libs(monkeypatch)
+    LightASD(_write_model_and_manifest(tmp_path), tensorrt_cache=str(tmp_path / "trt"))
+    assert loaded == []
+    assert capture["providers"] == ["CPUExecutionProvider"]

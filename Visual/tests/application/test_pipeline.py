@@ -288,6 +288,28 @@ def test_missing_model_reports_unavailable_and_starts_no_worker(tmp_path):
             t.join(timeout=2.0)
 
 
+def test_the_tensorrt_cache_reaches_light_asd(tmp_path, monkeypatch):
+    import Visual.infrastructure.active_speaker.light_asd as light_asd
+    built = {}
+
+    class _Recording:
+        def __init__(self, path, device="cpu", tensorrt_cache=None):
+            built.update(path=path, device=device, tensorrt_cache=tensorrt_cache)
+
+    monkeypatch.setattr(light_asd, "LightASD", _Recording)
+    model = tmp_path / "light_asd.onnx"
+    model.write_bytes(b"x")
+    cfg = _cfg()
+    cfg.asd_provider = "light_asd"
+    cfg.asd_model_path = str(model)
+    cfg.asd_tensorrt_cache = str(tmp_path / "trt")
+    assert isinstance(_build_active_speaker(cfg), _Recording)
+    assert built["tensorrt_cache"] == str(tmp_path / "trt")
+    cfg.asd_tensorrt_cache = ""
+    _build_active_speaker(cfg)
+    assert built["tensorrt_cache"] is None
+
+
 class _BrokenAsd:
     def __init__(self):
         self.calls = 0
