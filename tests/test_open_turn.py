@@ -43,7 +43,7 @@ def test_a_guest_turn_left_open_after_words_is_handed_to_codex(svc, caplog):
             await asyncio.sleep(WAIT * 2.5)
         ((thread, text),) = host.codex.turns
         assert thread == host.thread_id and WORDS in text
-        assert any(WORDS in note and "again" in note for note in developer_notes(host))
+        assert developer_notes(host) == [], "no undocumented appendText note (2026-11-23)"
         assert host.audio_metrics["open_turn_handoffs"] == 1
         assert "stayed open" in caplog.text and WORDS not in caplog.text, "numbers, not words"
         await host.close()

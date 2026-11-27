@@ -55,6 +55,40 @@ def observation(seq, ts, track=7, distance=0.4):
     }
 
 
+def scene(seq, ts, faces=(), body=-1.0):
+    """A Visual presence event: (track, metres) faces, and the nearest body (-1.0: none)."""
+    tracks = [{"track_id": t, "distance_m": d, "body_m": None} for t, d in faces]
+    event = {"ts": ts, "captured_at": ts, "frame_seq": seq, "body_m": body, "tracks": tracks}
+    measured = [(d, t) for t, d in faces if d]
+    if not measured:
+        return {**event, "event": "no_person", "facing": False}
+    distance, track = min(measured)
+    return {
+        **event,
+        "event": "person_near",
+        "facing": True,
+        "nearest_m": distance,
+        "track_id": track,
+    }
+
+
+def run_scenes(policy, start_seq, start, frames):
+    """Feeds one scene every 0.2 s; returns the non-empty results with their times."""
+    results = []
+    for i, (faces, body) in enumerate(frames):
+        now = start + i * 0.2
+        result = policy.observe(scene(start_seq + i, now, faces, body), now, now)
+        if result:
+            results.append((round(now - start, 1), result))
+    return results
+
+
+def guest_in_session(track=7):
+    policy = PresencePolicy()
+    assert run_scenes(policy, 1, 100.0, [([(track, 0.4)], 0.45)] * 11) == [(2.0, "enter")]
+    return policy
+
+
 def test_presence_needs_fresh_capture_and_does_not_count_frozen_frames():
     policy = PresencePolicy()
     assert policy.observe(observation(1, 100), 100, 100) is None
@@ -76,14 +110,59 @@ def test_presence_uses_continuous_evidence_and_the_owners_departure():
             entered.append(result)
     assert entered == ["enter"]
     assert policy.track_id == 7
-    # A nearer bystander cannot retain this guest when owner 7 leaves.
-    left = []
-    for seq in range(27, 45):
-        now = 100 + seq * 0.2
-        result = policy.observe(observation(seq + 1, now, track=8), now, now)
-        if result:
-            left.append(result)
-    assert left == ["leave"]
+    # Nobody left in front of the camera: the guest has gone after three seconds.
+    assert run_scenes(policy, 28, 105.4, [([], -1.0)] * 18) == [(3.0, "leave")]
+
+
+def test_a_nearer_bystander_does_not_take_over_a_guest_who_is_still_seen():
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([(7, 0.5), (8, 0.3)], 0.3)] * 20) == []
+    assert policy.track_id == 7
+
+
+def test_a_guest_who_turns_away_and_returns_with_a_new_track_keeps_the_session():
+    """Live 2026-11-16: every turn, lean, bow or head tilt lost the face for over a second, and
+    Visual gave the returning face a new track id; the session ended though the guest stayed."""
+    policy = guest_in_session()
+    turned_away = [([], 0.45)] * 6  # 1.2 s: no face, the body still in front
+    back = [([(8, None)], 0.45)] * 2 + [([(8, 0.4)], 0.45)] * 20  # PnP needs a frontal face
+    assert run_scenes(policy, 20, 103.0, turned_away + back) == []
+    assert policy.active and policy.track_id == 8
+    assert policy.diagnostics()["reasons"]["rebind"] == 1
+
+
+def test_a_guest_whose_body_stays_near_keeps_the_session_without_a_face():
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([], 0.45)] * 40) == []  # 8 s with the back turned
+    assert policy.track_id == 7, "no face to re-bind: the owner is kept"
+    assert run_scenes(policy, 60, 111.0, [([], -1.0)] * 18) == [(3.0, "leave")]
+
+
+def test_two_near_faces_never_take_over_the_session():
+    """User decision 2026-11-16: re-bind only when exactly one face is near."""
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([(8, 0.4), (9, 0.5)], 0.4)] * 20) == []
+    assert policy.track_id == 7, "a body keeps the session, but neither face gets it"
+    assert run_scenes(policy, 40, 107.0, [([(8, 0.4), (9, 0.5)], -1.0)] * 18) == [(3.0, "leave")]
+
+
+def test_a_guest_who_steps_back_to_scan_the_qr_keeps_the_session():
+    """Live 2026-11-16 13:57:26: stepping back to scan the QR read 0.60-0.80 m and the session
+    ended 2 s later. User decision: a guest in a session stays while nearer than 1.0 m."""
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([(7, 0.8)], 0.5)] * 30) == []
+    assert policy.track_id == 7
+    assert run_scenes(policy, 50, 109.0, [([(7, 1.1)], 1.1)] * 18) == [(3.0, "leave")]
+
+
+def test_the_stay_distance_never_starts_a_session():
+    policy = PresencePolicy()
+    assert run_scenes(policy, 1, 100.0, [([(7, 0.8)], 0.8)] * 20) == []
+
+
+def test_a_face_farther_than_the_threshold_does_not_take_over():
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([(8, 0.9)], 0.9)] * 18) == [(3.0, "leave")]
 
 
 def test_camera_loss_ends_an_active_interaction_after_a_bounded_grace():
@@ -627,10 +706,10 @@ def test_departure_closes_every_guest_and_revokes_state(svc, manual, departure):
             host.cart = [{"item": {"id": "coffee"}, "quantity": 1}]
             host.fulfillment, host.table_label, host.order_note = "at_table", "7", "old guest"
             if departure == "frames":
-                # A bystander must not keep the departed owner's call alive.
+                # Fresh frames with nobody in front: the guest's call ends.
                 for seq in range(12, 30):
                     clock.value = 100 + seq * 0.2
-                    await host.observe(observation(seq, clock.value, track=8))
+                    await host.observe(scene(seq, clock.value))
             else:
                 host.start_background()
                 clock.value = 107
@@ -1099,7 +1178,43 @@ def test_kiosk_tells_fusion_when_presence_finds_the_guest_after_a_touch_start(sv
             clock.value += 0.2
             await host.observe(observation(2, clock.value))
             assert fusion.owners == [7]  # the same guest: nothing to tell
+            # The guest turned away and came back as a new track: the gate follows them.
+            for seq in range(3, 10):
+                clock.value += 0.2
+                await host.observe(scene(seq, clock.value, body=0.45))
+            clock.value += 0.2
+            await host.observe(scene(10, clock.value, [(8, 0.4)], 0.45))
+            assert host.active and host.policy.track_id == 8
+            assert fusion.owners == [7, 8] and host.fusion_owner == 8
         finally:
             await host.close()
 
     asyncio.run(run())
+
+
+def test_a_session_end_is_logged_with_its_reason(svc, caplog):
+    async def run():
+        async def send(event):
+            pass
+
+        host = InteractionHost(svc, codex=FakeCodex())
+        await host.attach(svc.new_session(), send)
+        try:
+            await host.begin(manual=True)
+            with caplog.at_level("WARNING", logger="trendcoffee.kiosk"):
+                await host.end("customer_left")
+        finally:
+            await host.close()
+
+    asyncio.run(run())
+    assert any(
+        "session ended" in r.getMessage() and "customer_left" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_re_bound_guest_is_logged(caplog):
+    policy = guest_in_session()
+    with caplog.at_level("WARNING", logger="trendcoffee.kiosk"):
+        run_scenes(policy, 20, 103.0, [([], 0.45)] * 6 + [([(8, 0.4)], 0.45)])
+    assert any("track 8" in r.getMessage() and "was 7" in r.getMessage() for r in caplog.records)

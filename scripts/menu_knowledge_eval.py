@@ -34,9 +34,11 @@ QUESTIONS = [
     "món nào có rượu",
     "cho mình một cà phê bạc sỉu",
 ]
-# The eval also needs the turn's end and its token use, which the kiosk does not forward.
+# The eval also needs Codex's answers, the turn's end and its token use, which the kiosk does not
+# forward (it stopped forwarding answers on 2026-11-21, with the unheard-answer relay).
 codex_voice.FORWARDED_EVENTS = (
     *codex_voice.FORWARDED_EVENTS,
+    "item/completed",
     "turn/completed",
     "thread/tokenUsage/updated",
 )

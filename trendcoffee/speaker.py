@@ -149,8 +149,15 @@ class SpeakerTrack(AudioStreamTrack):
             self.on_playing(False)
 
     def interrupt(self):
-        """The guest started speaking: drop the reply that is still queued."""
+        """The guest cut Trend off: drop the queued reply and hold what Codex still sends of it
+        until Trend's next turn (Codex keeps sending a cut sentence for 1-3 s in 3 of 5
+        barge-ins, output/barge-in-speaker-2026-11-23)."""
         self.suspended = True
+        self._drop()
+
+    def flush(self):
+        """The guest spoke while Trend was silent: drop what is queued, hold nothing, so the
+        next reply plays at once (2026-11-23 16:28: four short replies lost to a hold)."""
         self._drop()
 
     def resume(self):
@@ -301,6 +308,9 @@ class SpeakerPeer:
 
     def interrupt(self):
         self.track.interrupt()
+
+    def flush(self):
+        self.track.flush()
 
     def buffered_ms(self):
         return self.track.buffered_ms()

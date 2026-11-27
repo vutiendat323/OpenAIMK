@@ -22,33 +22,33 @@ def run(policy, steps, *, busy=False):
     return out
 
 
-def test_a_face_in_the_band_for_one_second_is_invited_once():
-    steps = [(0.0, (7, 1.5)), (0.5, (7, 1.5)), (1.0, (7, 1.5))]
+def test_a_face_in_the_band_for_0_3_seconds_is_invited_once():
+    steps = [(0.0, (7, 1.5)), (0.2, (7, 1.5)), (0.3, (7, 1.5)), (1.0, (7, 1.5))]
     steps += [(float(t), (7, 1.5)) for t in range(2, 121)]
-    assert run(InvitePolicy(), steps) == [(1.0, (7, 1.5))]
+    assert run(InvitePolicy(), steps) == [(0.3, (7, 1.5))]
 
 
 def test_band_edges_are_inclusive():
     for distance in (1.2, 2.0):
-        assert run(InvitePolicy(), [(0.0, (7, distance)), (1.0, (7, distance))]) == [
-            (1.0, (7, distance))
+        assert run(InvitePolicy(), [(0.0, (7, distance)), (0.3, (7, distance))]) == [
+            (0.3, (7, distance))
         ]
     for distance in (1.19, 2.01):
         steps = [(float(t), (7, distance)) for t in range(0, 30)]
         assert run(InvitePolicy(), steps) == []
 
 
-def test_leaving_the_band_restarts_the_second():
-    steps = [(0.0, (7, 1.5)), (0.5, (7, 0.9)), (0.8, (7, 1.5)), (1.5, (7, 1.5))]
+def test_leaving_the_band_restarts_the_wait():
+    steps = [(0.0, (7, 1.5)), (0.1, (7, 0.9)), (0.2, (7, 1.5)), (0.4, (7, 1.5))]
     assert run(InvitePolicy(), steps) == []
-    assert run(InvitePolicy(), steps + [(1.8, (7, 1.5))]) == [(1.8, (7, 1.5))]
+    assert run(InvitePolicy(), steps + [(0.5, (7, 1.5))]) == [(0.5, (7, 1.5))]
 
 
-def test_the_kiosk_waits_sixty_seconds_between_invites():
-    steps = [(float(t), (7, 1.5)) for t in range(0, 3)]  # invited at 1.0, then the band empties
-    steps += [(float(t),) for t in range(3, 30)] + [(float(t), (8, 1.5)) for t in range(30, 70)]
-    first, second = run(InvitePolicy(), steps)
-    assert first == (1.0, (7, 1.5)) and second == (61.0, (8, 1.5))
+def test_the_kiosk_waits_ten_seconds_between_invites():
+    # Re-arming is switched off here (rearm_seconds=0) so that only the cooldown is measured.
+    steps = [(0.0, (7, 1.5)), (0.3, (7, 1.5))]  # invited at 0.3
+    steps += [(3.0,), (4.0,)] + [(float(t), (8, 1.5)) for t in range(5, 21)]
+    assert run(InvitePolicy(rearm_seconds=0), steps) == [(0.3, (7, 1.5)), (11.0, (8, 1.5))]
 
 
 def test_a_person_who_stays_in_the_band_is_not_invited_again_under_a_new_track_id():
@@ -57,13 +57,13 @@ def test_a_person_who_stays_in_the_band_is_not_invited_again_under_a_new_track_i
     assert run(InvitePolicy(), steps) == [(1.0, (1, 1.6))]
 
 
-def test_the_band_must_stay_empty_for_twenty_seconds_before_the_next_invite():
-    away = [(float(t),) for t in range(3, 3 + 25)]  # empty 25 s, then someone new
-    short = [(float(t),) for t in range(3, 3 + 10)]  # empty 10 s only
+def test_the_band_must_stay_empty_for_ten_seconds_before_the_next_invite():
+    away = [(float(t),) for t in range(3, 3 + 15)]  # empty 15 s, then someone new
+    short = [(float(t),) for t in range(3, 3 + 5)]  # empty 4 s only
     later = [(float(t), (9, 1.5)) for t in range(62, 140)]
-    first = [(0.0, (7, 1.5)), (1.0, (7, 1.5))]
+    first = [(0.0, (7, 1.5)), (1.5, (7, 1.5))]
     assert run(InvitePolicy(), first + away + later)[1] == (63.0, (9, 1.5))
-    assert run(InvitePolicy(), first + short + [(13.0, (8, 1.5))] + later) == [(1.0, (7, 1.5))]
+    assert run(InvitePolicy(), first + short + [(13.0, (8, 1.5))] + later) == [(1.5, (7, 1.5))]
 
 
 def test_busy_never_invites_and_does_not_mark():
@@ -75,8 +75,8 @@ def test_busy_never_invites_and_does_not_mark():
 def test_hold_marks_the_guest_and_starts_the_quiet_period():
     policy = InvitePolicy()
     policy.hold(10.0, track=7)
-    steps = [(float(t), (7, 1.5), (8, 1.5)) for t in range(10, 80)]
-    assert run(policy, steps) == [(70.0, (8, 1.5))]
+    steps = [(float(t), (7, 1.5), (8, 1.5)) for t in range(10, 40)]
+    assert run(policy, steps) == [(20.0, (8, 1.5))]
 
 
 def test_body_only_and_stale_events_never_invite():
@@ -89,13 +89,13 @@ def test_body_only_and_stale_events_never_invite():
     assert policy.observe(late, 7.0, 7.0, busy=False) is None
     assert policy.observe(ev(5.0, (7, 1.5)), 8.0, 8.0, busy=False) is None  # stale: no dwell
     assert policy.observe(ev(9.0, (7, 1.5)), 9.0, 9.0, busy=False) is None  # first sighting
-    assert policy.observe(ev(10.0, (7, 1.5)), 10.0, 10.0, busy=False) == (7, 1.5)
+    assert policy.observe(ev(9.5, (7, 1.5)), 9.5, 9.5, busy=False) == (7, 1.5)
 
 
 def test_people_who_leave_the_event_forget_their_dwell():
     policy = InvitePolicy()
-    assert run(policy, [(0.0, (7, 1.5)), (0.5, (7, 1.5)), (0.9,), (1.2, (7, 1.5))]) == []
-    assert run(policy, [(2.2, (7, 1.5))]) == [(2.2, (7, 1.5))]
+    assert run(policy, [(0.0, (7, 1.5)), (0.2, (7, 1.5)), (0.3,), (0.4, (7, 1.5))]) == []
+    assert run(policy, [(0.7, (7, 1.5))]) == [(0.7, (7, 1.5))]
 
 
 def scene(seq, ts, faces=(), body=-1.0):
@@ -207,7 +207,7 @@ def test_no_invite_while_someone_waits_to_open_a_session(svc):
     asyncio.run(run())
 
 
-def test_a_guest_who_leaves_is_not_invited_and_the_kiosk_is_quiet_for_a_minute(svc, caplog):
+def test_a_guest_who_leaves_is_not_invited_and_the_kiosk_is_quiet_for_ten_seconds(svc, caplog):
     import asyncio
 
     async def run():
@@ -218,9 +218,9 @@ def test_a_guest_who_leaves_is_not_invited_and_the_kiosk_is_quiet_for_a_minute(s
         assert host.active and host.policy.track_id == 7
         await host.end("customer_left")
         spoken = len(speakers[0].pushed)  # the goodbye
-        await feed.run(30.0, [(7, 1.5), (9, 1.5)])
-        assert len(speakers[0].pushed) == spoken, "quiet for a minute after a session"
-        await feed.run(31.0, [(7, 1.5), (9, 1.5)])
+        await feed.run(5.0, [(7, 1.5), (9, 1.5)])
+        assert len(speakers[0].pushed) == spoken, "quiet for ten seconds after a session"
+        await feed.run(6.0, [(7, 1.5), (9, 1.5)])
         assert len(speakers[0].pushed) == spoken + 1
         await host.close()
 

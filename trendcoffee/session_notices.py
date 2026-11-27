@@ -21,6 +21,29 @@ def qr_sentence(card):
     return f"Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số {card}."
 
 
+XU_QR_SENTENCE = "Bạn mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé"
+
+
+def xu_qr_sentence(card):
+    """Trend's exact reply when a Xu QR is ready (2026-11-26): the guest scans it from the Trend
+    web or app, whose account pays in Xu. Without a card it drops the card, as qr_sentence."""
+    if not card:
+        return XU_QR_SENTENCE + "."
+    return f"{XU_QR_SENTENCE}, thẻ của bạn là số {card}."
+
+
+XU_SCAN_SENTENCE = "Bạn mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé"
+
+
+def xu_scan_sentence(card):
+    """Trend's exact reply when a Xu order waits for the guest's own Xu QR (kiosk camera QR,
+    2026-11-27): no QR on screen, the guest shows their app's code to the C920. The card as in
+    xu_qr_sentence."""
+    if not card:
+        return XU_SCAN_SENTENCE + "."
+    return f"{XU_SCAN_SENTENCE}, thẻ của bạn là số {card}."
+
+
 _NO_CHANGE = (
     "Never add, change, remove or order anything, and never place an order, unless the guest "
     "asks for it. Do not say the session will end."
@@ -33,8 +56,13 @@ def guest_situation(cart, fulfillment="", table_label="", order=None, paid=False
         reference = (order.get("payment") or {}).get("merchant_order_id") or order.get("id")
         if paid or order.get("payment_status") == "paid":
             return "paid", f"The guest's order {reference} is already paid."
+        scanning = (order.get("payment") or {}).get("status") == "awaiting_scan"
         return "awaiting_payment", f"The guest's order {reference} was placed and is waiting " + (
-            "for payment (QR on screen)." if order.get("merchant") else "for staff."
+            "for payment (the guest shows the Trend app's Xu QR to the camera)."
+            if scanning
+            else "for payment (QR on screen)."
+            if order.get("merchant")
+            else "for staff."
         )
     if cart:
         lines = ", ".join(
@@ -64,9 +92,9 @@ _ASK = {
         "call kiosk_cart with action=view (it only shows the cart)."
     ),
     "awaiting_payment": (
-        "Call kiosk_payment once to refresh the real payment status. If it is still pending, "
-        "say exactly the qr_reply it returns. If it is paid, tell them warmly in your own words. "
-        "Otherwise relay the real status briefly."
+        "Call kiosk_payment once to refresh the real payment status. If it is still pending or "
+        "awaiting_scan, say exactly the qr_reply it returns. If it is paid, tell them warmly in "
+        "your own words. Otherwise relay the real status briefly."
     ),
     "paid": "Ask whether they would like anything else, or if you can help with anything.",
 }
@@ -96,16 +124,6 @@ def open_turn_turn(words, history):
     )
 
 
-def open_turn_note(words):
-    """What the voice is told once the kiosk has given those words to Codex."""
-    return (
-        f"Kiosk check about the guest's words \"{words[:500]}\": the guest's turn stayed open, so "
-        "the kiosk gave those words to Codex itself. Do not delegate that same request again and "
-        "do not state its result yourself; relay what Codex returns. This applies only to those "
-        "words: delegate every new guest request to Codex as usual, right away."
-    )
-
-
 def time_warning_turn(seconds):
     return (
         "Kiosk notice, not a guest message: this session reaches its time limit in about "
@@ -121,3 +139,16 @@ def fallback_text(kind, seconds=0):
         return "Bạn cần Trend giúp gì thêm không?"
     seconds = round(seconds)
     return "Phiên trò chuyện còn một phút." if seconds == 60 else f"Phiên còn {seconds} giây."
+
+
+def known_guest_turn(name, items):
+    """The Codex turn the kiosk starts when Face-ID recognises a consenting guest (2026-11-25).
+
+    The voice call is prepared before the guest arrives, so the name cannot ride the voice's own
+    start; a turn on the guest's thread is Codex's documented way, as for a verified payment."""
+    usual = f" They usually order: {', '.join(items)}." if items else ""
+    return (
+        f"Kiosk notice, not a guest message: this is a returning guest named {name}.{usual} "
+        "Greet them by name in one short, warm sentence and, if it fits, offer their usual "
+        "items. Do not call any tool for this notice and do not add anything to the cart."
+    )

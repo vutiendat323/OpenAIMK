@@ -43,8 +43,23 @@ def _token_similarity(a, b):
     return 1 - previous[-1] / max(len(a), len(b))
 
 
+def _sound(word):
+    """How a written word sounds to speech recognition, which swaps Vietnamese finals and the
+    vowel after k/c. Rollouts 2026-11-10..14: "cam tươi" heard as "kem tươi", "bánh lạnh" as
+    "bánh lạt"/"bán lạnh", "trà bắc" as "trà bắp"."""
+    word = re.sub(r"^k", "c", word)
+    word = re.sub(r"(?:nh|ng|n|m)$", "N", word)
+    return re.sub(r"(?:ch|c|t|p)$", "T", word)
+
+
+_GENERIC_SOUNDS = {_sound(word): word for word in _GENERIC}
+
+
 def _rank(term, catalog):
-    words = term.split()
+    # A word that only sounds like a family word ("bán" for "bánh") is that word, as a sound-alike.
+    words = [_GENERIC_SOUNDS.get(_sound(word), word) for word in term.split()]
+    sounded = words != term.split()
+    term = " ".join(words)
     core = [word for word in words if word not in _GENERIC]
     if not core:
         return []
@@ -57,22 +72,31 @@ def _rank(term, catalog):
         if not distinctive:
             continue
         # Pair tokens once: a repeated recognition cannot count as several flavors.
+        # A pair close only by sound counts as much as a one-letter typo.
         pairs = sorted(
             (
-                (_token_similarity(a, b), i, j)
+                (
+                    max(
+                        _token_similarity(a, b), min(_token_similarity(_sound(a), _sound(b)), 2 / 3)
+                    ),
+                    _token_similarity(a, b) < 2 / 3,
+                    i,
+                    j,
+                )
                 for i, a in enumerate(core)
                 for j, b in enumerate(distinctive)
                 if a == b or min(len(a), len(b)) >= 3
             ),
             reverse=True,
         )
-        used_query, used_name, weight = set(), set(), 0.0
-        for similarity, i, j in pairs:
+        used_query, used_name, weight, by_sound = set(), set(), 0.0, sounded
+        for similarity, sound_only, i, j in pairs:
             if similarity < 2 / 3 or i in used_query or j in used_name:
                 continue
             used_query.add(i)
             used_name.add(j)
             weight += similarity
+            by_sound |= sound_only
         coverage, precision = weight / len(distinctive), weight / len(core)
         # Sharing only "trà"/"cà phê", or one word of an unrelated longer
         # flavor, cannot turn an unknown drink into a catalog candidate.
@@ -80,7 +104,7 @@ def _rank(term, catalog):
             continue
         similarity = SequenceMatcher(None, term, name, autojunk=False).ratio()
         score = 0.5 * coverage + 0.25 * precision + 0.25 * similarity
-        ranked.append((score, coverage, precision, similarity, item))
+        ranked.append((score, coverage, precision, similarity, item, by_sound))
     return sorted(ranked, key=lambda row: (-row[0], row[4]["id"]))
 
 
@@ -89,7 +113,7 @@ def _suggestions(ranked):
         return []
     return [
         {"item_id": item["id"], "name": item["name"], "score": round(score, 3)}
-        for score, _, _, _, item in ranked[:3]
+        for score, _, _, _, item, _ in ranked[:3]
         if score >= ranked[0][0] - 0.16
     ]
 
@@ -148,7 +172,8 @@ def _phrase(term, catalog):
         return [], [], "unmatched", True
     best = ranked[0]
     margin = best[0] - ranked[1][0] if len(ranked) > 1 else 1
-    if min(best[1:3]) >= 0.8 and best[3] >= 0.85 and margin >= 0.12:
+    # A sound-alike is only a suggestion: the guest confirms it before it reaches the cart.
+    if min(best[1:3]) >= 0.8 and best[3] >= 0.85 and margin >= 0.12 and not best[5]:
         return [best[4]["id"]], [], "fuzzy", False
     return [], _suggestions(ranked), "fuzzy", False
 

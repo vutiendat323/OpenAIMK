@@ -1,18 +1,16 @@
-"""Trend must not state a kiosk result that no kiosk tool produced.
+"""What the kiosk tracks about guest requests and Trend's replies around Codex.
 
-The realtime voice layer decides by itself whether to delegate a guest request to
-Codex, which alone holds the kiosk tools. When it does not delegate, it can still
-say that an item was added, an order created, a QR shown or a payment received,
-copying sentences from its prompt and earlier turns. The host sees every kiosk
-tool call and every word Trend speaks, so it can tell when a spoken result has no
-tool behind it.
+The realtime voice layer decides by itself whether to delegate a guest request to Codex, which
+alone holds the kiosk tools. `ClaimGuard` records the guest's latest request and the kiosk tool
+calls, for the promise takeover (a promise with no Codex turn behind it) and for spoken drinks
+the screen should show. It no longer stops a reply: the stop of a result with no tool behind it
+was removed on 2026-11-23 (user decision; 29 stops since 2026-11-04, of 8 classified 3 right and
+5 wrong). The stop of an unverified "paid" claim and of a wrong pickup card stay in `kiosk.py`.
 
-Rule, checked against the kiosk transcripts of 2026-11-03/04 (23 unbacked results
-caught, no tool-backed result flagged after ignoring short interjections): a result
-sentence is backed when any kiosk tool ran after the guest's latest request began,
-less a small allowance because Codex can start a tool just before the guest's
-transcript arrives. Interjections under three words ("nhé", "Mang về") continue
-the current request rather than start a new one.
+A request starts with a guest utterance of three words or more; shorter interjections ("nhé",
+"Mang về") continue the current request. A tool backs a request when it ran after the request
+began, less a small allowance because Codex can start a tool just before the guest's transcript
+arrives.
 """
 
 import re
@@ -40,13 +38,15 @@ class ClaimGuard:
     def __init__(self):
         self.request_at = None
         self.request_text = ""
+        # The guest's last turn of any length ("Có" to pay), for the promise takeover.
+        self.said_at = None
+        self.said_text = ""
         self.tool_at = None
         self.relayed_at = None  # when Trend last finished a reply that stated a result
-        self.flagged = set()
-        self.blocked = 0
 
     def guest(self, text, now):
         """A finished guest utterance; a short interjection continues the request."""
+        self.said_at, self.said_text = now, str(text)
         if len(str(text).split()) >= REQUEST_MIN_WORDS:
             self.request_at = now
             self.request_text = str(text)
@@ -71,14 +71,6 @@ class ClaimGuard:
         if RESULT.search(str(text)):
             self.relayed_at = now
 
-    def reply(self, turn_id, text, now):
-        """True once per reply when its text so far states a result no tool produced."""
-        if turn_id in self.flagged or not RESULT.search(str(text)) or self.backed(now):
-            return False
-        self.flagged.add(turn_id)
-        self.blocked += 1
-        return True
-
 
 # Sent to the realtime voice layer as a developer note when a result is stopped.
 # A pickup card Trend names must be the order's own (anti-goal, 2026-11-06): the guest
@@ -91,24 +83,22 @@ def wrong_card(text, card):
     return any(int(number) != card for number in SPOKEN_CARD.findall(str(text)))
 
 
-def wrong_card_note(card):
+def wrong_card_turn(card):
+    """The Codex turn for a reply that named the wrong pickup card; Codex's answer reaches the
+    voice. A Codex turn, not a note to the voice: documented app-server methods only (user
+    decision 2026-11-23; `thread/inject_items` does not reach the voice, output/
+    inject-steer-probe-2026-11-23)."""
     if not card:
         return (
-            "Kiosk check: this guest's order has no pickup card. Do not name a card number; "
-            "correct yourself in one short sentence."
+            "Kiosk notice, not a guest message: Trend just named a pickup card, but this guest's "
+            "order has no pickup card. Correct it to the guest in one short sentence, in your own "
+            "words, without naming any card number."
         )
     return (
-        f"Kiosk check: the pickup card you just named is wrong. This order's card is số {card}. "
-        "Correct it in one short sentence; never name another card number."
+        "Kiosk notice, not a guest message: Trend just told the guest a wrong pickup card. This "
+        f"order's card is số {card}. Correct it to the guest in one short sentence, in your own "
+        "words; never name another card number."
     )
-
-
-UNBACKED_RESULT_NOTE = (
-    "Kiosk check: no kiosk tool ran for the guest's latest request, so the result you "
-    "just started to state did not happen and is not on screen. Do not state results "
-    "yourself. Delegate the guest's latest request to Codex now and say only its actual "
-    "result."
-)
 
 
 # What Trend reads out loud about drinks must also be on the customer's screen.
@@ -200,6 +190,9 @@ def takeover_note(request, *, promise=False):
 # 2026-11-13 10:54: "để em hỏi lại thông tin giúp mình" with no Codex turn; the guest waited 66 s
 # and left. "Hỏi lại" counts only after "để": "cho em hỏi lại, …?" asks the guest. "Bổ sung",
 # "chọn … liền" and "bạn đợi mình một chút" missed the same way on 2026-11-12.
+# 2026-11-14 21:24: "em hỏi lại món bán chạy của quán giúp mình ạ" with no Codex turn and no
+# takeover, so "hỏi lại" also counts after "mình/em" (not "cho em hỏi lại"); with it "tiếp nhận",
+# "cập nhật lại" and "tìm/hỏi giúp", said that day before requests Codex had not taken up yet.
 PROMISE_ACTION = r"(?:thêm|bổ sung|ghi nhận|ghi chú|ghi|chuẩn bị|chốt|chọn|chuyển|gửi|đặt|tạo|lên đơn|làm|xử lý|kiểm tra|xem|mở|cập nhật)"
 PROMISE_SELF = r"(?<!muốn )(?<!nói )(?:mình|em)"
 PROMISE = re.compile(
@@ -212,7 +205,8 @@ PROMISE = re.compile(
     rf"|\bđể (?:mình|em) {PROMISE_ACTION}\b"
     rf"|{PROMISE_SELF} (?:sẽ |đang ){PROMISE_ACTION}\b"
     rf"|{PROMISE_SELF} {PROMISE_ACTION}\b[^?.!]{{0,40}}?\b(?:ngay|liền|luôn)\b"
-    r"|(?<!muốn )(?<!nói )(?:mình|em) ghi nhận\b",
+    r"|(?<!muốn )(?<!nói )(?:mình|em) ghi nhận\b"
+    r"|(?<!cho )\b(?:mình|em) (?:hỏi lại|tiếp nhận|cập nhật lại|tìm giúp|hỏi giúp)\b",
     re.IGNORECASE,
 )
 _CONDITIONAL = re.compile(r"\b(?:khi|nếu|hễ)\b", re.IGNORECASE)
@@ -226,30 +220,6 @@ def promises(text):
         if PROMISE.search(sentence):
             return True
     return False
-
-
-# Codex's answer reaches the guest only if the voice says it. On 2026-11-07 (08:32, 09:09,
-# 09:10) Codex asked "tại quán hay mang đi?" or reported an item missing from the menu,
-# and the guest heard only the voice's acknowledgement ("mình làm ngay cho bạn đây").
-SAID_SHARE = 0.5  # real relays shared 0.6-1.0 of the answer's words; lost ones 0.2
-
-
-def _words(text):
-    return set(re.findall(r"\w+", unicodedata.normalize("NFC", str(text)).lower()))
-
-
-def said(answer, spoken):
-    """True when a sentence Trend spoke carries Codex's answer (paraphrase allowed)."""
-    wanted = _words(answer)
-    return not wanted or len(wanted & _words(spoken)) / len(wanted) >= SAID_SHARE
-
-
-def relay_turn(answer):
-    """The Codex turn that hands an unheard answer to the voice again, unchanged."""
-    return (
-        "The guest did not hear your last reply: the voice never said it. Reply to the guest "
-        f"again with exactly this text, and call no tool:\n{answer}"
-    )
 
 
 def recovery_turn(request, history, *, payment=False):
@@ -277,7 +247,7 @@ def paid_summary(order):
             text += f" — ghi chú: {line['note']}"
         lines.append(text)
     if order.get("fulfillment") == "at_table":
-        where = f"tại bàn {order['table_label']}" if order.get("table_label") else "tại bàn"
+        where = "tại bàn"
     elif order.get("fulfillment") == "takeaway":
         where = "mang đi"
     else:
@@ -298,18 +268,9 @@ def paid_turn(order):
     return (
         "Kiosk notice, not a guest message: the merchant has just verified payment for this "
         f"guest's order ({paid_summary(order)}). Call kiosk_payment once to confirm its real "
-        "status. If it reports paid, tell the guest warmly, in your own words and one or two "
-        "short sentences, that the payment went through; you may mention this order (at most "
-        "two drink names, takeaway or table). Otherwise relay its real status as the service "
+        "status. If it reports paid, confirm warmly in your own words, following the PAYMENT "
+        "STATUS reply rules: no table number, and always finish with the card/pickup reminder. "
+        "Otherwise relay its real status as the service "
         "instructions say. Do not create another order or payment. Keep this paid order in "
         "mind for the guest's next questions."
-    )
-
-
-# Sent to the realtime voice layer when Codex cannot take the paid-order turn.
-def paid_note(order):
-    return (
-        "Kiosk notice: the merchant verified payment for this guest's order "
-        f"({paid_summary(order)}). Do not create another order or QR. If the guest asks about "
-        "payment, delegate so Codex calls kiosk_payment and relay only its result."
     )

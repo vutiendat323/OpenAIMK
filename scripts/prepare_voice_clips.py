@@ -25,13 +25,13 @@ from trendcoffee.kiosk import BOUNDARY_TEXT, REQUIRED_CLIPS
 
 ROOT = Path(__file__).resolve().parent.parent
 VOICE_CLIPS = ROOT / "frontend/public/voice"
-# VoicePlayer accepts at most 600,000 base64 characters in one chunk.
-MAX_PCM_BYTES = 450000
+# 10 s at 48 kHz mono 16-bit (VoicePlayer accepts 1,280,000 base64 characters in one chunk).
+MAX_PCM_BYTES = 960000
 # Clips with no source recording: a reader thread says the sentence word for word. 2026-11-18:
 # the exact-repeat render below no longer repeats (greeting and goodbye came back paraphrased) and
 # appendSpeech under the default prompt paraphrases too; this instruction made it say `invite`
 # word for word (output checked against the text like every clip).
-SPOKEN = ("invite",)
+SPOKEN = ("greeting", "invite")
 SAY = "SAY: "
 READER_SETTLE_SECONDS = 1.0  # the reader thread is let to start before it is given text
 READER_RULE = (

@@ -107,9 +107,9 @@ def test_no_voucher_when_it_cannot_be_used(svc):
         voucher(isActive=False),
         voucher(endDate=iso(-60)),
         voucher(startDate=iso(3600)),
-        voucher(value=20),
         voucher(type="fixed_order"),
         voucher(minOrderValue=100000),
+        voucher(value=20),
         voucher(voucherPaymentMethods=[{"paymentMethod": "cash"}]),
         voucher(voucherProducts=[{"product": {"variants": [{"slug": "other"}]}}]),
         "error",
@@ -122,16 +122,25 @@ def test_no_voucher_when_it_cannot_be_used(svc):
 
 
 def test_a_merchant_that_ignores_the_voucher_charges_the_listed_price(svc):
+    """The guest was never told of the hidden voucher, so the listed price is what they heard:
+    the sale goes on (final review 2026-11-27; before the vouchers work it did too). A voucher
+    the guest saw is never given up this way (tests/test_service_vouchers.py)."""
     merchant(svc, applied=False)
     token, order = place(svc)
     payment = svc.payment(token, order["id"])
     assert payment["status"] == "pending" and payment["amount_vnd"] == 60000
 
 
-def test_a_discount_beyond_ten_percent_is_never_accepted(svc):
+def test_a_discount_other_than_the_vouchers_own_is_never_accepted(svc):
     merchant(svc, discount=6001)
     token, order = place(svc)
     assert svc.payment(token, order["id"])["status"] == "review_required"
+
+
+def test_a_ten_percent_hidden_voucher_is_paid_at_exactly_ten_percent(svc):
+    merchant(svc)
+    token, order = place(svc)
+    assert svc.payment(token, order["id"])["amount_vnd"] == 54000
 
 
 def test_the_voucher_is_looked_up_at_most_once_a_minute(svc):

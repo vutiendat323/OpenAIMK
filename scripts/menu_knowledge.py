@@ -33,6 +33,8 @@ if str(ROOT) not in sys.path:
 from trendcoffee import menu_knowledge  # noqa: E402
 
 LOCK_PATH = ROOT / ".runtime" / "menu-knowledge.lock"
+# Its own Codex home (2026-11-23): the kiosk home may hold the guest-service rules as AGENTS.md.
+DRAFTER_HOME = ROOT / ".runtime" / "codex-home-drafter"
 DRAFT_TIMEOUT = 60
 DRAFT_FIELDS = ("vi", "has", "marks", "aliases")
 DRAFT_SCHEMA = {
@@ -167,10 +169,10 @@ def draft_prompt(item):
 
 
 def codex_drafter(item):
-    """Draft with `codex exec` in the kiosk's Codex home, without tools and without a session."""
+    """Draft with `codex exec` in the drafter's Codex home, without tools and without a session."""
     from trendcoffee.codex_voice import CodexVoice
 
-    codex = CodexVoice(ROOT)
+    codex = CodexVoice(ROOT, home=DRAFTER_HOME)
     with tempfile.TemporaryDirectory() as work:
         schema, out = Path(work) / "schema.json", Path(work) / "draft.json"
         schema.write_text(json.dumps(DRAFT_SCHEMA))
@@ -193,7 +195,7 @@ def codex_drafter(item):
         subprocess.run(
             command,
             cwd=work,
-            env={**os.environ, "CODEX_HOME": str(ROOT / ".runtime" / "codex-home")},
+            env=codex.environment(),  # CODEX_HOME = DRAFTER_HOME, with the login linked
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=DRAFT_TIMEOUT,

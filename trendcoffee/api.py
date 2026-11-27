@@ -75,6 +75,7 @@ class TimingUpdate(Input):
     """Session start/end boundaries; omitted fields keep their current value."""
 
     presence_distance_m: float | None = None
+    presence_stay_m: float | None = None
     enter_seconds: float | None = None
     leave_seconds: float | None = None
     idle_seconds: float | None = None
@@ -118,6 +119,9 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
             fusion=FusionProcess(root, visual_url),
             timing=session_bounds,
         )
+        from .face_id import profiles_for
+
+        kiosk_host.face_profiles = profiles_for(svc)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -412,7 +416,10 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
 
     @app.get("/api/progress")
     def progress(token=Depends(customer)):
-        return svc.progress(token)
+        from .kiosk import public_order  # no member slug or hidden voucher on the screen
+
+        result = svc.progress(token)
+        return {**result, "orders": [public_order(order) for order in result["orders"]]}
 
     @app.post("/api/handoffs")
     def handoff(data: Support, token=Depends(customer)):

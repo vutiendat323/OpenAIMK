@@ -5,6 +5,7 @@ title `<realtime_delegation><input>...`, mixed with the operator's own sessions.
 """
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -44,12 +45,117 @@ def test_a_stopped_thread_is_archived_after_the_call_ends(tmp_path):
     asyncio.run(run())
 
 
+def test_a_named_guest_thread_stays_in_the_session_list_when_its_call_stops(tmp_path):
+    """User decision 2026-11-17: guest threads are read with `codex resume` in the kiosk's own
+    Codex home, so a thread that served a guest (named "Kiosk …") is not archived. Since
+    2026-11-14 that home is separate from the owner's ~/.codex, whose list stays clean."""
+
+    async def run():
+        codex, sent = voice(tmp_path)
+        await codex.name_thread("thread-1", "Kiosk 09:44 — đang phục vụ")
+        sent.clear()
+        await codex.stop_voice("thread-1")
+        assert [m for m, *_ in sent] == ["thread/realtime/stop", "thread/unsubscribe"]
+
+    asyncio.run(run())
+
+
+def test_a_thread_whose_naming_failed_is_still_archived(tmp_path):
+    async def run():
+        codex, sent = voice(tmp_path, fail={"thread/name/set"})
+        await codex.name_thread("thread-1", "Kiosk 09:44 — đang phục vụ")
+        await codex.stop_voice("thread-1")
+        assert sent[-1][0] == "thread/archive"
+
+    asyncio.run(run())
+
+
 def test_a_failing_archive_never_breaks_stopping_the_call(tmp_path):
     async def run():
         codex, sent = voice(tmp_path, fail={"thread/archive", "thread/unsubscribe"})
         await codex.stop_voice("thread-1")  # does not raise
         assert sent[-1][0] == "thread/archive", "still attempted after an earlier failure"
         assert "thread-1" not in codex.callbacks
+
+    asyncio.run(run())
+
+
+async def notify(codex, *messages):
+    """Feed app-server notifications through CodexVoice's own reader."""
+    lines = [(json.dumps(m) + "\n").encode() for m in messages]
+
+    class Output:
+        async def readline(self):
+            return lines.pop(0) if lines else b""
+
+    codex.process.stdout = Output()
+    await codex._read()
+
+
+def turn_event(method, thread, turn):
+    return {"method": method, "params": {"threadId": thread, "turn": {"id": turn}}}
+
+
+def test_ending_the_session_interrupts_the_codex_turn_still_running(tmp_path):
+    """Live 2026-11-21 12:56:48: the guest left while Codex worked; its kiosk_checkout call was
+    never answered (the thread was unsubscribed) and Codex polled `wait` every 30 s for minutes."""
+
+    async def run():
+        codex, sent = voice(tmp_path)
+        await notify(codex, turn_event("turn/started", "thread-1", "turn-9"))
+        await codex.stop_voice("thread-1")
+        assert sent[0] == ("turn/interrupt", "thread-1", {"turnId": "turn-9"})
+        assert [m for m, *_ in sent[1:3]] == ["thread/realtime/stop", "thread/unsubscribe"]
+
+    asyncio.run(run())
+
+
+def test_a_finished_codex_turn_is_not_interrupted(tmp_path):
+    async def run():
+        codex, sent = voice(tmp_path)
+        await notify(
+            codex,
+            turn_event("turn/started", "thread-1", "turn-9"),
+            turn_event("turn/completed", "thread-1", "turn-9"),
+        )
+        await codex.stop_voice("thread-1")
+        assert "turn/interrupt" not in [m for m, *_ in sent]
+
+    asyncio.run(run())
+
+
+def test_another_threads_turn_is_not_interrupted(tmp_path):
+    async def run():
+        codex, sent = voice(tmp_path)
+        await notify(codex, turn_event("turn/started", "thread-2", "turn-5"))
+        await codex.stop_voice("thread-1")
+        assert "turn/interrupt" not in [m for m, *_ in sent]
+
+    asyncio.run(run())
+
+
+def test_a_failing_interrupt_never_breaks_stopping_the_call(tmp_path):
+    async def run():
+        codex, sent = voice(tmp_path, fail={"turn/interrupt"})
+        await notify(codex, turn_event("turn/started", "thread-1", "turn-9"))
+        await codex.stop_voice("thread-1")  # does not raise
+        assert [m for m, *_ in sent][1:] == [
+            "thread/realtime/stop",
+            "thread/unsubscribe",
+            "thread/archive",
+        ]
+
+    asyncio.run(run())
+
+
+def test_a_voice_drop_keeps_codex_working_for_the_same_guest(tmp_path):
+    """end_call is a reconnect for the guest still at the kiosk: Codex's work stays."""
+
+    async def run():
+        codex, sent = voice(tmp_path)
+        await notify(codex, turn_event("turn/started", "thread-1", "turn-9"))
+        await codex.end_call("thread-1")
+        assert "turn/interrupt" not in [m for m, *_ in sent]
 
     asyncio.run(run())
 
@@ -106,7 +212,7 @@ def test_a_guest_thread_is_named_at_the_start_and_with_its_times_at_the_end(svc)
         assert host.codex.calls[1:] == [
             ("name", thread, f"Kiosk {hhmm(start)}–{hhmm(finish)}"),
             ("stop", thread),
-        ], "the final title is set before the call stops (and the thread is archived)"
+        ], "the final title is set before the call stops"
         await host.close()
 
     asyncio.run(run())
@@ -258,7 +364,7 @@ def test_a_voice_drop_reconnects_on_the_same_thread(svc, caplog):
         assert len(drops) == 1 and "closed" in drops[0], "each mid-session drop is logged"
         await host.end("next_guest")
         await asyncio.gather(*host.cleanup_tasks)
-        assert log[-1] == ("stop", thread), "stopped (and archived) once, at the end"
+        assert log[-1] == ("stop", thread), "stopped once, at the end"
         await host.close()
 
     asyncio.run(run())

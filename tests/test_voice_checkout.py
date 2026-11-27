@@ -291,7 +291,10 @@ def test_the_prompt_asks_before_paying_and_locks_a_placed_order():
 
     flat = " ".join(INSTRUCTIONS.split())
     assert "ASK BEFORE PAYING" in flat
-    assert "Bạn có muốn thanh toán luôn không ạ?" in flat
+    # 2026-11-27: the pay question names both ways, so a guest who knows neither can choose.
+    assert (
+        "Bạn thanh toán luôn bằng VietQR qua app ngân hàng hay bằng Xu trong app Trend ạ?" in flat
+    )
     assert "never place an order without the guest's yes" in flat.lower()
     assert "PLACED ORDERS ARE LOCKED" in flat
     assert "Dạ, đơn này đã chốt rồi ạ. Bạn có muốn thanh toán đơn này trước không ạ?" in flat
@@ -312,10 +315,13 @@ def test_the_prompt_gives_each_drink_in_full_and_has_one_lookup_rule():
     assert "never clear the cart to change a quantity" in flat.lower()
     assert "resolve EACH independently with kiosk_menu" not in flat
     assert "clearly named drink in the snapshot: use its ID directly" in flat
+    # 1340 since 2026-11-14: +37 words so best sellers and new items come from the menu marks.
     # +150 words for the menu knowledge rules (ingredients, staff-like suggestions, alcohol,
-    # allergy), 2026-11-19. +32 words (13:26 live): suggest by item name when ingredients are
-    # unlisted, never kiosk_knowledge for menu questions.
-    assert len(INSTRUCTIONS.split()) < 1500, len(INSTRUCTIONS.split())
+    # allergy), 2026-11-19; other uncommitted rules had already reached 1,350. +32 words (13:26
+    # live): suggest by item name when ingredients are unlisted, never kiosk_knowledge for menu.
+    # 1594 on 2026-11-24 (user: raise the cap): a named item orders it, ingredients only when
+    # asked (output/bare-name-order-2026-11-24). 1663 on 2026-11-25: the FACE-ID consent rule.
+    assert len(INSTRUCTIONS.split()) < 1700, len(INSTRUCTIONS.split())
 
 
 def test_the_prompt_swaps_a_drink_by_removing_the_old_one():
@@ -329,7 +335,7 @@ def test_the_prompt_swaps_a_drink_by_removing_the_old_one():
     assert "call kiosk_cart action=remove for the old drink" in flat
     assert "a line never removes another drink" in flat.lower()
     assert "check the returned cart" in flat.lower()
-    assert len(INSTRUCTIONS.split()) < 1500, len(INSTRUCTIONS.split())
+    assert len(INSTRUCTIONS.split()) < 1700, len(INSTRUCTIONS.split())
 
 
 def test_the_checkout_tool_says_it_replaces_a_waiting_drink_and_waits_for_a_yes():

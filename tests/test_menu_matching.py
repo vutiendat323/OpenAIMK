@@ -150,6 +150,34 @@ def test_empty_query_returns_full_catalog_without_clarification(items):
     assert result["requires_clarification"] is False
 
 
+# Speech recognition swaps Vietnamese finals (nh/n/t, c/p) and the vowel of k/c syllables; the
+# guest never sees the written word. Rollouts 2026-11-10..14: "cam tươi" heard as "kem tươi",
+# "bánh lạnh" as "bánh lạt"/"bán lạnh", "trà bắc" as "trà bắp". A sound-alike only suggests: the
+# guest confirms it before it reaches the cart.
+@pytest.mark.parametrize(
+    ("heard", "meant"),
+    [
+        ("kem tươi", "Cam tươi."),
+        ("Cho mình một kem tươi", "Cam tươi."),
+        ("bánh lạt", "Bánh lạnh"),
+        ("bán lạnh", "Bánh lạnh"),
+        ("trà bắp", "Trà Bắc"),
+    ],
+)
+def test_a_sound_alike_name_is_suggested_never_resolved(items, heard, meant):
+    match = match_menu(items, [heard])["matches"][0]
+    assert match["resolved_item_ids"] == []
+    assert match["requires_clarification"] is True
+    names = {item["id"]: item["name"] for item in items}
+    assert names[match["suggestions"][0]["item_id"]] == meant
+
+
+def test_a_sound_alike_does_not_pull_in_items_that_only_share_a_word(items):
+    match = match_menu(items, ["kem tươi"])["matches"][0]
+    names = {item["id"]: item["name"] for item in items}
+    assert "Affogato (kem cà phê)" not in [names[i] for i in match["item_ids"]]
+
+
 # 2026-11-19 menu knowledge: aliases and old names (menu_knowledge.name_hints).
 def _rows():
     return json.loads((Path(__file__).parent / "fixtures" / "menu-2026-11-19.json").read_text())

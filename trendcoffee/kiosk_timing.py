@@ -20,9 +20,12 @@ from .service import ServiceError
 # name: (default, minimum, maximum)
 FIELDS = {
     "presence_distance_m": (0.6, 0.3, 2.0),
+    # A guest in a session stays while nearer than this (user decision 2026-11-16: stepping back
+    # to scan the QR read 0.60-0.80 m live and ended the session at the start distance).
+    "presence_stay_m": (1.0, 0.3, 3.0),
     "enter_seconds": (2.0, 0.5, 10.0),
     "leave_seconds": (3.0, 1.0, 30.0),
-    "idle_seconds": (120.0, 30.0, 600.0),
+    "idle_seconds": (120.0, 15.0, 600.0),
     "session_limit_seconds": (600.0, 120.0, 3600.0),
     "warning_seconds": (60.0, 0.0, 300.0),
 }
@@ -48,6 +51,8 @@ def validate(values):
             raise ServiceError("invalid_kiosk_timing")
         result[name] = float(value)
     if result["warning_seconds"] >= result["session_limit_seconds"]:
+        raise ServiceError("invalid_kiosk_timing")
+    if result["presence_stay_m"] < result["presence_distance_m"]:
         raise ServiceError("invalid_kiosk_timing")
     return result
 

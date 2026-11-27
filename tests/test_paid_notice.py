@@ -6,6 +6,7 @@ the merchant report an order as paid. Fixtures only: no merchant, payment or pri
 
 import asyncio
 
+import pytest
 from test_claim_guard import Delegating, delegating_host
 
 from trendcoffee.claim_guard import paid_summary, paid_turn
@@ -63,12 +64,21 @@ def test_the_summary_carries_the_order_context():
         "payment": {"merchant_order_id": "TC-42"},
     }
     summary = paid_summary(order)
-    for part in ("2 × Cà phê sữa (ít)", "ít đường", "60000 VND", "tại bàn Bàn 5", "TC-42"):
+    for part in ("2 × Cà phê sữa (ít)", "ít đường", "60000 VND", "tại bàn", "TC-42"):
         assert part in summary
     text = paid_turn(order)
     assert "kiosk_payment" in text and "own words" in text
     assert "Đơn đã được thanh toán" not in text, "no fixed paid sentence"
     assert "Do not create another order" in text
+
+
+@pytest.mark.parametrize("table_label", ["05", "Bàn 12", "Bàn ngoài sân"])
+def test_paid_voice_context_does_not_repeat_the_guests_table_label(table_label):
+    order = {"fulfillment": "at_table", "table_label": table_label}
+    for context in (paid_summary(order), paid_turn(order)):
+        assert "tại bàn" in context
+        assert table_label not in context
+    assert order["table_label"] == table_label, "the order keeps its table for the screen and staff"
 
 
 def test_a_payment_found_by_the_screen_is_told_to_trend_with_the_order(svc):
@@ -143,15 +153,17 @@ def test_another_guests_payment_is_not_announced(svc):
     asyncio.run(run())
 
 
-def test_a_refused_turn_still_gives_the_voice_the_order_context(svc):
+def test_a_refused_paid_turn_leaves_the_notice_to_the_screen(svc):
+    """User decision 2026-11-23: no undocumented `thread/realtime/appendText` fallback note;
+    the screen still shows the paid order."""
+
     async def run():
-        host, _, _, _, _ = await delegating_host(svc, refuse=True)
+        host, _, events, _, _ = await delegating_host(svc, refuse=True)
         order = place(svc, host.token)
+        events.clear()
         await merchant_pays(svc, order)
-        ((thread, role, note),) = host.codex.notes
-        assert (thread, role) == (host.thread_id, "developer")
-        assert "Cà phê sữa" in note and "Do not create another order" in note
-        assert "Đơn đã được thanh toán" not in note, "the voice never states paid by itself"
+        assert host.codex.notes == []
+        assert any(e["type"] == "view" and e.get("view") == "payment" for e in events)
         await host.close()
 
     asyncio.run(run())

@@ -45,6 +45,10 @@ SERVICES = {
         [str(ROOT / ".venv/bin/python"), "-B", "-m", "trendcoffee", "serve", "--port", "8080"],
     ),
 }
+# Started only when named (`--service avatar`), never by `start` of all services: the kiosk uses
+# the browser Pet; the 3D avatar holds ~3.8 GB of GPU (user decision 2026-11-14). `stop` and
+# `status` of all services still cover it.
+OPT_IN = {"avatar"}
 
 
 def identity(pid):
@@ -230,6 +234,8 @@ def main():
     launched = set()
     for name, (port, command) in SERVICES.items():
         if args.service not in ("all", name):
+            continue
+        if args.action == "start" and args.service == "all" and name in OPT_IN:
             continue
         info = record(name)
         if args.action == "stop":

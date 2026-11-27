@@ -9,13 +9,20 @@ the rollout files (active and archived), read-only.
     .venv/bin/python scripts/kiosk_sessions.py show 1       # the newest one, in full
     .venv/bin/python scripts/kiosk_sessions.py show 09:36   # the session that started then
     .venv/bin/python scripts/kiosk_sessions.py show 09:36 --chat  # only the guest and Trend talking
-    .venv/bin/python scripts/kiosk_sessions.py tui          # live monitor (scripts/kiosk_monitor.py)
+    .venv/bin/python scripts/kiosk_sessions.py tui          # live monitor
+    .venv/bin/python scripts/kiosk_sessions.py tui --python # the curses monitor, not the Rust one
+
+`tui` runs the Rust monitor (`tools/kiosk-monitor`, built with `cargo build --release
+--manifest-path tools/kiosk-monitor/Cargo.toml`) when it is built, otherwise
+`scripts/kiosk_monitor.py` (curses), which shows the same screens.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,9 +31,14 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = ROOT / ".runtime" / "codex-home"
+RUST_MONITOR = ROOT / "tools" / "kiosk-monitor" / "target" / "release" / "kiosk-monitor"
 KIOSK_TZ = ZoneInfo("Asia/Ho_Chi_Minh")  # the timezone Codex reports for kiosk threads
 PREFIX = "rollout-"
 STAMP = "%Y-%m-%dT%H-%M-%S"  # the start time in a rollout file name, local time
+# A guest's phone number (2026-11-26) shows as its last 3 digits: the kiosk_customer argument,
+# and a mobile number in what was said. Tool results keep theirs (the shop's own hotline).
+PHONE_ARGUMENT = re.compile(r"""(["']?phone["']?\s*:\s*)(["'])(.*?)\2""")
+SPOKEN_PHONE = re.compile(r"(?<!\d)0[35789](?:[ .-]?\d){8}(?!\d)")
 
 
 @dataclass(frozen=True)
@@ -75,6 +87,19 @@ def _text(content) -> str:
     return " ".join(c.get("text", "") for c in content or [] if isinstance(c, dict)).strip()
 
 
+def _last_digits(number: str) -> str:
+    return "···" + re.sub(r"\D", "", number)[-3:]
+
+
+def mask_phone(who: str, text: str) -> str:
+    """*text* with a guest's phone number cut to its last 3 digits."""
+    if who == "Kết quả":
+        return text
+    if "kiosk_customer" in text:
+        text = PHONE_ARGUMENT.sub(lambda m: m[1] + m[2] + _last_digits(m[3]) + m[2], text)
+    return SPOKEN_PHONE.sub(lambda m: _last_digits(m[0]), text)
+
+
 def timeline(path: Path) -> list[tuple[str, str, str]]:
     """(time, who, text) in order; spoken fragments of one speaker are joined."""
     lines: list[tuple[str, str, str]] = []
@@ -115,7 +140,8 @@ def timeline(path: Path) -> list[tuple[str, str, str]]:
             continue
         lines.append(line)
         spoken = None
-    return lines
+    # Masked after joining: a number may arrive in several spoken fragments.
+    return [(at, who, mask_phone(who, text)) for at, who, text in lines]
 
 
 def _pick(sessions: list[Session], key: str) -> Session | None:
@@ -135,8 +161,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full", action="store_true", help="do not shorten tool results")
     parser.add_argument("--chat", action="store_true", help="only what the guest and Trend said")
     parser.add_argument("--home", type=Path, default=HOME)
+    parser.add_argument("--python", action="store_true", help="tui: the curses monitor")
     args = parser.parse_args(argv)
     if args.command == "tui":
+        if not args.python:
+            if RUST_MONITOR.exists():
+                command = [str(RUST_MONITOR), "--runtime", str(ROOT / ".runtime")]
+                os.execv(command[0], [*command, "--home", str(args.home)])
+            print(
+                "Chưa có bản Rust (nhanh hơn): cargo build --release "
+                "--manifest-path tools/kiosk-monitor/Cargo.toml",
+                file=sys.stderr,
+            )
         try:
             from scripts import kiosk_monitor
         except ImportError:  # run as a script: its own directory is on sys.path

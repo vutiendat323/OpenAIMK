@@ -1,15 +1,15 @@
-"""The kiosk has the realtime voice say a pending QR's sentence as soon as the tool returns.
+"""The QR sentence reaches the guest once, through Codex's answer (the Codex pattern).
 
-2026-11-10 trace: after kiosk_checkout returned, Codex took 1.8 s (median) to write the QR sentence
-and the voice another ~2-3 s to start saying it. `thread/realtime/appendSpeech` made the same
-voice start the exact sentence 0.73-0.79 s after the request (probe, 3 of 3 exact), so the kiosk
-sends it itself. Codex still answers with the same context; the voice must not say it twice.
+From 2026-11-10 to 2026-11-21 the kiosk had the realtime voice say a pending QR's sentence itself
+as soon as the payment tool returned (`thread/realtime/appendSpeech`, ~0.75 s instead of ~4 s),
+and stopped the voice when Codex's identical answer started it again (7 of 10 stops right, 3 cut
+an answer to a new guest question). User decision 2026-11-21: both removed; the guest hears the
+QR sentence once, when the voice says Codex's answer, about 2-3 s later than before.
 """
 
 import asyncio
 
 from test_claim_guard import Delegating, voice_host
-from test_speaker import native_audio
 
 from trendcoffee.codex_voice import INSTRUCTIONS, CodexVoice
 
@@ -50,37 +50,6 @@ async def pay(on_tool):
     return await on_tool({"tool": "kiosk_payment", "arguments": {}})
 
 
-def test_a_pending_qr_is_said_by_the_kiosk_as_soon_as_the_tool_returns(svc):
-    async def run():
-        host, _, _, on_tool, _ = await qr_host(svc)
-        result = await pay(on_tool)
-        assert result["qr_reply"] == QR
-        assert result["qr_reply_spoken"] is True, "Codex knows the guest has heard it"
-        await asyncio.sleep(0.05)
-        assert host.codex.speeches == [(host.thread_id, QR)]
-        assert host.audio_metrics["qr_said_by_kiosk"] == 1
-        await host.close()
-
-    asyncio.run(run())
-
-
-def test_the_qr_waits_until_trend_has_finished_speaking(svc):
-    """Probe case 4: speech sent mid-reply was blended into that reply ("…bạn cứ quét QR…")."""
-
-    async def run():
-        host, _, _, on_tool, _ = await qr_host(svc)
-        host.playing = True  # Trend is still saying its acknowledgement
-        await pay(on_tool)
-        await asyncio.sleep(0.15)
-        assert host.codex.speeches == []
-        host.playing = False
-        await asyncio.sleep(0.3)
-        assert host.codex.speeches == [(host.thread_id, QR)]
-        await host.close()
-
-    asyncio.run(run())
-
-
 def test_nothing_is_said_without_a_pending_qr(svc):
     async def run():
         paid = {"payment": {"status": "paid", "order_id": "o1"}, "qr_available": False}
@@ -94,8 +63,8 @@ def test_nothing_is_said_without_a_pending_qr(svc):
     asyncio.run(run())
 
 
-async def kiosk_speech_heard(on_event, turn="a1"):
-    """The realtime voice says the sentence the kiosk sent."""
+async def voice_says_qr(on_event, turn="a1"):
+    """The realtime voice says the QR sentence (Codex's answer)."""
     await on_event("thread/realtime/assistantTurn/started", {"turnId": turn})
     await on_event(
         "thread/realtime/transcript/delta", {"role": "assistant", "delta": QR, "turnId": turn}
@@ -105,70 +74,45 @@ async def kiosk_speech_heard(on_event, turn="a1"):
     )
 
 
-def test_the_voice_saying_the_qr_again_is_stopped(svc, caplog):
+def test_the_kiosk_does_not_say_a_pending_qr_itself(svc):
     async def run():
-        host, speaker, events, on_tool, on_event = await qr_host(svc)
-        await pay(on_tool)
-        await asyncio.sleep(0.05)
-        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a1"})
-        speaker.calls.clear()
-        await on_event(
-            "thread/realtime/transcript/delta", {"role": "assistant", "delta": QR, "turnId": "a1"}
-        )
-        assert "interrupt" not in speaker.calls, "the kiosk's own QR sentence plays"
-        await on_event(
-            "thread/realtime/transcript/done", {"role": "assistant", "text": QR, "turnId": "a1"}
-        )
-        # Codex's final answer (the same sentence) reaches the voice a moment later.
-        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a2"})
-        speaker.calls.clear()
-        events.clear()
-        with caplog.at_level("WARNING", logger="trendcoffee.kiosk"):
-            await on_event(
-                "thread/realtime/transcript/delta",
-                {"role": "assistant", "delta": "Dạ, bạn quét QR trên màn", "turnId": "a2"},
-            )
-        assert speaker.calls == ["interrupt"], "the repeat is not played"
-        assert any({"type": "voice_turn", "role": "user"}.items() <= e.items() for e in events), (
-            "the browser stops its playback too"
-        )
-        assert host.audio_metrics["qr_repeats_stopped"] == 1
-        assert "QR sentence again" in caplog.text
-        pushed = len(speaker.pushed)
-        await on_event("thread/realtime/outputAudio/delta", native_audio(b"\x10\x00" * 960))
-        assert len(speaker.pushed) == pushed, "later audio of the repeat is dropped"
+        host, _, _, on_tool, _ = await qr_host(svc)
+        result = await pay(on_tool)
+        assert result["qr_reply"] == QR, "Codex still gets the exact sentence to answer with"
+        assert "qr_reply_spoken" not in result
+        await asyncio.sleep(0.3)
+        assert host.codex.speeches == []
+        assert "qr_said_by_kiosk" not in host.audio_metrics
         await host.close()
 
     asyncio.run(run())
 
 
-def test_codex_answering_with_the_qr_is_not_asked_to_say_it_again(svc):
-    """The kiosk already said it, so Codex's identical answer is not an unheard answer."""
-
+def test_the_voice_saying_the_qr_sentence_again_is_not_stopped(svc):
     async def run():
-        host, _, _, on_tool, on_event = await qr_host(svc)
-        host.relay_wait = 0.05
+        host, speaker, _, on_tool, on_event = await qr_host(svc)
         await on_event(
             "thread/realtime/transcript/done",
-            {"role": "user", "text": "Cho mình thanh toán", "turnId": "u1"},
+            {"role": "user", "text": "Cho mình thanh toán luôn", "turnId": "u1"},
         )
         await pay(on_tool)
         await asyncio.sleep(0.05)
-        await kiosk_speech_heard(on_event)
+        await voice_says_qr(on_event, "a1")
+        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a2"})
+        speaker.calls.clear()
         await on_event(
-            "item/completed",
-            {
-                "threadId": "t",
-                "turnId": "c1",
-                "item": {"type": "agentMessage", "text": QR, "phase": "final_answer"},
-            },
+            "thread/realtime/transcript/delta",
+            {"role": "assistant", "delta": "Dạ, bạn quét QR trên màn", "turnId": "a2"},
         )
-        await asyncio.sleep(0.3)
-        assert host.codex.turns == [], "no relay turn: the guest heard the QR sentence"
-        assert "unspoken_answers" not in host.audio_metrics
+        assert "interrupt" not in speaker.calls
+        assert "qr_repeats_stopped" not in host.audio_metrics
         await host.close()
 
     asyncio.run(run())
+
+
+def test_codex_is_not_told_the_kiosk_said_the_qr():
+    assert "qr_reply_spoken" not in INSTRUCTIONS
 
 
 def test_append_speech_asks_the_realtime_voice_to_say_the_text():
@@ -185,7 +129,3 @@ def test_append_speech_asks_the_realtime_voice_to_say_the_text():
         assert sent == [("thread/realtime/appendSpeech", {"threadId": "t1", "text": QR})]
 
     asyncio.run(run())
-
-
-def test_codex_is_told_what_qr_reply_spoken_means():
-    assert "qr_reply_spoken" in INSTRUCTIONS

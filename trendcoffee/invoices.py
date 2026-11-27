@@ -111,8 +111,28 @@ class InvoicePrinter:
             else:
                 self._observe(row)
 
+    @staticmethod
+    def _settling(exc, row, remote):
+        """A mismatch on an order neither the kiosk nor the merchant calls paid: the kiosk may
+        be between steps (a Xu → VietQR switch, points settling), so it is checked again."""
+        if exc.code not in {"merchant_order_mismatch", "merchant_payment_mismatch"}:
+            return False
+        if not isinstance(remote, dict):
+            return False  # the order itself is not ours (wrong merchant reference)
+        try:
+            order = json.loads(row["data"])
+        except (TypeError, ValueError):
+            return False
+        payment = remote.get("payment")
+        return (
+            order.get("payment_status") != "paid"
+            and remote.get("status") not in {"paid", "completed"}
+            and not (isinstance(payment, dict) and payment.get("statusCode") == "completed")
+        )
+
     def _prepare(self, row):
         oid, stage = row["order_id"], "checking"
+        remote = None
         try:
             order = json.loads(row["data"])
             if order["merchant"]["order_slug"] != row["merchant_order_id"]:
@@ -156,6 +176,8 @@ class InvoicePrinter:
             self._change(oid, stage, "failed", error="invoice_already_registered")
         except MerchantError as exc:
             terminal = exc.code.endswith(("mismatch", "invalid"))
+            if terminal and stage == "checking" and self._settling(exc, row, remote):
+                terminal = False
             if not terminal and stage == "checking":
                 try:
                     stale = self._past_payment_window(json.loads(row["data"]))

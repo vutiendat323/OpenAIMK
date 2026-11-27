@@ -15,8 +15,8 @@ import pytest
 from test_kiosk_runtime import FakeCodex
 from test_menu_batch import catalog as catalog_fixture
 
-from trendcoffee.codex_voice import compact_catalog
-from trendcoffee.kiosk import TOOLS, InteractionHost
+from trendcoffee.codex_voice import INSTRUCTIONS, compact_catalog
+from trendcoffee.kiosk import TOOLS, InteractionHost, menu_for_codex
 from trendcoffee.service import ServiceError
 
 
@@ -199,6 +199,41 @@ def test_the_menu_snapshot_keeps_every_item_and_drops_only_repeated_fields(catal
         separators=(",", ":"),
     )
     assert len(text) < 0.75 * len(old)
+
+
+# 2026-11-14 rollouts: "món bán chạy" and "các món mới" got "chưa có thông tin" because neither the
+# snapshot nor kiosk_menu results carried the merchant's is_top_sell / is_new flags.
+def test_the_menu_snapshot_marks_best_sellers_and_new_items(catalog):
+    items = catalog.menu()
+    items[0] = {**items[0], "is_top_sell": True, "is_new": False}
+    items[1] = {**items[1], "is_top_sell": False, "is_new": True}
+    legend, body = compact_catalog(items).split("\n")
+    data = json.loads(body)
+    assert data[0]["top_sell"] is True and "new" not in data[0]
+    assert data[1]["new"] is True and "top_sell" not in data[1]
+    assert all("top_sell" not in row and "new" not in row for row in data[2:])
+    assert "top_sell" in legend and "new" in legend
+
+
+def test_menu_results_for_codex_keep_only_set_best_seller_and_new_flags():
+    result = {
+        "items": [
+            {"id": "a", "name": "A", "is_top_sell": True, "is_new": False},
+            {"id": "b", "name": "B", "is_top_sell": False, "is_new": True},
+            {"id": "c", "name": "C", "is_top_sell": False, "is_new": False},
+        ]
+    }
+    slim = menu_for_codex(result)["items"]
+    assert slim[0] == {"id": "a", "name": "A", "is_top_sell": True}
+    assert slim[1] == {"id": "b", "name": "B", "is_new": True}
+    assert slim[2] == {"id": "c", "name": "C"}
+
+
+def test_instructions_answer_best_sellers_and_new_items_from_the_menu_flags():
+    assert "top_sell" in INSTRUCTIONS and "new=true" in INSTRUCTIONS
+    assert "never kiosk_knowledge" in INSTRUCTIONS
+    # Speech recognition writes "bán chạy" as "bán chay"/"bánh chay" (2026-11-11, 2026-11-14).
+    assert "bán chay" in INSTRUCTIONS
 
 
 # 2026-11-19 menu knowledge (docs/superpowers/specs/2026-11-19-menu-knowledge-design.md).

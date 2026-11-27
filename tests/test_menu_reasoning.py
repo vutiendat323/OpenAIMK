@@ -113,7 +113,7 @@ def test_backing_codex_has_entire_catalog_while_voice_delegates_without_copying_
             assert name in instructions
         assert '"id":"03d9fe8299"' in instructions
         assert '"price_vnd":58000' in instructions
-        voice = captured[1][1]
+        voice = next(params for method, params in captured if method == "thread/realtime/start")
         context = voice["initialItems"][0]["text"]
         assert "You do not know the menu" in context
         assert "hand every guest request to Codex" in context

@@ -355,3 +355,25 @@ def test_a_recent_unpaid_order_keeps_waiting(svc):
     make_old(svc, order, 10 * 60)
     svc.invoices.process_once(force=True)
     assert svc.invoice_status(token, order["id"])["state"] == "waiting"
+
+
+def test_an_unpaid_mismatch_is_checked_again_and_prints_once_it_matches(svc):
+    """The kiosk is between steps (Xu → VietQR switch, points settling): the stored order may
+    disagree with the merchant's for a moment. Unpaid, that is never a final failure."""
+    token, order, remote, printer, _ = setup(svc)
+    svc._save_order(order, payment_method="xu")  # the merchant still shows the VietQR
+    svc.invoices.process_once(force=True)
+    assert svc.invoice_status(token, order["id"])["state"] == "waiting"
+    svc._save_order(order, payment_method="vietqr")
+    complete(remote)
+    svc.invoices.process_once(force=True)
+    assert printer.holds == printer.releases == 1
+
+
+def test_a_paid_mismatch_stays_final(svc):
+    token, order, remote, printer, _ = setup(svc)
+    complete(remote)
+    remote["payment"]["amount"] = 1000  # paid, but not what the guest owed
+    svc.invoices.process_once(force=True)
+    assert svc.invoice_status(token, order["id"])["state"] == "failed"
+    assert printer.holds == 0

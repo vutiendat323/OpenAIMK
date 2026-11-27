@@ -226,6 +226,64 @@ def test_missing_qr_is_initiated_for_exact_merchant_reference_then_displayed(svc
     assert calls.count("/api/latest/payment/initiate/public") == 1
 
 
+def lost_initiate_answer(calls, qr_after_reads=1, initiate_status=None):
+    """Create without a QR; initiate's answer is lost (or rejected); the order shows the QR
+    on the `qr_after_reads`-th read (0: never)."""
+    reads = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/orders/public"):
+            return httpx.Response(200, json={"result": remote_order(payment=None)})
+        if request.url.path.endswith("/payment/initiate/public"):
+            if initiate_status:
+                return httpx.Response(initiate_status, text="rejected")
+            raise httpx.ReadTimeout("answer lost after the payment was made", request=request)
+        reads.append(1)
+        ready = qr_after_reads and len(reads) >= qr_after_reads
+        return httpx.Response(
+            200, json={"result": remote_order(**({} if ready else {"payment": None}))}
+        )
+
+    return handler
+
+
+def test_a_lost_initiate_answer_still_returns_the_qr_the_merchant_made(svc, monkeypatch):
+    """Live 2026-11-16 13:46: initiate answered after the 8 s limit, the screen showed the QR at
+    once, but the checkout said merchant_unreachable and Trend told the guest there was no QR."""
+    monkeypatch.setattr("trendcoffee.service.QR_RECHECK_SECONDS", 0)
+    calls = []
+    connect(svc, lost_initiate_answer(calls, qr_after_reads=2))
+    token, _, order = place(svc)
+    assert order["payment"]["qr_image"] == PNG and order["payment"]["status"] == "pending"
+    assert order["merchant"]["state"] == "created" and "error" not in order["merchant"]
+    assert calls.count(("POST", "/api/latest/payment/initiate/public")) == 1, "never re-initiated"
+    assert svc.payment(token, order["id"])["qr_image"] == PNG
+
+
+def test_a_lost_initiate_answer_without_a_qr_stays_a_failure_after_the_rechecks(svc, monkeypatch):
+    from trendcoffee.service import QR_RECHECKS
+
+    monkeypatch.setattr("trendcoffee.service.QR_RECHECK_SECONDS", 0)
+    calls = []
+    connect(svc, lost_initiate_answer(calls, qr_after_reads=0))
+    _, _, order = place(svc)
+    assert order["merchant"]["state"] == "review_required"
+    assert order["merchant"]["error"] == "merchant_unreachable"
+    assert not order["payment"]["qr_image"]
+    assert calls.count(("GET", "/api/latest/orders/merchant123")) == QR_RECHECKS
+    assert calls.count(("POST", "/api/latest/payment/initiate/public")) == 1
+
+
+def test_a_rejected_initiate_is_not_rechecked(svc, monkeypatch):
+    monkeypatch.setattr("trendcoffee.service.QR_RECHECK_SECONDS", 0)
+    calls = []
+    connect(svc, lost_initiate_answer(calls, initiate_status=400))
+    _, _, order = place(svc)
+    assert order["merchant"]["error"] == "merchant_rejected"
+    assert ("GET", "/api/latest/orders/merchant123") not in calls
+
+
 def test_slug_only_create_response_is_followed_before_payment_initiation(svc):
     calls = []
 

@@ -7,9 +7,9 @@ from farther away (spec 2026-11-18, docs/superpowers/specs/2026-11-18-kiosk-invi
 
 NEAR_M = 1.2
 FAR_M = 2.0
-DWELL_SECONDS = 1.0  # a face stays in the band this long before it is invited
-COOLDOWN_SECONDS = 60.0  # the kiosk invites at most once in this time
-REARM_SECONDS = 20.0  # after an invite, the band must be empty this long before the next one
+DWELL_SECONDS = 0.3  # a face stays in the band this long before it is invited
+COOLDOWN_SECONDS = 10.0  # the kiosk invites at most once in this time
+REARM_SECONDS = 10.0  # after an invite, the band must be empty this long before the next one
 FRESHNESS_SECONDS = 1.5  # an event older than this is not about the people there now
 REMEMBERED_TRACKS = 256
 

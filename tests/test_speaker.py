@@ -3,7 +3,7 @@
 import asyncio
 from array import array
 
-from trendcoffee.speaker import FRAME_BYTES, SpeakerPeer, SpeakerTrack
+from trendcoffee.speaker import FRAME_BYTES, FRAME_MS, SpeakerPeer, SpeakerTrack
 
 SILENCE = bytes(FRAME_BYTES)
 
@@ -151,6 +151,22 @@ def test_interruption_and_a_new_guest_drop_queued_speech():
     asyncio.run(run())
 
 
+def test_flush_drops_queued_speech_without_holding_the_next_reply():
+    """A guest turn while Trend is silent (2026-11-23 16:28: four short replies lost)."""
+
+    async def run():
+        events = []
+        track = SpeakerTrack(events.append)
+        track.push(b"".join(SPEECH[:10]))
+        track.flush()
+        assert track.buffered_ms() == 0 and not track.suspended
+        track.push(SPEECH[0])
+        assert track.buffered_ms() == FRAME_MS, "the next reply is kept"
+        track.stop()
+
+    asyncio.run(run())
+
+
 def test_the_track_sends_a_steady_contiguous_clock():
     async def run():
         clock = [100.0]
@@ -286,6 +302,9 @@ class FakeSpeaker:
 
     def interrupt(self):
         self.calls.append("interrupt")
+
+    def flush(self):
+        self.calls.append("flush")
 
     def buffered_ms(self):
         return self.queued_ms

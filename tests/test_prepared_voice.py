@@ -8,6 +8,11 @@ import pytest
 from trendcoffee.codex_voice import CodexVoice
 
 
+def starts(requests):
+    """Threads started (each also gets a thread/inject_items for its menu since 2026-11-23)."""
+    return sum(1 for request in requests if request[0] == "thread/start")
+
+
 @pytest.fixture
 def prepared_native(monkeypatch):
     from trendcoffee import native_peer
@@ -39,7 +44,7 @@ def prepared_native(monkeypatch):
 
     async def request(method, params):
         requests.append((method, params))
-        return {"thread": {"id": f"thread-{len(requests)}"}}
+        return {"thread": {"id": f"thread-{starts(requests)}"}}
 
     native.start, native.request = start, request
     return native, Peer, requests
@@ -67,7 +72,7 @@ def test_prepared_call_denies_tools_until_adopted_and_is_used_only_once(prepared
             thread = await native.create_thread([], callback, callback, catalog)
             assert not native.prepared_voice_ready
             await native.start_filtered_voice(thread)
-            assert thread == standby and Peer.starts == 1 and len(requests) == 1
+            assert thread == standby and Peer.starts == 1 and starts(requests) == 1
             await peer.on_event("thread/realtime/transcript/delta", {"delta": "new"})
             assert events[-1][1]["delta"] == "new"
             assert native.callbacks[thread] == (callback, callback)
@@ -118,7 +123,7 @@ def test_arriving_guest_joins_pending_handshake_instead_of_starting_a_second_cal
         try:
             await asyncio.sleep(1.1)
             assert not guest.done()
-            assert len(requests) == 1
+            assert starts(requests) == 1
             release.set()
             await warm
             thread = await guest

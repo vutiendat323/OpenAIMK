@@ -1,17 +1,23 @@
 """Trend Coffee's published guest checkout contract; never manufactures payment QR data."""
 
 import base64
+import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import Counter
-from datetime import datetime
-from urllib.parse import urlparse
+from datetime import datetime, timedelta
+from urllib.parse import quote, quote_plus, urlparse
 
 import httpx
 
-from .service import ServiceError, normalize, timestamp
+from .service import MIN_PAID_VND, ServiceError, normalize, timestamp
+
+# httpx logs every request URL at INFO: a code lookup's query carries the typed code and a member
+# lookup's the phone. Pinned so that no logging setup can ever print them (final review 2026-11-27).
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE = "https://trendcoffee.net/api/latest"
 BRANCH = "ba9355f797"
@@ -75,24 +81,171 @@ def order_description(order, *, legacy=False, old_wording=False, line_breaks=Fal
 # A hidden voucher on every order (user decision 2026-11-06): the shop's private voucher is
 # attached while usable and guests are not told. The merchant applies it only by slug (a real
 # probe: code "Testmon" was ignored, slug "2b155921ee" charged 31500 of 35000). The kiosk
-# accepts a merchant amount at most MAX_VOUCHER_PERCENT below the listed total, never above.
+# accepts a merchant amount exactly as the voucher's own percentage computes it (voucher first,
+# then points: spec 2026-11-27-kiosk-vouchers-design.md), never another amount.
 # 2026-11-12 (user): "TestAI" (10 %, 30 uses, until 2026-11-15) replaces "Testmon", which the
 # merchant reports inactive with no uses left.
 HIDDEN_VOUCHER_CODE = "TestAI"
+# The hidden voucher is never applied above this percentage; it is also the ceiling the old
+# payable rule accepts for orders stored before voucher_percent was recorded.
 MAX_VOUCHER_PERCENT = 10
 VOUCHER_CACHE_SECONDS = 60
+VOUCHER_CODE_CHARS = 50
+VOUCHER_PAYMENT_METHODS = {"vietqr": "bank-transfer", "xu": "point"}
+
+
+def voucher_discount(total, percent):
+    """`percent` % of `total` in whole đồng, or None when it is not a whole number: the kiosk
+    never rounds a money amount (an exact match with the merchant is the only safe check)."""
+    if type(total) is not int or type(percent) is not int:
+        return None
+    amount, rest = divmod(total * percent, 100)
+    return None if rest else amount
 
 
 class MerchantError(ServiceError):
-    def __init__(self, code, *, uncertain=False):
+    def __init__(self, code, *, uncertain=False, http_status=None, reason="", merchant_code=None):
         super().__init__(code, 502)
         self.uncertain = uncertain
+        self.http_status = http_status  # the merchant's HTTP status when it answered
+        self.reason = reason  # the merchant's own `message` ("Order not found"), "" when unknown
+        # The merchant's own numeric `statusCode` of a rejection (160205), None when it has none.
+        self.merchant_code = merchant_code
+
+
+# The merchant's payment codes for a Xu QR token (live 2026-11-27, kiosk camera QR design).
+XU_TOKEN_REFUSED = {160201, 160206, 160208}  # the token itself is not usable
+XU_NOT_OWNER = 160205  # the token belongs to another member than the order's owner
+XU_ALREADY_PAID = 160207
+XU_NOT_PAYABLE = {160209, 160210, 160211}  # the order cannot be paid in Xu now
+
+
+PHONE_PATTERN = re.compile(r"0[35789]\d{8}")
+
+
+def normalize_phone(text):
+    """A Vietnamese mobile number as 10 digits, or ServiceError("invalid_phone")."""
+    digits = re.sub(r"[\s.\-]", "", text) if isinstance(text, str) else ""
+    if digits.startswith("+84"):
+        digits = "0" + digits[3:]
+    elif digits.startswith("84") and len(digits) == 11:
+        digits = "0" + digits[2:]
+    if not PHONE_PATTERN.fullmatch(digits):
+        raise ServiceError("invalid_phone")
+    return digits
+
+
+# Nine or more digits in a row, with the separators a number is written with.
+LONG_NUMBER = re.compile(r"\+?\d(?:(?:%20|[\s.\-])?\d){8,}")
+
+
+def _masked(text):
+    """`text` on one line with every phone-like number hidden: the merchant echoes request
+    paths (with the query) and may name a member's number in its message."""
+    return LONG_NUMBER.sub("···", " ".join(text.split()))
+
+
+def _message(body):
+    """The merchant's own `message` from an error body, numbers hidden; "" when none."""
+    try:
+        message = json.loads(body).get("message")
+    except (ValueError, AttributeError):
+        return ""
+    return _masked(message)[:REJECTION_LOG_CHARS] if isinstance(message, str) else ""
+
+
+def _merchant_code(body):
+    """The merchant's numeric top-level `statusCode` of an error body, None when it has none."""
+    try:
+        code = json.loads(body).get("statusCode")
+    except (ValueError, AttributeError):
+        return None
+    return code if type(code) is int else None
 
 
 def from_environment():
     if os.environ.get("TREND_MERCHANT_ENABLED") != "1":
         return None
-    return MerchantClient(voucher_code=HIDDEN_VOUCHER_CODE)
+    phone = os.environ.get("TREND_MERCHANT_PHONE", "").strip()
+    password = os.environ.get("TREND_MERCHANT_PASSWORD", "")
+    staff = StaffLogin(phone, password) if phone and password else None
+    # TREND_HIDDEN_VOUCHER_CODE replaces the built-in code; set empty it turns the hidden voucher off.
+    code = os.environ.get("TREND_HIDDEN_VOUCHER_CODE", HIDDEN_VOUCHER_CODE).strip() or None
+    client = MerchantClient(voucher_code=code, staff=staff)
+    # TREND_GROUP_VOUCHERS=0 turns the members' group vouchers off (no eligible lookup) until a
+    # staff order with one is verified live (plan Task 0); typed codes and the hidden voucher stay.
+    client.group_vouchers_enabled = os.environ.get("TREND_GROUP_VOUCHERS", "1").strip() != "0"
+    return client
+
+
+STAFF_RENEW_SECONDS = 120  # a token this close to its expiry is renewed before use
+STAFF_RETRY_SECONDS = 60  # after a failed sign-in the public routes serve this long
+
+
+class StaffLogin:
+    """The kiosk's own merchant staff account ("NV kiosk", role WAITER; owner decision
+    2026-11-26). With it the kiosk places orders as that staff member (POST /orders,
+    owner/approvalBy = its slug) and initiates their payment through the staff route, because
+    /payment/initiate/public refuses a staff order. A failed sign-in falls back to the public
+    routes. The password and tokens are never logged; see docs/research/trendcoffee-system-api.md.
+    """
+
+    def __init__(self, phone, password):
+        self._phone, self._password = phone, password
+        self._token, self._expires, self.slug = None, 0.0, None
+        self._failed_at = -STAFF_RETRY_SECONDS
+        self._lock = threading.Lock()
+
+    def __repr__(self):
+        return f"StaffLogin(signed_in={self._token is not None}, slug={self.slug!r})"
+
+    def forget(self):
+        """Drop the token (the merchant refused it) and any wait after a failed sign-in."""
+        with self._lock:
+            self._token, self._failed_at = None, -STAFF_RETRY_SECONDS
+
+    def token(self, client):
+        """A valid access token, signing in when needed; None while signing in fails."""
+        with self._lock:
+            if self._token and time.time() < self._expires - STAFF_RENEW_SECONDS:
+                return self._token
+            self._token = None
+            if time.monotonic() - self._failed_at < STAFF_RETRY_SECONDS:
+                return None
+            try:
+                result = client._request(
+                    "POST",
+                    "/auth/login",
+                    {"phonenumber": self._phone, "password": self._password},
+                )
+                token = result["accessToken"]
+                if not isinstance(token, str) or not token:
+                    raise ValueError("no access token")
+                profile = client._request("GET", "/auth/profile", token=token)
+                slug = profile["slug"]
+                if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", slug):
+                    raise ValueError("no staff slug")
+            except (MerchantError, KeyError, TypeError, ValueError) as exc:
+                self._failed_at = time.monotonic()
+                logging.getLogger(__name__).warning(
+                    "Merchant staff sign-in failed at %s (%s); the public routes serve for %d s",
+                    time.strftime("%H:%M:%S"),
+                    getattr(exc, "code", type(exc).__name__),
+                    STAFF_RETRY_SECONDS,
+                )
+                return None
+            self._token, self._expires, self.slug = token, _token_expiry(token), slug
+            return token
+
+
+def _token_expiry(token):
+    """The JWT's `exp` claim; 50 minutes from now when it cannot be read (tokens live 1 h)."""
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return float(claims["exp"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return time.time() + 3000
 
 
 def table_key(label):
@@ -101,14 +254,194 @@ def table_key(label):
 
 
 INITIATE_TIMEOUT = 8  # seconds; payment initiation is the slow merchant step (1.5-4.2 s seen)
+# Live 2026-11-27: POST /voucher/validate took a median 1.79 s, up to 3.55 s (5 calls), close to
+# the 4 s default; a timeout at checkout means voucher_unverified and nothing placed.
+VOUCHER_VALIDATE_TIMEOUT = 8
 REJECTION_LOG_CHARS = 300  # of the merchant's error body kept in the log
+BEST_SELLER_CACHE_SECONDS = 600
+# A failed ranking is not asked again for this long: while the POS is slow, each "bán chạy"
+# question would wait for it again (final review 2026-11-26).
+BEST_SELLER_RETRY_SECONDS = 60
+SHOP_TIMEZONE = "Asia/Ho_Chi_Minh"
+SLUG_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 class MerchantClient:
-    def __init__(self, *, transport=None, voucher_code=None):
+    def __init__(self, *, transport=None, voucher_code=None, staff=None):
         self.transport = transport
         self.voucher_code = voucher_code  # the kiosk's own client sets HIDDEN_VOUCHER_CODE
         self._voucher = (None, -VOUCHER_CACHE_SECONDS)  # (offer, looked up at)
+        self.staff = staff  # StaffLogin, or None: public guest routes only
+        self._best_sellers = {}  # days -> (product ids, looked up at)
+        self._best_sellers_failed = {}  # days -> when the last lookup failed
+        self.group_vouchers_enabled = True  # from_environment reads TREND_GROUP_VOUCHERS
+
+    def _staff_request(self, method, path, data, timeout=4, empty_ok=False, secret=None):
+        """(True, answer) through a staff route, or (False, None) when not signed in, so the
+        caller takes the public route. `data` may be a function of the staff slug. A token the
+        merchant refuses (401: nothing was done) is renewed once and the call repeated."""
+        if self.staff is None:
+            return False, None
+        for attempt in (1, 2):
+            token = self.staff.token(self)
+            if token is None:
+                return False, None
+            body = data(self.staff.slug) if callable(data) else data
+            try:
+                return True, self._request(
+                    method,
+                    path,
+                    body,
+                    timeout=timeout,
+                    token=token,
+                    empty_ok=empty_ok,
+                    secret=secret,
+                )
+            except MerchantError as exc:
+                if exc.http_status != 401 or attempt == 2:
+                    raise
+                self.staff.forget()
+        return False, None
+
+    def staff_signed_in(self):
+        """True when the staff routes can be used now (signing in when needed); False with no
+        staff account or while a failed sign-in lets the public routes serve."""
+        return self.staff is not None and self.staff.token(self) is not None
+
+    def _staff_only(self, method, path, data=None, empty_ok=False, timeout=4, secret=None):
+        """The answer of a staff-only route; MerchantError("merchant_staff_required") when the
+        kiosk is not signed in (these routes have no public form)."""
+        signed, result = self._staff_request(
+            method, path, data, timeout=timeout, empty_ok=empty_ok, secret=secret
+        )
+        if not signed:
+            raise MerchantError("merchant_staff_required")
+        return result
+
+    @staticmethod
+    def _rows(result):
+        """The rows of a merchant list answer, paged ({"items": [...]}) or bare."""
+        if isinstance(result, dict):
+            result = result.get("items")
+        if not isinstance(result, list) or not all(isinstance(row, dict) for row in result):
+            raise MerchantError("merchant_invalid_response", uncertain=True)
+        return result
+
+    def find_member(self, phone):
+        """The member whose number is exactly `phone`, or None. The merchant's search matches
+        substrings, so other members it returns are dropped and never shown."""
+        phone = normalize_phone(phone)
+        rows = self._rows(
+            self._staff_only(
+                "GET", f"/user?role=CUSTOMER&phonenumber={phone}&page=1&size=20&hasPaging=true"
+            )
+        )
+        for row in rows:
+            if row.get("phonenumber") != phone:
+                continue
+            return self._member(row, "Thành viên ···" + phone[-3:])
+        return None
+
+    def find_member_by_slug(self, slug):
+        """The member whose slug is exactly `slug` (from their Trend-app QR), or None. The
+        merchant's search may match more, so other rows are dropped. The slug is the guest's
+        QR text: it is masked from the log and the error's reason."""
+        if not isinstance(slug, str) or not SLUG_PATTERN.fullmatch(slug):
+            raise ServiceError("invalid_member")
+        rows = self._rows(
+            self._staff_only(
+                "GET",
+                f"/user?role=CUSTOMER&slug={quote(slug, safe='')}&page=1&size=20&hasPaging=true",
+                secret=slug,
+            )
+        )
+        for row in rows:
+            if row.get("slug") == slug:
+                return self._member(row, "Thành viên")
+        return None
+
+    @staticmethod
+    def _member(row, fallback_label):
+        """The member dict (`slug`, `label`, `points`) of a merchant /user row."""
+        slug = row.get("slug")
+        if not isinstance(slug, str) or not SLUG_PATTERN.fullmatch(slug):
+            raise MerchantError("merchant_invalid_response", uncertain=True)
+        given = row.get("firstName")
+        words = given.split() if isinstance(given, str) else []
+        # A "name" with a digit may be a phone number typed as the name: never shown.
+        name = words[-1] if words and not any(c.isdigit() for c in words[-1]) else None
+        card = row.get("accumulatedPoint")
+        points = card.get("totalPoints") if isinstance(card, dict) else 0
+        return {
+            "slug": slug,
+            "label": name or fallback_label,
+            "points": points if type(points) is int and points > 0 else 0,
+        }
+
+    def usual_items(self, slug, catalog_ids, limit=3):
+        """The member's most ordered menu items (variant ids) over their last 20 orders."""
+        if not isinstance(slug, str) or not SLUG_PATTERN.fullmatch(slug):
+            raise ServiceError("invalid_member")
+        rows = self._rows(
+            self._staff_only(
+                "GET",
+                f"/orders?owner={slug}&page=1&size=20&hasPaging=true&order=DESC",
+                secret=slug,  # the slug of a member ID QR (find_member_by_slug)
+            )
+        )
+        count = Counter()
+        for row in rows:
+            for line in row.get("orderItems") or []:
+                variant = line.get("variant") if isinstance(line, dict) else None
+                ident = variant.get("slug") if isinstance(variant, dict) else variant
+                quantity = line.get("quantity") if isinstance(line, dict) else None
+                if ident in catalog_ids and type(quantity) is int and quantity > 0:
+                    count[ident] += quantity
+        return [ident for ident, _ in count.most_common(limit)]
+
+    def best_sellers(self, days=7):
+        """Product ids of the last `days` days, most sold first; cached for 10 minutes, and a
+        failure for a minute."""
+        cached, at = self._best_sellers.get(days, (None, 0))
+        if cached is not None and time.monotonic() - at < BEST_SELLER_CACHE_SECONDS:
+            return list(cached)
+        failed = self._best_sellers_failed.get(days)
+        if failed is not None and time.monotonic() - failed < BEST_SELLER_RETRY_SECONDS:
+            raise MerchantError("merchant_unreachable", uncertain=True)
+        from zoneinfo import ZoneInfo
+
+        today = datetime.now(ZoneInfo(SHOP_TIMEZONE)).date()
+        start = today - timedelta(days=days - 1)
+        try:
+            rows = self._rows(
+                self._staff_only(
+                    "GET",
+                    f"/product-analysis/top-sell/branch/{BRANCH}?type=day"
+                    f"&startDate={start.isoformat()}&endDate={today.isoformat()}"
+                    "&page=1&size=100&hasPaging=true",
+                )
+            )
+        except MerchantError:
+            self._best_sellers_failed[days] = time.monotonic()
+            raise
+        sold = Counter()
+        for row in rows:
+            product, quantity = row.get("product"), row.get("totalQuantity")
+            ident = product.get("slug") if isinstance(product, dict) else None
+            if isinstance(ident, str) and type(quantity) is int and quantity > 0:
+                sold[ident] += quantity
+        ranked = [ident for ident, _ in sold.most_common()]
+        self._best_sellers[days] = (ranked, time.monotonic())
+        return list(ranked)
+
+    def apply_points(self, order, points):
+        """Reserve `points` (1 point = 1 đ) on the merchant order; only before its QR exists."""
+        if type(points) is not int or points <= 0:
+            raise ServiceError("invalid_points")
+        slug = order["merchant"]["order_slug"]
+        self._staff_only(
+            "POST", f"/accumulated-point/order/{slug}/apply-points", {"pointsToUse": points}
+        )
 
     def _voucher_offer(self):
         if not self.voucher_code:
@@ -123,43 +456,188 @@ class MerchantClient:
         self._voucher = (offer if isinstance(offer, dict) else None, time.monotonic())
         return self._voucher[0]
 
-    def hidden_voucher(self, order):
-        """The hidden voucher's slug when it can apply to this order, else None."""
-        offer = self._voucher_offer()
+    def voucher_record(self, raw, *, total, item_ids, payment_method):
+        """What the kiosk may apply from the merchant's voucher `raw` for this cart, or None.
+        Only an active `percent_order` voucher with uses left, inside its dates, with the cart's
+        minimum met, the payment method and every drink allowed, and a whole-đồng discount.
+        The merchant's own validation still decides before an order is created."""
         try:
-            if (
-                not offer
-                or offer.get("code") != self.voucher_code
-                or offer.get("isActive") is not True
-                or offer.get("type") != "percent_order"
-                or not 0 < offer.get("value", 0) <= MAX_VOUCHER_PERCENT
-                or not offer.get("remainingUsage", 0) > 0
-                or not timestamp(offer["startDate"]) <= time.time() <= timestamp(offer["endDate"])
-                or offer.get("minOrderValue", 0) > order["total_vnd"]
-                or "bank-transfer"
-                not in {m.get("paymentMethod") for m in offer.get("voucherPaymentMethods", [])}
-            ):
-                return None
+            percent = raw.get("value")
+            slug = raw.get("slug")
+            methods = {m.get("paymentMethod") for m in raw.get("voucherPaymentMethods", [])}
             eligible = {
                 variant.get("slug")
-                for entry in offer.get("voucherProducts", [])
+                for entry in raw.get("voucherProducts", [])
                 for variant in (entry.get("product") or {}).get("variants", [])
             }
+            if (
+                raw.get("isActive") is not True
+                or raw.get("type") != "percent_order"
+                or type(percent) is not int
+                or not 0 < percent <= 100
+                or not raw.get("remainingUsage", 0) > 0
+                or not timestamp(raw["startDate"]) <= time.time() <= timestamp(raw["endDate"])
+                or raw.get("minOrderValue", 0) > total
+                or VOUCHER_PAYMENT_METHODS.get(payment_method) not in methods
+                or not item_ids <= eligible
+                or not isinstance(slug, str)
+                or not SLUG_PATTERN.fullmatch(slug)
+                or voucher_discount(total, percent) is None
+                or total - voucher_discount(total, percent) < MIN_PAID_VND
+            ):
+                return None
+            title, code = raw.get("title"), raw.get("code")
         except (AttributeError, KeyError, TypeError, ValueError):
             return None
-        if any(line["item_id"] not in eligible for line in order["lines"]):
-            return None
-        slug = offer.get("slug")
-        return (
-            slug if isinstance(slug, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", slug) else None
+        return {
+            "slug": slug,
+            "code": code if isinstance(code, str) else "",
+            "title": title if isinstance(title, str) else "",
+            "percent": percent,
+            "identity": raw.get("isVerificationIdentity") is True,
+            "methods": methods,
+        }
+
+    def voucher_by_code(self, code):
+        """The merchant's voucher for a typed `code`, or None when it has none. Private
+        vouchers answer here too; the caller validates before applying one."""
+        code = code.strip() if isinstance(code, str) else ""
+        if not code or len(code) > VOUCHER_CODE_CHARS:
+            raise ServiceError("invalid_voucher_code")
+        try:
+            raw = self._request(
+                "GET", "/voucher/specific/public?code=" + quote(code, safe=""), secret=code
+            )
+        except MerchantError as exc:
+            if exc.http_status == 400 and "not found" in exc.reason.lower():
+                return None
+            raise
+        if not isinstance(raw, dict):
+            raise MerchantError("merchant_invalid_response", uncertain=True)
+        return raw
+
+    @staticmethod
+    def _voucher_items(lines):
+        return [{"quantity": line["quantity"], "variant": line["item_id"]} for line in lines]
+
+    def group_vouchers(self, lines, member_slug, total):
+        """The vouchers the merchant lists for this member and cart (their group's), raw rows.
+        Private vouchers are never listed; a guest with no member gets none."""
+        if not isinstance(member_slug, str) or not SLUG_PATTERN.fullmatch(member_slug):
+            raise ServiceError("invalid_member")
+        return self._rows(
+            self._staff_only(
+                "POST",
+                "/voucher/order/eligible",
+                {
+                    "orderItems": self._voucher_items(lines),
+                    "branch": BRANCH,
+                    "user": member_slug,
+                    "minOrderValue": total,
+                    "page": 1,
+                    "size": 20,
+                    "hasPaging": True,
+                },
+                secret=member_slug,
+            )
         )
 
+    def validate_voucher(self, slug, member_slug, lines, secret=None):
+        """None when the merchant accepts the voucher for this member and cart (it uses no
+        voucher use); MerchantError("voucher_rejected") with the merchant's reason when it
+        refuses. A server fault or an expired sign-in stays what it is. A `secret` (the code the
+        guest typed) is hidden from the log and the reason, as for the code lookup, and so is the
+        member's slug."""
+        for value, error in ((slug, "invalid_voucher"), (member_slug, "invalid_member")):
+            if not isinstance(value, str) or not SLUG_PATTERN.fullmatch(value):
+                raise ServiceError(error)
+        try:
+            self._staff_only(
+                "POST",
+                "/voucher/validate",
+                {"voucher": slug, "user": member_slug, "orderItems": self._voucher_items(lines)},
+                empty_ok=True,
+                timeout=VOUCHER_VALIDATE_TIMEOUT,
+                secret=(member_slug, secret),
+            )
+        except MerchantError as exc:
+            status = exc.http_status
+            if status is not None and 400 <= status < 500 and status != 401:
+                raise MerchantError(
+                    "voucher_rejected", http_status=exc.http_status, reason=exc.reason
+                ) from None
+            raise
+
+    def hidden_voucher(self, order):
+        """{"slug", "percent", "methods"} of the hidden voucher when it can apply to this order,
+        else None. A voucher that verifies identity applies only to an order a member owns. The
+        methods (sorted) lock a placed order's payment switch as for a guest's voucher."""
+        offer = self._voucher_offer()
+        if not isinstance(offer, dict) or offer.get("code") != self.voucher_code:
+            return None
+        try:
+            found = self.voucher_record(
+                offer,
+                total=order["total_vnd"],
+                item_ids={line["item_id"] for line in order["lines"]},
+                payment_method=order.get("payment_method", "vietqr"),
+            )
+        except (KeyError, TypeError):
+            return None
+        if (
+            found is None
+            or found["percent"] > MAX_VOUCHER_PERCENT
+            or (found["identity"] and not (order.get("member") or {}).get("slug"))
+        ):
+            return None
+        methods = sorted(m for m in found["methods"] if isinstance(m, str))
+        return {"slug": found["slug"], "percent": found["percent"], "methods": methods}
+
     def payable(self, remote, order):
-        """What the guest pays: the listed total, or the merchant's total after our voucher."""
-        total = order["total_vnd"]
+        """What the guest pays. With a voucher of known percentage the merchant computes the
+        voucher first, then the points: the listed total less the voucher's exact discount less
+        the points, and nothing else is accepted. For orders stored before the percentage was
+        recorded: the listed total less the points, or the merchant's total after our voucher
+        (at most MAX_VOUCHER_PERCENT off). The merchant must hold the same points: after a
+        cancelled reservation its subtotal is back at the full price while the QR still asks the
+        reduced amount. A hidden voucher (never told to the guest) that the merchant ignores
+        leaves the listed price less the points, accepted when it is no more than the guest was
+        told (`payable_vnd`); a voucher the guest saw is never given up silently."""
+        points = order.get("points_used", 0)
+        merchant = order.get("merchant") or {}
         subtotal = remote.get("subtotal")
-        voucher = (order.get("merchant") or {}).get("voucher")
+        if (remote.get("accumulatedPointsToUse") or 0) != points:
+            raise MerchantError("merchant_order_mismatch")
+        voucher, percent = merchant.get("voucher"), merchant.get("voucher_percent")
+        if voucher and type(percent) is int:
+            listed = order["total_vnd"]
+            discount = voucher_discount(listed, percent)
+            applied = remote.get("voucher")
+            expected = None if discount is None else listed - discount - points
+            if (
+                expected is not None
+                and expected > 0
+                and isinstance(applied, dict)
+                and applied.get("slug") == voucher
+                and remote.get("originalSubtotal") == listed
+                and subtotal == expected
+            ):
+                return expected
+            told = order.get("payable_vnd")
+            if (
+                merchant.get("voucher_hidden") is True
+                and not applied
+                and remote.get("originalSubtotal", listed) == listed
+                and subtotal == listed - points
+                and type(told) is int
+                and 0 < subtotal <= told
+            ):
+                return subtotal
+            raise MerchantError("merchant_order_mismatch")
+        total = order["total_vnd"] - points
         if type(subtotal) is not int or subtotal == total or not voucher:
+            if points and type(subtotal) is int and subtotal != total:
+                raise MerchantError("merchant_order_mismatch")
             return total
         applied = remote.get("voucher")
         if (
@@ -171,34 +649,58 @@ class MerchantClient:
             raise MerchantError("merchant_order_mismatch")
         return subtotal
 
-    def _request(self, method, path, data=None, timeout=4):
+    def _request(self, method, path, data=None, timeout=4, token=None, empty_ok=False, secret=None):
+        """The merchant's `result`. With `empty_ok` a 2xx answer without one (voucher validate,
+        order delete) is None instead of merchant_invalid_response. A `secret` (a typed voucher
+        code, a member's slug, a Xu QR token, or a tuple of them) is hidden from the logged text
+        and the error's reason, in any form it is echoed."""
+        headers = {"Authorization": "Bearer " + token} if token else None
         try:
             with httpx.Client(
                 timeout=timeout, transport=self.transport, follow_redirects=False
             ) as client:
-                with client.stream(method, BASE + path, json=data) as response:
+                with client.stream(method, BASE + path, json=data, headers=headers) as response:
                     if not 200 <= response.status_code < 300:
                         # The merchant's own reason, cut short on one line (2026-11-12: two
                         # rejected orders kept only "merchant_rejected").
+                        values = (secret,) if isinstance(secret, str) else (secret or ())
+                        forms = {
+                            form
+                            for value in values
+                            if value
+                            for form in (value, quote(value, safe=""), quote_plus(value))
+                        }
+                        # Read past the cut so a secret straddling it is whole when hidden.
+                        want = REJECTION_LOG_CHARS + 3 * max((len(f) for f in forms), default=0)
                         head = b""
                         try:
                             for chunk in response.iter_bytes():
                                 head += chunk
-                                if len(head) >= REJECTION_LOG_CHARS:
+                                if len(head) >= want:
                                     break
                         except httpx.HTTPError:
                             pass  # the log must not turn a rejection into "unreachable"
-                        reason = " ".join(head.decode("utf-8", "replace").split())
+                        text = head.decode("utf-8", "replace")
+                        for form in sorted(forms, key=len, reverse=True):
+                            text = re.sub(re.escape(form), "···", text, flags=re.IGNORECASE)
+                        head = text.encode()
+                        # No phone reaches the log: the path loses its query and the body's
+                        # long numbers are masked, whatever the merchant echoes.
+                        reason = _masked(head.decode("utf-8", "replace"))
                         logging.getLogger(__name__).warning(
                             "Merchant %s %s rejected at %s with HTTP %d: %s",
                             method,
-                            path,
+                            path.split("?")[0],
                             time.strftime("%H:%M:%S"),
                             response.status_code,
                             reason[:REJECTION_LOG_CHARS],
                         )
                         raise MerchantError(
-                            "merchant_rejected", uncertain=response.status_code >= 500
+                            "merchant_rejected",
+                            uncertain=response.status_code >= 500,
+                            http_status=response.status_code,
+                            reason=_message(head),
+                            merchant_code=_merchant_code(head),
                         )
                     chunks, size = [], 0
                     for chunk in response.iter_bytes():
@@ -209,7 +711,11 @@ class MerchantClient:
                     import json
 
                     body = json.loads(b"".join(chunks))
-                    if not isinstance(body, dict) or "result" not in body:
+                    if not isinstance(body, dict):
+                        raise MerchantError("merchant_invalid_response", uncertain=True)
+                    if "result" not in body:
+                        if empty_ok:
+                            return None
                         raise MerchantError("merchant_invalid_response", uncertain=True)
                     return body["result"]
         except httpx.HTTPError:
@@ -287,31 +793,37 @@ class MerchantClient:
                 k != "size" or v != item.get("variant_name") for k, v in line["options"].items()
             ):
                 raise MerchantError("merchant_unsupported_options")
-        return self._request(
+        payload = {
+            "type": "take-out" if order["fulfillment"] == "takeaway" else "at-table",
+            "timeLeftTakeOut": 0,
+            "deliveryTo": "",
+            "deliveryPhone": "",
+            "table": table,
+            "branch": BRANCH,
+            "owner": "",
+            "approvalBy": "",
+            "orderItems": [
+                {
+                    "quantity": line["quantity"],
+                    "variant": line["item_id"],
+                    "promotion": None,
+                    "note": line.get("note", ""),
+                }
+                for line in order["lines"]
+            ],
+            "voucher": voucher,
+            "description": order_description(order),
+        }
+        # A member owns the order, so the points land on them (the owner cannot change after
+        # creation); the kiosk staff account still approves it. The public route has no owner.
+        member = (order.get("member") or {}).get("slug")
+        signed, remote = self._staff_request(
             "POST",
-            "/orders/public",
-            {
-                "type": "take-out" if order["fulfillment"] == "takeaway" else "at-table",
-                "timeLeftTakeOut": 0,
-                "deliveryTo": "",
-                "deliveryPhone": "",
-                "table": table,
-                "branch": BRANCH,
-                "owner": "",
-                "approvalBy": "",
-                "orderItems": [
-                    {
-                        "quantity": line["quantity"],
-                        "variant": line["item_id"],
-                        "promotion": None,
-                        "note": line.get("note", ""),
-                    }
-                    for line in order["lines"]
-                ],
-                "voucher": voucher,
-                "description": order_description(order),
-            },
+            "/orders",
+            lambda slug: {**payload, "owner": member or slug, "approvalBy": slug},
+            secret=member,  # a member's slug may come from their ID QR
         )
+        return remote if signed else self._request("POST", "/orders/public", payload)
 
     def reference(self, remote):
         slug = remote.get("slug") if isinstance(remote, dict) else None
@@ -366,17 +878,42 @@ class MerchantClient:
         return self._request("GET", "/orders/" + order["merchant"]["order_slug"])
 
     def initiate(self, order):
-        return self._request(
-            "POST",
-            "/payment/initiate/public",
-            {
-                "orderSlug": order["merchant"]["order_slug"],
-                "paymentMethod": "bank-transfer",
-            },
-            # 2026-11-06 and 2026-11-10: initiate answered in just over 4 s after creating the
-            # payment, so the 4 s limit left the guest without a QR (merchant_unreachable).
-            timeout=INITIATE_TIMEOUT,
+        body = {"orderSlug": order["merchant"]["order_slug"], "paymentMethod": "bank-transfer"}
+        if order.get("payment_method", "vietqr") == "xu":
+            # The merchant's QR for the guest's Xu wallet; no public route, so no fallback.
+            body = {**body, "paymentMethod": "point", "pointPaymentType": "qr"}
+            signed, result = self._staff_request(
+                "POST", "/payment/initiate", body, timeout=INITIATE_TIMEOUT
+            )
+            if not signed:
+                raise MerchantError("merchant_xu_unavailable")
+            return result
+        # 2026-11-06 and 2026-11-10: initiate answered in just over 4 s after creating the
+        # payment, so the 4 s limit left the guest without a QR (merchant_unreachable).
+        # The staff route pays staff and guest orders alike (live 2026-11-26).
+        signed, result = self._staff_request(
+            "POST", "/payment/initiate", body, timeout=INITIATE_TIMEOUT
         )
+        if signed:
+            return result
+        return self._request("POST", "/payment/initiate/public", body, timeout=INITIATE_TIMEOUT)
+
+    def initiate_xu_self(self, order, qr_token):
+        """Pay the order in Xu from the guest's own payment QR (`qr_token`, 64 characters): the
+        merchant debits the token's wallet when it belongs to the order's owner. Staff-only;
+        the token is masked from the log and the error's reason."""
+        body = {
+            "orderSlug": order["merchant"]["order_slug"],
+            "paymentMethod": "point",
+            "pointPaymentType": "self",
+            "qrToken": qr_token,
+        }
+        signed, result = self._staff_request(
+            "POST", "/payment/initiate", body, timeout=INITIATE_TIMEOUT, secret=qr_token
+        )
+        if not signed:
+            raise MerchantError("merchant_xu_unavailable")
+        return result
 
     def _image(self, value):
         if not isinstance(value, str) or not value or len(value) > 1_500_000:
@@ -471,7 +1008,8 @@ class MerchantClient:
         elif time.time() >= expires:
             result["status"] = "expired"
         elif payment.get("qrCode"):
-            if payment.get("amount") != amount or payment.get("paymentMethod") != "bank-transfer":
+            method = "point" if order.get("payment_method") == "xu" else "bank-transfer"
+            if payment.get("amount") != amount or payment.get("paymentMethod") != method:
                 raise MerchantError("merchant_payment_mismatch")
             result["qr_image"] = self._image(payment["qrCode"])
         return result

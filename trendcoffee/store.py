@@ -48,6 +48,17 @@ class Store:
                 CREATE UNIQUE INDEX IF NOT EXISTS print_merchant_order ON print_jobs(merchant_order_id);
                 CREATE INDEX IF NOT EXISTS order_sessions ON orders(session);
                 CREATE INDEX IF NOT EXISTS event_sessions ON events(session, id);
+                CREATE TABLE IF NOT EXISTS face_profiles (
+                    id TEXT PRIMARY KEY, name BLOB NOT NULL, consented_at REAL NOT NULL,
+                    last_seen REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS face_templates (
+                    profile TEXT NOT NULL REFERENCES face_profiles(id) ON DELETE CASCADE,
+                    created REAL NOT NULL, blob BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS face_orders (
+                    profile TEXT NOT NULL REFERENCES face_profiles(id) ON DELETE CASCADE,
+                    order_id TEXT NOT NULL, created REAL NOT NULL,
+                    PRIMARY KEY(profile, order_id));
+                CREATE INDEX IF NOT EXISTS face_template_profiles ON face_templates(profile);
             """)
 
     @contextmanager

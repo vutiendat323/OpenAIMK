@@ -17,6 +17,7 @@ STAFF = {"Authorization": "Bearer staff-test-secret"}
 def test_defaults_match_the_previous_fixed_boundaries():
     assert defaults() == {
         "presence_distance_m": 0.6,
+        "presence_stay_m": 1.0,
         "enter_seconds": 2.0,
         "leave_seconds": 3.0,
         "idle_seconds": 120.0,
@@ -25,9 +26,18 @@ def test_defaults_match_the_previous_fixed_boundaries():
     }
 
 
+def test_a_stored_file_from_before_the_stay_distance_keeps_its_values(tmp_path):
+    path = tmp_path / "kiosk-timing.json"
+    path.write_text(json.dumps({"presence_distance_m": 0.6, "leave_seconds": 2.0}))
+    values = KioskTiming(path).values
+    assert values["leave_seconds"] == 2.0 and values["presence_stay_m"] == 1.0
+
+
 def test_values_are_saved_and_survive_a_restart(tmp_path):
     path = tmp_path / "kiosk-timing.json"
     KioskTiming(path).update({"enter_seconds": 1.5, "idle_seconds": 90})
+    assert KioskTiming(path).update({"idle_seconds": 15})["values"]["idle_seconds"] == 15.0
+    KioskTiming(path).update({"idle_seconds": 90})
     reloaded = KioskTiming(path)
     assert reloaded.values["enter_seconds"] == 1.5
     assert reloaded.values["idle_seconds"] == 90
@@ -39,12 +49,16 @@ def test_values_are_saved_and_survive_a_restart(tmp_path):
     [
         {"enter_seconds": 0},
         {"idle_seconds": 10_000},
+        {"idle_seconds": 14.9},  # the shortest quiet before Trend asks is 15 s
         {"presence_distance_m": float("nan")},
         {"leave_seconds": True},
         {"leave_seconds": "3"},
         {"unknown": 1},
         {},
         {"warning_seconds": 300, "session_limit_seconds": 300},
+        {"presence_stay_m": 0.5},  # staying must not need a guest nearer than starting does
+        {"presence_distance_m": 1.2},
+        {"presence_stay_m": 3.5},
     ],
 )
 def test_out_of_range_or_unknown_values_are_rejected_and_nothing_is_saved(tmp_path, changes):
@@ -89,6 +103,15 @@ def test_anyone_can_read_but_only_staff_can_change(svc):
     assert extra.status_code in (400, 422)
 
 
+def test_staff_save_every_field_the_settings_screen_sends(svc):
+    # The screen sends all fields; one the API did not accept refused the whole save (2026-11-19).
+    client = TestClient(create_app(service=svc, staff_token="staff-test-secret"))
+    values = {**client.get("/api/kiosk/timing").json()["values"], "idle_seconds": 30.0}
+    saved = client.put("/api/kiosk/timing", json=values, headers=STAFF)
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/kiosk/timing").json()["values"] == values
+
+
 def test_changes_are_refused_when_no_staff_code_is_configured(svc):
     client = TestClient(create_app(service=svc, staff_token=""))
     response = client.put("/api/kiosk/timing", json={"enter_seconds": 1.0}, headers=STAFF)
@@ -105,10 +128,24 @@ def host_with(svc, tmp_path):
 def test_presence_limits_apply_between_guests_not_during_one(svc, tmp_path):
     host, timing, _ = host_with(svc, tmp_path)
     assert (host.policy.threshold, host.policy.enter_seconds) == (0.6, 2.0)
-    timing.update({"presence_distance_m": 0.9, "enter_seconds": 1.0, "leave_seconds": 5})
+    timing.update(
+        {
+            "presence_distance_m": 0.9,
+            "presence_stay_m": 1.3,
+            "enter_seconds": 1.0,
+            "leave_seconds": 5,
+        }
+    )
     assert host.apply_timing() is True
-    assert (host.policy.threshold, host.policy.enter_seconds, host.policy.leave_seconds) == (
+    policy = host.policy
+    assert (
+        policy.threshold,
+        policy.stay_threshold,
+        policy.enter_seconds,
+        policy.leave_seconds,
+    ) == (
         0.9,
+        1.3,
         1.0,
         5.0,
     )

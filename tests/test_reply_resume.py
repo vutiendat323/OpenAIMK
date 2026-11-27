@@ -46,8 +46,10 @@ def test_a_new_reply_after_a_quiet_guest_turn_plays_from_its_first_words(svc):
             {"role": "assistant", "text": "Dạ, em chào bạn ạ.", "turnId": "a1"},
         )
         await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})
-        assert speaker.suspended
-        assert not await plays(speaker, on_event), "no reply yet: nothing is played"
+        # 2026-11-23: a guest turn into silence holds nothing; the new reply's audio comes
+        # before its transcript (live 16:28: four short replies lost to the old hold).
+        assert not speaker.suspended
+        assert await plays(speaker, on_event), "audio before the first words is the new reply"
         await on_event(
             "thread/realtime/transcript/delta",
             {"role": "assistant", "delta": "Dạ, em ghi", "turnId": "assistant-3"},

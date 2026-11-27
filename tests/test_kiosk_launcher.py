@@ -234,3 +234,35 @@ def test_boot_id_reads_the_kernel_boot_id():
 
     value = kiosk.boot_id()
     assert value and value == kiosk.boot_id()
+
+
+def test_start_all_leaves_the_3d_avatar_off_and_it_starts_only_by_name(monkeypatch, tmp_path):
+    # User decision 2026-11-14: the kiosk uses the Pet only; the 3D avatar (port 8010, GPU) must
+    # not start with "start" (autostart, Kiosk Manager "all"), only when asked for by name.
+    from scripts import kiosk
+
+    started = []
+
+    class Child:
+        pid = 4242
+
+    monkeypatch.setattr(kiosk, "RUNTIME", tmp_path)
+    monkeypatch.setattr(kiosk, "record", lambda name: None)
+    monkeypatch.setattr(kiosk, "listening", lambda port: False)
+    monkeypatch.setattr(kiosk, "identity", lambda pid: "1")
+    monkeypatch.setattr(kiosk, "boot_id", lambda: "boot")
+    monkeypatch.setattr(kiosk.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(kiosk, "service_environment", lambda environ, path: {})
+    monkeypatch.setattr(
+        kiosk.subprocess, "Popen", lambda command, **kw: started.append(command) or Child()
+    )
+    monkeypatch.setattr(kiosk.os, "chdir", lambda path: None)
+    monkeypatch.setattr(sys, "argv", ["kiosk.py", "start"])
+    kiosk.main()
+    names = [n for n, (_, command) in kiosk.SERVICES.items() if command in started]
+    assert names == ["visual", "api"]
+
+    started.clear()
+    monkeypatch.setattr(sys, "argv", ["kiosk.py", "start", "--service", "avatar"])
+    kiosk.main()
+    assert started and started[0][:3] == kiosk.SERVICES["avatar"][1][:3]

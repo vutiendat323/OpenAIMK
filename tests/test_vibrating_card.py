@@ -1,4 +1,5 @@
-"""Every new order gets a pickup card 1-16, rotating (user decisions 2026-11-06).
+"""Every new order gets a pickup card 1-10, rotating (user decisions 2026-11-06; 16 cards until
+the user cut them to 10 on 2026-11-16).
 
 Staff make the card vibrate by hand; the kiosk only records which card goes with which
 order. Fixtures only: no merchant, payment or printer.
@@ -16,12 +17,12 @@ def order(svc, checkout_id="1", fulfillment="takeaway", table=None, token=None):
     return svc.checkout(token, [LINE], fulfillment, table, checkout_id=checkout_id)
 
 
-def test_cards_rotate_one_to_sixteen_across_takeaway_and_dine_in(svc):
+def test_cards_rotate_one_to_ten_across_takeaway_and_dine_in(svc):
     cards = [
         order(svc, fulfillment="at_table" if i % 2 else "takeaway", table="05")["vibrating_card"]
-        for i in range(17)
+        for i in range(11)
     ]
-    assert cards == [*range(1, 17), 1]
+    assert cards == [*range(1, 11), 1]
 
 
 def test_a_retried_checkout_keeps_its_card(svc):
@@ -173,10 +174,11 @@ def next_card_after(svc, *orders):
 
 
 def test_the_afternoon_of_2026_11_06_gives_unpaid_numbers_back(svc):
-    """Paid 3, 4 and 11; every other order's QR expired unpaid -> the next order gets 12."""
-    paid = {3, 4, 11}
-    orders = [merchant_order(card, paid=card in paid) for card in range(1, 13)]
-    assert next_card_after(svc, *orders) == 12
+    """As that afternoon, on 10 cards: paid 3, 4 and 8; every other order's QR expired unpaid ->
+    the next order gets 9."""
+    paid = {3, 4, 8}
+    orders = [merchant_order(card, paid=card in paid) for card in range(1, 11)]
+    assert next_card_after(svc, *orders) == 9
 
 
 def test_a_paid_order_moves_the_number_on(svc):
@@ -198,18 +200,25 @@ def test_an_order_still_waiting_for_its_qr_does_not_move_the_number_on(svc):
     assert next_card_after(svc, merchant_order(6, paid=True), creating) == 7
 
 
-def test_the_evening_of_2026_11_06_keeps_card_fourteen(svc):
-    """Paid 13; then 14 and 15 were given while 14's QR was still live -> the next is 14."""
+def test_the_evening_of_2026_11_06_keeps_the_live_card(svc):
+    """As that evening, on 10 cards: paid 7; then 8 and 9 were given while 8's QR was still live
+    -> the next is 8."""
     orders = [
-        merchant_order(13, paid=True),
-        merchant_order(14, expires_in=500),
-        merchant_order(15, expires_in=700),
+        merchant_order(7, paid=True),
+        merchant_order(8, expires_in=500),
+        merchant_order(9, expires_in=700),
     ]
-    assert next_card_after(svc, *orders) == 14
+    assert next_card_after(svc, *orders) == 8
 
 
-def test_after_card_sixteen_comes_one(svc):
-    assert next_card_after(svc, merchant_order(16, paid=True)) == 1
+def test_after_card_ten_comes_one(svc):
+    assert next_card_after(svc, merchant_order(10, paid=True)) == 1
+
+
+def test_a_card_from_the_sixteen_card_days_still_leads_to_a_card_from_one_to_ten(svc):
+    """Orders paid before 2026-11-16 can carry cards 11-16; the next card stays within 1-10."""
+    assert next_card_after(svc, merchant_order(14, paid=True)) == 5
+    assert next_card_after(svc, merchant_order(16, paid=True)) in range(1, 11)
 
 
 def test_orders_already_on_the_merchant_keep_validating_in_every_earlier_wording(svc):

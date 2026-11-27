@@ -10,8 +10,6 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-AI_ORDER_NOTICE = b"AI ORDER,QUY KHACH VUI LONG DOI 15\nNHAN MON TAI QUAY NHE"
-
 
 class CupsPrinter:
     def __init__(self, queue: str, width_dots: int = 576, *, run=None) -> None:
@@ -55,7 +53,6 @@ class CupsPrinter:
         payload = directory / "invoice.escpos"
         with payload.open("wb") as target:
             target.write(b"\x1b@")
-            target.write(b"\x1bE\x01" + AI_ORDER_NOTICE + b"\n\n\x1bE\x00")
             for page in pages:
                 with page.open("rb") as source:
                     if source.readline().strip() != b"P4":

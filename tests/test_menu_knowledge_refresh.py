@@ -212,3 +212,21 @@ def test_refresh_does_not_redraft_when_auto_draft_applies(tmp_path, rows):
     for _ in range(3):
         refresher.refresh(reviewed, auto, [americano], drafter_returning(DRAFT, calls), TODAY)
     assert calls == ["Americano"]
+
+
+def test_the_drafter_runs_in_its_own_codex_home(tmp_path, monkeypatch, rows):
+    """The kiosk home may hold the guest-service rules as AGENTS.md (2026-11-23); a draft must
+    not get them, so the drafter has a Codex home of its own."""
+    monkeypatch.setattr(refresher, "ROOT", tmp_path)
+    monkeypatch.setattr(refresher, "DRAFTER_HOME", tmp_path / ".runtime" / "codex-home-drafter")
+    seen = {}
+
+    def run(command, *, env, **kwargs):
+        seen["home"] = env["CODEX_HOME"]
+        out = Path(command[command.index("-o") + 1])
+        out.write_text(json.dumps(DRAFT), encoding="utf-8")
+
+    monkeypatch.setattr(refresher.subprocess, "run", run)
+    assert refresher.codex_drafter(rows[0]) == DRAFT
+    assert seen["home"] == str(tmp_path / ".runtime" / "codex-home-drafter")
+    assert not (tmp_path / ".runtime" / "codex-home").exists()

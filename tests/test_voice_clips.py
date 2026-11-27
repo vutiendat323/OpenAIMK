@@ -31,7 +31,7 @@ def test_rendered_clip_requires_the_complete_expected_sentence():
         [packet(bytes(960))],
         [packet(b"x")],
         [packet(), {**packet(), "sampleRate": 24000}],
-        [packet(b"\x00\x01" * 240000)],
+        [packet(b"\x00\x01" * 480001)],
     ],
 )
 def test_rendered_clip_rejects_empty_silent_or_inconsistent_audio(packets):
@@ -48,7 +48,7 @@ def test_preparation_does_not_reuse_an_oversized_existing_clip(tmp_path, monkeyp
     monkeypatch.setattr(prepare, "VOICE_CLIPS", tmp_path)
     directory = tmp_path / "maple"
     directory.mkdir()
-    pcm = b"\x00\x01" * 240000
+    pcm = b"\x00\x01" * 480001
     with wave.open(str(directory / "greeting.wav"), "wb") as target:
         target.setnchannels(1)
         target.setsampwidth(2)
@@ -108,7 +108,7 @@ def test_all_available_voices_have_verified_native_boundary_recordings():
                 assert 0.5 < source.getnframes() / source.getframerate() < 12
                 pcm = source.readframes(source.getnframes())
                 assert any(pcm)
-                assert len(base64.b64encode(pcm)) <= 600000
+                assert len(base64.b64encode(pcm)) <= 1280000
                 assert hashlib.sha256(pcm).hexdigest() == record["sha256"]
     for kind in REQUIRED_CLIPS:
         assert (
@@ -161,9 +161,8 @@ def test_a_spoken_clip_is_read_aloud_and_checked_against_its_text():
 def test_only_the_sentences_repeated_from_recordings_are_in_the_repeat_prompt():
     from scripts import prepare_voice_clips as prepare
 
-    assert prepare.SPOKEN == ("invite",) and set(prepare.SPOKEN) <= set(BOUNDARY_TEXT)
-    assert BOUNDARY_TEXT["invite"] not in prepare.REPEAT_SENTENCES
-    assert BOUNDARY_TEXT["greeting"] in prepare.REPEAT_SENTENCES
+    assert prepare.SPOKEN == ("greeting", "invite") and set(prepare.SPOKEN) <= set(BOUNDARY_TEXT)
+    assert prepare.REPEAT_SENTENCES == [BOUNDARY_TEXT["goodbye"]]
 
 
 def test_a_late_transcript_is_waited_for_and_an_empty_one_is_ignored(monkeypatch):

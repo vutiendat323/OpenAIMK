@@ -47,6 +47,7 @@ def page(table_app):
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             page.goto(table_app)
             page.get_by_role("button", name="Xem Cà phê sữa", exact=True).wait_for()
+            page.locator(".header-cart").click()
             yield page
         finally:
             browser.close()
@@ -55,6 +56,7 @@ def page(table_app):
 def test_touch_auto_selects_first_free_and_refreshes_after_switching_mode(page, tables):
     from playwright.sync_api import expect
 
+    page.keyboard.press("Control+Alt+s")
     page.get_by_role("combobox", name="Tại quán", exact=True).click()
     table_select = page.locator("#table-label")
     expect(page.locator(".cart-table-trigger")).to_have_count(0)
@@ -85,11 +87,49 @@ def test_touch_auto_selects_first_free_and_refreshes_after_switching_mode(page, 
     expect(page.get_by_role("alert")).to_contain_text("chưa có bàn trống")
 
 
+def test_table_picker_follows_staff_shortcut_without_blocking_auto_selection(page):
+    from playwright.sync_api import expect
+
+    dine_in = page.get_by_role("button", name="Tại quán", exact=True)
+    dine_in.click()
+    expect(dine_in).to_have_attribute("aria-pressed", "true")
+    expect(dine_in).to_have_attribute("aria-description", "Bàn 7")
+    expect(page.get_by_role("listbox")).to_have_count(0)
+    # Keyboard activation must also select dine-in without exposing the picker.
+    dine_in.press("ArrowDown")
+    expect(page.get_by_role("listbox")).to_have_count(0)
+
+    page.keyboard.press("Control+Alt+s")
+    picker = page.get_by_role("combobox", name="Tại quán", exact=True)
+    picker.click()
+    expect(page.get_by_role("listbox")).to_be_visible()
+    page.get_by_role("option", name="Bàn 5 - Bàn trống").click()
+    expect(picker).to_have_attribute("aria-description", "Bàn 5")
+    picker.click()
+    page.keyboard.press("Control+Alt+s")
+    expect(page.get_by_role("listbox")).to_have_count(0)
+    expect(dine_in).to_have_attribute("aria-description", "Bàn 5")
+    dine_in.click()
+    expect(page.get_by_role("listbox")).to_have_count(0)
+    expect(dine_in).to_have_attribute("aria-description", "Bàn 5")
+
+    page.keyboard.press("Control+Alt+s")
+    expect(page.get_by_role("listbox")).to_have_count(0)
+    page.reload()
+    page.locator(".header-cart").click()
+    page.get_by_role("button", name="Tại quán", exact=True).click()
+    expect(page.get_by_role("button", name="Tại quán", exact=True)).to_have_attribute(
+        "aria-description", "Bàn 7"
+    )
+    expect(page.get_by_role("listbox")).to_have_count(0)
+
+
 @pytest.mark.parametrize("later", ["takeaway", "next_guest"])
 def test_delayed_table_read_does_not_override_newer_customer_choice(page, later):
     from playwright.sync_api import expect
 
     page.clock.install()
+    page.keyboard.press("Control+Alt+s")
     held = []
     page.route("**/api/tables", lambda route: held.append(route))
     with page.expect_request("**/api/tables"):

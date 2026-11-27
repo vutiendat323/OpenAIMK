@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from pathlib import Path
 
 from trendcoffee.av_transport import accepted_pcm
 from trendcoffee.codex_voice import CodexVoice
@@ -65,11 +66,26 @@ def test_native_voice_uses_filtered_pcm_transport():
     asyncio.run(run())
 
 
-def test_mcp_overrides_are_dotted_keys_not_quoted_literal_names():
-    native = CodexVoice(".")
-    overrides = [arg for arg in native.argv() if arg.startswith("mcp_servers.")]
-    assert overrides
+def test_mcp_overrides_are_dotted_keys_not_quoted_literal_names(tmp_path):
+    home = tmp_path / ".runtime" / "codex-home"
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text('[mcp_servers.some-server]\ncommand = "x"\n')
+    overrides = [arg for arg in CodexVoice(tmp_path).argv() if arg.startswith("mcp_servers.")]
+    assert overrides == ["mcp_servers.some-server.enabled=false"]
     assert all('"' not in arg for arg in overrides)
+
+
+def test_the_app_server_disables_only_mcp_servers_its_own_home_defines(tmp_path, monkeypatch):
+    """2026-11-14: with the kiosk CODEX_HOME, `mcp_servers.codegraph.enabled=false` for a server
+    defined only in the owner's config made the app-server exit ("invalid transport"). The project
+    .codex/config.toml is not loaded either: the kiosk home does not trust the project."""
+    owner = tmp_path / "owner-codex"
+    owner.mkdir()
+    (owner / "config.toml").write_text('[mcp_servers.codegraph]\ncommand = "x"\n')
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('[mcp_servers.trendcoffee]\ncommand = "x"\n')
+    monkeypatch.setenv("CODEX_HOME", str(owner))
+    assert not [arg for arg in CodexVoice(tmp_path).argv() if arg.startswith("mcp_servers.")]
 
 
 def test_the_app_server_is_not_started_with_the_removed_realtime_conversation_flag():
@@ -220,3 +236,21 @@ def test_fusion_begin_waits_for_matching_worker_session_ready():
             await asyncio.gather(begin, reader, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_the_app_server_uses_a_kiosk_codex_home_without_the_owners_agents_md(tmp_path, monkeypatch):
+    """2026-11-14: the owner's ~/.codex/AGENTS.md (coding instructions) reached every guest thread;
+    project_doc_max_bytes=0 only limits project files. The kiosk's own CODEX_HOME shares the login
+    (auth.json link) and nothing else."""
+    owner = tmp_path / "owner-codex"
+    owner.mkdir()
+    (owner / "auth.json").write_text("{}")
+    (owner / "AGENTS.md").write_text("coding rules")
+    monkeypatch.setenv("CODEX_HOME", str(owner))
+    env = CodexVoice(tmp_path).environment()
+    home = Path(env["CODEX_HOME"])
+    assert home == tmp_path / ".runtime" / "codex-home"
+    assert not (home / "AGENTS.md").exists()
+    assert (home / "auth.json").resolve() == (owner / "auth.json").resolve()
+    # Running twice keeps the link.
+    assert Path(CodexVoice(tmp_path).environment()["CODEX_HOME"]) == home

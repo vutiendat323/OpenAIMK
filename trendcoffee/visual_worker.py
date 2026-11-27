@@ -64,6 +64,17 @@ def run_local_camera(state, cfg, router, open_source, tune=tune_camera):
             capture.release()
 
 
+def asd_tensorrt_cache(environ, root):
+    """Light-ASD's TensorRT engine directory, or "" (CUDA EP) when `TREND_ASD_TENSORRT=0`.
+
+    2026-11-21: 3.5 ms per ASD window on TensorRT fp32 against 8.8 ms on the CUDA EP, same labeled
+    scores (output/asd-tensorrt-2026-11-21/). Without TensorRT, Visual warns and uses the CUDA EP.
+    """
+    if environ.get("TREND_ASD_TENSORRT", "").strip() == "0":
+        return ""
+    return str(root / ".runtime/models/light_asd_trt")
+
+
 def capture_buffer(environ):
     """The operator's ASD capture (`VISION_ASD_CAPTURE_DIR`, staff only; off by default).
 
@@ -80,9 +91,11 @@ def capture_buffer(environ):
 
 def main():
     from Visual.application.camera_router import CameraRouter
+    from Visual.application.read_qr import QrScan
     from Visual.application.state import SharedState
     from Visual.config import Config
     from Visual.infrastructure.camera import open_camera
+    from Visual.infrastructure.qr.zxing_reader import ZxingQrReader
     from Visual.main import build_models, start_workers
     from Visual.presentation.ws_server import VisionWSServer
 
@@ -92,6 +105,7 @@ def main():
         ws_port=9877,
         asd_provider="light_asd",
         asd_model_path=str(root / ".runtime/models/light_asd.onnx"),
+        asd_tensorrt_cache=asd_tensorrt_cache(os.environ, root),
         # Lip sync beside ASD (2026-11-11); TREND_LIP_SYNC=0 turns it off. Optional: without the
         # weights Visual starts without it.
         sync_provider="none" if os.environ.get("TREND_LIP_SYNC", "").strip() == "0" else "syncnet",
@@ -121,7 +135,14 @@ def main():
         steady_frames=cfg.remote_camera_steady_frames,
         prefer_local=True,
     )
-    server = VisionWSServer(state, host="127.0.0.1", port=9877, cfg=cfg, router=router)
+    server = VisionWSServer(
+        state,
+        host="127.0.0.1",
+        port=9877,
+        cfg=cfg,
+        router=router,
+        qr=QrScan(ZxingQrReader()),
+    )
     server.start()
 
     def stop(*_):

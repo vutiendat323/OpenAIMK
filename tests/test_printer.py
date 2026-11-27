@@ -73,8 +73,6 @@ def test_raster_preserves_every_page_and_trims_only_blank_tail(tmp_path):
     header = b"\x1dv0\x00" + struct.pack("<HH", 1, 1)
     data = result.read_bytes()
     prefix, raster = data.split(header, 1)
-    notice = b"AI ORDER,QUY KHACH VUI LONG DOI 15 NHAN MON TAI QUAY NHE"
-    assert notice in b" ".join(prefix.split())
-    assert data.count(b"AI ORDER,") == 1  # one notice per receipt, including multi-page PDFs
-    assert prefix.startswith(b"\x1b@")
+    assert prefix == b"\x1b@"  # only the printer reset: no added line above the invoice
+    assert b"AI ORDER" not in data
     assert raster == b"\xff" + header + b"\x80\n\n\n\x1dV\x00"

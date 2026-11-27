@@ -61,6 +61,42 @@ def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
     assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"
 
 
+def test_a_thread_with_a_menu_gives_the_voice_the_item_names_guests_say():
+    """2026-11-14 A/B (output/asr-eval-2026-11-14, 59 synthetic order clips, same WebRTC path):
+    the menu's names in the initial item raised item words heard from 57 to 59 and whole
+    sentences from 53 to 57 ("coffee chanh" -> "Coffee Trend", "trà lộ nhãn" -> "trà lựu nhãn");
+    40 of 40 requests were still handed to Codex with and without them."""
+
+    async def run():
+        voice = CodexVoice(".")
+        sent = []
+
+        async def request(method, params, **kwargs):
+            sent.append((method, params))
+            if method == "thread/start":
+                return {"thread": {"id": "fixture"}}
+            voice.started["fixture"].set_result({})
+            return {}
+
+        async def start():
+            return None
+
+        voice.request = request
+        voice.start = start
+        catalog = [
+            {"id": "1", "name": "Cam tươi.", "category": "sinh tố", "price_vnd": 1},
+            {"id": "2", "name": "Bánh lạnh ", "category": "món bánh", "price_vnd": 1},
+        ]
+        await voice._create_thread([], None, None, catalog)
+        await voice.start_audio("fixture")
+        text = sent[-1][1]["initialItems"][0]["text"]
+        assert text.startswith(VOICE_CONTEXT)
+        assert "Bánh lạnh, Cam tươi." in text, "names trimmed, sorted"
+        assert "món bán chạy" in text and "món mới" in text
+
+    asyncio.run(run())
+
+
 def test_warm_thread_not_reused_after_knowledge_change():
     """A thread prepared before a knowledge edit is never handed to a guest (2026-11-19)."""
 
