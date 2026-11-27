@@ -2573,6 +2573,23 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
 - Updated the table browser fixture to open the currently collapsed cart sidebar before
   accessing fulfillment controls.
 
+## Checkout processing screen inside the sidebar — 2026-11-13
+
+- Touch checkout opens the sidebar immediately and replaces its contents with the requested
+  KFC-style wait message and red/grey spinner. The menu and footer keep their normal opacity;
+  controls cannot change the submitted cart or start a duplicate checkout while waiting.
+- `InteractionHost._tool` emits `checkout` pending events only for actual submission, after
+  the `hold=true` branch. Agent checkout opens the same wait screen, even from a closed
+  sidebar. The order event arrives before pending clears; failures restore the cart and
+  show a translated error. Guest changes still clear pending state.
+- Built frontend assets; 80 frontend tests passed. Nine new browser scenarios cover touch
+  HTTP, agent and touch during voice, desktop/mobile, success and failure. The table,
+  merchant QR and checkout regression run passed 44 tests; runtime/checkout backend run
+  passed 61 tests (overlapping coverage). Scoped lint, formatting and diff checks passed.
+  Browser/merchant tests use isolated fixtures, with no real orders, payments or printing.
+- Screenshots: `output/checkout-processing-2026-11-13/{desktop,mobile}.png`.
+- Applied by restarting only the managed API after checking no guest session was active:
+  PID 698203, health `ok`, merchant API connected. Existing pages need reloading for the UI.
 
 ## Voice gate: Visual console, lip-sync window, VAD onset trace, shared TSE thread — 2026-11-13
 
@@ -2611,6 +2628,41 @@ Scripts: `output/voice-trace-2026-11-10/` (`rollout_timeline.py START END` print
   playback (its echo, now left out by `scripts/voice_gate_trace.py`); of the 11 while Trend was silent one missed ~80 ms
   (19:11:23.82, a -22.5 dBFS packet at VAD 0.03). Root suite 863 passed; API restarted (PID 106042).
 
+## Assistant status and 10% promotion badge — 2026-11-14
+
+- Moved the assistant's status indicator to the right. Added a lime circular badge with bold italic
+  white lettering inspired by the supplied reference: VI "GIẢM GIÁ 10%", EN "10% OFF". The shared
+  assistant component covers Pet and Avatar 3D, with responsive sizes for fullscreen and menu layouts.
+- Built frontend assets; no API restart needed. Frontend suite: 80 passed; typecheck, lint, scoped
+  Prettier and whitespace checks passed. Browser layout checks passed 12 combinations (VI/EN,
+  menu/fullscreen, desktop/phone/landscape); fullscreen checks applied the idle layout class without
+  opening a microphone or voice session. The built page at port 8080 also passed an Avatar 3D smoke
+  check with no page errors. Browser probes mocked session/voice endpoints and performed no checkout.
+- Screenshots and geometry: `output/assistant-promotion-2026-11-14/`. Existing pages need reloading.
+- Placement corrected from the user's corner screenshots: the badge sits in the upper-left
+  of the assistant panel; the microphone status remains upper-right, in both layout modes.
+
+## Paid confirmation: no table number, always remind card/counter pickup — 2026-11-14
+
+- User decision: a paid dine-in reply may say "tại bàn" but never its number/label. Every verified-paid
+  reply ends with "Quý khách lấy thẻ và nhận nước tại quầy bên trong giúp nhé." The confirmation
+  remains natural; the complete two-sentence reply may use about 40 words. Pending QR speech is unchanged.
+- `paid_summary` leaves table labels out of automatic/fallback voice context without changing order
+  data. `INSTRUCTIONS` applies the rule to both notices and payment questions; `paid_turn` follows it.
+  `VOICE_CONTEXT` includes the exact reminder: an earlier real native test paraphrased its ending as
+  "giúp em nhé ạ" when told only to keep it verbatim. Final context: 137 words; main instructions: 1,299.
+- Tests first: three table-label cases failed before the change, then passed. Focused voice/checkout
+  suite: 53 passed; final voice-context/paid tests: 20 passed. Non-browser regression: 865 passed,
+  9 skipped, 1 xfailed, 13 existing collection errors (root environment lacks avatar ML dependencies).
+  Scoped Ruff lint/format and whitespace checks passed.
+- Real Codex fixture evaluation: before, both paid scenarios read a table number and omitted pickup;
+  after, all four scenarios passed (automatic dine-in, asked dine-in, takeaway, pending QR). Native
+  WebRTC fixture on the final context spoke the reminder verbatim, with no table number (407 audio
+  chunks). No real merchant order, payment, printer job or microphone capture was used.
+- Applied by restarting only the owned API with no guest active: PID 77956; health ok, merchant API
+  connected, native voice catalog 23 voices. Visual PID 2634 and avatar PID 2789 stayed running.
+  Evidence: `output/paid-pickup-2026-11-14/`.
+
 ## Stage 0 result: TIGER separate-then-select — NO-GO (2026-11-14)
 
 Plan `docs/superpowers/plans/2026-11-14-stage0-separate-then-select.md`; harness and outputs in
@@ -2643,6 +2695,90 @@ No configuration met all four (VERDICT: NO-GO).
 - What would have to change for a retry: a real overlap detector (e.g. a separator that reports
   who speaks when, such as pyannote PixIT, gated), a stronger lip cue for same-voice talkers, and
   a separator several times faster. Evidence limits: one speaker, synthetic other voices.
+
+## Best sellers/new items, sound-alike menu names, kiosk Codex home — 2026-11-14
+
+- Trace (Codex rollouts 2026-11-10..14, `~/.codex/archived_sessions/`): "món bán chạy" and "các món
+  mới" got "chưa có thông tin" on 11-14 although the menu carries `is_top_sell`/`is_new` (4 best
+  sellers, 1 new). `compact_catalog` never sent the marks and `125553a` (11-13) dropped them from
+  `kiosk_menu` results too; on 11-10/11 Codex still saw them and answered correctly. Codex also
+  asked `kiosk_knowledge`, which has no marks.
+- Speech recognition swaps Vietnamese finals and the vowel after k/c: "cam tươi" → "kem tươi",
+  "bánh lạnh" → "bánh lạt"/"bán lạnh", "trà bắc" → "trà bắp", "bán chạy" → "bán chay"/"bánh chay".
+  `match_menu` found nothing for these, so Trend refused the drink (5 times in a row for "bánh lạt")
+  or picked an unrelated one (11-11 19:35: Affogato ordered three times for "kem tươi").
+- Fix: the snapshot marks `top_sell`/`new` and `menu_for_codex` keeps `is_top_sell`/`is_new`, both
+  only where set. `INSTRUCTIONS` answers best sellers and new items from those marks, never
+  `kiosk_knowledge`, and reads "bán chay"/"bánh chay" as "bán chạy" (the menu has no vegetarian
+  data); the preference example "kem tươi" was replaced. `menu_matching._sound` compares words by
+  sound (k→c; nh/ng/n/m and ch/c/t/p finals grouped); a sound-alike is only a suggestion, never a
+  resolved ID. On the live menu plus fixture, 47 of 50 common queries match exactly as before; only
+  "kem tươi", "bánh lạt", "bán lạnh" changed (now suggest Cam tươi / Bánh lạnh). Main instructions:
+  1,336 words (budget test now < 1340).
+- The owner's `~/.codex/AGENTS.md` (coding instructions) reached every guest thread as
+  `instructionSources`; Codex has no setting to skip it. The app-server now runs with
+  `CODEX_HOME=.runtime/codex-home`, which links the owner's `auth.json` and holds nothing else; guest
+  rollouts are now in `.runtime/codex-home/sessions/`. That home does not trust the project, so no
+  MCP server, hook or skill loads; `argv` disables only MCP servers that home defines (an override
+  for an undefined server stopped the app-server with "invalid transport"). Real check:
+  `instructionSources: []`, a turn answered, auth link kept.
+- Tests first (11 new cases failed, then passed). Non-browser regression: 877 passed, 9 skipped,
+  1 xfailed, 13 existing collection errors. Ruff lint/format passed.
+- Applied by restarting only the owned API: PID 604462; health ok, merchant API connected,
+  `/api/menu` returns the 4 best sellers, native voice catalog 23 voices. Its app-server
+  (PID 604857) runs with `CODEX_HOME=.runtime/codex-home`. Visual PID 2634 stayed running.
+
+## Live best-seller test: nothing shown — a missed promise and one slow Codex turn — 2026-11-14
+
+- Rollouts in `.runtime/codex-home/sessions/` (Katana test after the fix above): "món mới" showed
+  Nước ép các loại (21:23:33), and Codex chose the 4 best sellers by their marks (21:20:57). Nothing
+  reached the screen for two other reasons:
+  - 21:19:54-21:20:57: after `kiosk_menu(["coffee chen","chen"])` the same Codex turn took 63 s to
+    sample its next step. The voice's hand-offs ("cà phê sương muối", "món bán chạy" twice) and the
+    kiosk's two promise takeovers (21:20:24, 21:20:53) queued behind it; Codex called `kiosk_menu`
+    with the best sellers at 21:20:57, and the browser closed the session at 21:20:58. Over 495
+    tool-result → next-step samples on 11-13/14: median 1.8 s, p99 4.7 s, one above 15 s (this
+    one). Codex's own logs show no error or retry; no kiosk change.
+  - 21:24:00: "Mình xem món bán chạy của quán đi" got "Dạ, em hỏi lại món bán chạy của quán giúp
+    mình ạ." with no hand-off, and `promises` did not match it, so no takeover ran.
+- Fix: `claim_guard.PROMISE` also matches "mình/em hỏi lại" (not after "cho"), "tiếp nhận",
+  "cập nhật lại", "tìm giúp", "hỏi giúp". Test first (failed, then passed); "cho em hỏi lại…",
+  "em tìm thấy…" and "em đã cập nhật lại…" stay non-promises. Non-browser regression: 878 passed,
+  9 skipped, 1 xfailed, 13 existing collection errors; Ruff passed. Applied by restarting only the
+  owned API: PID 827734, health ok, merchant API connected, 23 voices; Visual PID 2634 kept.
+
+## Hearing guest words: menu names in the voice context (A/B), gate onset loss measured — 2026-11-14
+
+- Codex's `thread/realtime/start` has no transcription setting (schema 0.167.2: no language, prompt
+  or model for input transcription), so two things were measured. Guest speech is never recorded;
+  `scripts/asr_context_eval.py` has the realtime voice read 20 order sentences word for word in 3
+  voices (`appendText` developer "Say exactly…"; `appendSpeech` was answered as guest speech) and
+  feeds each 16 kHz clip through the kiosk's WebRTC path. 59 clips scored (`maple 17` held the
+  previous sentence's audio). Empty transcripts at the end of a session were harness failures: all
+  29 re-ran with text. Evidence: `output/asr-eval-2026-11-14/` (`report.json`, `results.json`).
+
+  | condition | whole sentence | item words | item words, no tone marks | first word |
+  |---|---|---|---|---|
+  | A production context | 53 | 55 | 57 | 58 |
+  | B + menu names | 57 | 59 | 59 | 57 |
+  | C first 80 ms silenced | 52 | 53 | 57 | 59 |
+  | D first 160 ms silenced | 16 | 52 | 54 | 17 |
+
+  B fixed "coffee chanh" → "Coffee Trend" (live 21:19 "coffee jelly", then "không phải jelly mà là
+  chen" was almost certainly Coffee Trend) and "trà lộ nhãn" → "trà lựu nhãn". Delegation check, 40
+  clips each: A and B both handed 40/40 to Codex. D reproduces the live "Toán giúp mình" and drops
+  quantities ("Hai yaourt…" → "Yaourt…", "Cho mình một cam tươi" → "Mười một cam tươi"); 80 ms is
+  harmless.
+- Live gate logs (`scripts/voice_gate_trace.py`): both live "Toán…" turns (09:55:54, 13:01:55) had
+  the word start silenced 160-320 ms before the VAD onset (VAD 0.04-0.24, -24 to -18 dBFS). The
+  "bánh chay", "kem tươi" and "coffee jelly" turns were kept 100 % by the gate: recognition, not
+  the gate. The Katana session at 21:18 was ~8 dB hotter than the others (speech p50 -12.6 dBFS,
+  max -5.0 RMS), likely clipping; the logs keep no peak level.
+- Applied (B): `codex_voice.voice_context(catalog)` appends the menu's names (trimmed, sorted) and
+  the request words to VOICE_CONTEXT in each thread's initial item; a thread without a catalog keeps
+  VOICE_CONTEXT. Test first (failed, then passed). Non-browser regression: 879 passed, 9 skipped,
+  1 xfailed, 13 existing collection errors; Ruff passed. Not live until the API restarts.
+- Not changed: the gate's onset handling (a user decision on the gate rules is needed).
 
 ## Voice gate: word start before the VAD onset is sent with its utterance — 2026-11-16
 
@@ -2753,6 +2889,246 @@ No configuration met all four (VERDICT: NO-GO).
   guest smiles or nods. Rollback: `TREND_TSE=bsrnn` in `.runtime/kiosk.env` and restart the API (separator only), or revert merge 13cd7d1.
   No two-person capture.
 
+## Pickup cards: 10 instead of 16 — 2026-11-16
+
+- User request: cut the pickup cards from 16 to 10. `CARD_COUNT = 10` in `trendcoffee/service.py`
+  and `frontend/src/vibratingCard.ts`; `docs/workflows/kiosk-project-rules.md` updated. Cards still
+  advance only past a paid order. An order paid earlier with card 11-16 leads to a card in 1-10
+  (14 -> 5).
+- Tests first: the rotation, "after the last card comes 1" and the 11-16 transition cases failed,
+  then passed; the 2026-11-06 afternoon/evening cases were rewritten on 10 cards. Root: 887
+  passed, the same 2 expired-fixture failures as above; frontend 81 tests, lint, typecheck,
+  Prettier passed. Frontend rebuilt (`index-iXeIoxGl.js`).
+- Restart: `kiosk.py stop` returned while PID 2830 was still shutting down, so `start` saw it and
+  started nothing; the API was down from 10:54:38 until it was started again (PID 87173, health ok,
+  merchant connected, 23 voices). Visual PID 2710 kept.
+
+## Guest presence: a turned-away guest keeps the session — 2026-11-16
+
+- User report: a guest who turns their back, leans left/right, bows or tilts the head up loses the
+  session (cart, call) while still ordering or paying.
+- Cause (traced): Visual's ByteTrack drops a face track after 15 updates without a detection
+  (~1 s at 15 Hz) and the returning face gets a new id (ReID only matches live tracks); the
+  kiosk's `PresencePolicy` knew the guest only by that id, so 3 s later it ended the session and
+  opened a new one 2 s after that. The body (YOLO + Metric3D) was ignored unless attached to
+  the owner's face track. The API and worker logs said nothing about why a session ended.
+- Live staff test 13:17:46-13:19:20 (passive recorder of Visual's 5 Hz presence stream, numbers
+  only; `output/presence-continuity-2026-11-16/`): every motion changed the id (11 changes, #70
+  to #81, in 85 s); the kiosk really ended 7 sessions (new gate logs at 13:17:48, 18:06, 18:26,
+  18:36, 18:45, 18:55, 19:02, 19:13, matching the replay to the second); the body stayed at
+  0.36-0.54 m through every face gap. Body distance jumps (0.93 / 1.44 / 2.25 m) appeared with
+  the face very close. Stepping back never took the face past 0.56 m, so the 0.6 m stay
+  threshold was not exercised.
+- User decisions (2026-11-16): fix in the kiosk (approach A), not in Visual; drop the old rule
+  "a bystander never keeps the session" with a guard: while a session is active and the owner's
+  track is gone, exactly one face nearer than the threshold becomes the guest (re-bind, the voice
+  gate is told through `_follow_owner`); with none or several near faces a near body keeps the
+  session; nothing near for `leave_seconds` ends it. Risk accepted: one person stepping in
+  within 3 s of a guest leaving continues that session.
+- Change: `PresencePolicy._reacquire`/`_near` in `trendcoffee/kiosk.py`; diagnostics reason
+  `rebind`; log lines "Kiosk guest found again as track N (was M) at HH:MM:SS" and "Kiosk guest
+  session ended at HH:MM:SS: <reason>".
+- Tests first (`tests/test_kiosk_runtime.py`): turned-away guest returning as a new track, body
+  without a face, two near faces, far face, the gate following a re-bound guest, both log lines;
+  6 failed, then passed. The two old bystander tests were rewritten to the new rule (owner still
+  seen keeps the session against a nearer face; departure = nobody in front). Root suite 900
+  passed, 9 skipped, 1 xfailed, the same 2 expired-fixture failures, 13 collection errors; ruff
+  clean. Replay of the live recording: 8 leave/8 enter before, 1 enter/1 leave after (the real
+  departure at 13:21:55).
+- Applied 2026-11-16 13:34 by restarting only the owned API (PID 306047; health ok, merchant API
+  connected; kiosk controller and Visual link reattached 13:34:07; worker: MossFormer2 sha256
+  verified, TSE warmed 241 ms). Visual PID 2710 kept. The other uncommitted Python edits in the
+  tree predate the 12:24 start. Not yet verified with a staff session: repeat the motions and read
+  the API log for "found again as track" and "session ended" lines.
+- First live read after the fix (13:40:28-13:41:54, one staff session, gate log `gate-134028-85`):
+  the guest was found again 3 times (track 85 -> 86 13:40:47, -> 87 13:40:56, -> 88 13:41:50),
+  one session instead of a new one per motion; the gate followed the owner (85 -> 87) and logged
+  0 hidden-guest packets. Ended 13:41:54 `customer_left`, 4 s after the last re-bind, and no
+  new session followed (nobody near). Whether that was the real departure or a step back past
+  0.6 m is not in the logs (no presence recording then).
+- User request (2026-11-16): leave time 3 s -> 2 s. Replay of the motion recording with the fixed
+  policy: 3 s and 2 s and 1.5 s give no false end (only the real departure); 1 s ends a session
+  falsely at 13:18:51. Set through the staff timing API (`leave_seconds` 2.0 in
+  `.runtime/kiosk-timing.json`, applied at 13:43 with no guest active); the code default in
+  `trendcoffee/kiosk_timing.py` stays 3.0.
+
+## Checkout: a late payment-initiation answer no longer hides a QR the merchant made — 2026-11-16
+
+- User report (live test ~13:46): Trend said there was no QR and had the guest order again, while the
+  screen showed the QR in full.
+- Cause (API log, database): `Merchant checkout at 13:46:03 took 9.1 s (merchant_unreachable): ...
+  initiate 8.11`. The initiate call outlived `INITIATE_TIMEOUT` (8 s), so `_send_merchant_steps`
+  saved the order as `review_required`/`merchant_unreachable` and `kiosk_checkout` gave Codex
+  `qr_available: false` and no `qr_reply`. The merchant had made the payment: the screen's first
+  `/api/orders/2f00e994…/payment` poll, right after, read the QR (that path re-reads the merchant
+  for this error), and the order now holds it. The guest then placed a second order (13:46:55,
+  another drink, `4d794399`); the first merchant order `25833b3477` stays unpaid.
+- Change (`trendcoffee/service.py`): when initiate fails uncertainly (timeout, dropped connection),
+  `_recheck_payment` re-reads the merchant order up to `QR_RECHECKS` 4 times, `QR_RECHECK_SECONDS`
+  1.0 apart, and takes the verified payment once it shows the QR or a final state; otherwise the
+  old failure stands. Initiation is never repeated; a rejected initiate (HTTP 4xx) is not rechecked;
+  the QR still passes `MerchantClient.payment` validation. Worst case adds ~4 s to a failing checkout.
+- Tests first (`tests/test_merchant.py`): QR made behind a lost answer is returned (failed, then
+  passed), no QR after the rechecks stays `review_required` with exactly 4 reads (failed, then
+  passed), rejected initiate is not rechecked (guard, passed before). Root suite 903 passed, the same
+  2 expired-fixture failures, 13 collection errors; ruff clean.
+- Applied 13:52 by restarting only the owned API (PID 329112; health ok, merchant connected;
+  kiosk and Visual link reattached 13:52:46; worker MossFormer2 13:52:59, no ERROR). Not yet seen
+  live: a checkout whose initiate times out.
+- Step-back test: the presence recorder ran 13:47:51-13:52:51 with nobody in front, after the two
+  session ends at 13:45:11 and 13:47:06, so the step-back distance is still unmeasured.
+
+## Guest presence: a stay distance for the QR step-back — 2026-11-16
+
+- Live step-back test (presence recorder `output/presence-continuity-2026-11-16/stepback2.jsonl`,
+  13:53-13:58): standing 0.31-0.41 m; stepping back to scan the QR read the face at 0.60-0.80 m
+  (13:57:26-28) and the session ended at 13:57:28 (`customer_left`, 2 s); walking off took the body
+  past 3.7 m and ended the session at 13:59:07. The body read 0.34-0.60 m during the step-back but
+  counts only when the face is gone.
+- User decisions (2026-11-16): a guest in a session stays while their face is nearer than 1.0 m
+  (start still needs 0.6 m); staff can change it in Settings.
+- Change: `presence_stay_m` (default 1.0, 0.3-3.0, never below `presence_distance_m`) in
+  `trendcoffee/kiosk_timing.py`; `PresencePolicy.stay_threshold` applies to the owner's own face
+  only; re-binding to a new face and the body fallback keep the start distance. Settings ->
+  "Kết thúc phiên" -> "Khoảng cách giữ phiên" (`frontend/src/kioskTiming.ts`,
+  `KioskTimingSettings.tsx`, English strings in `translations.ts`).
+- Tests first: Python 5 failed then passed (defaults, old stored file, stay below start rejected,
+  limits applied to the policy, step-back to 0.8 m keeps the session, past 1.0 m ends it); frontend
+  2 failed then passed. Root suite 909 passed, the same 2 expired-fixture failures, 13 collection
+  errors; ruff clean; frontend 83 tests, typecheck, lint, Prettier passed.
+- Replay with the live policy (leave 2 s): step-back recording 2 enter/2 leave at stay 0.6 (as the
+  kiosk did) -> 1 enter/1 leave at stay 1.0 (only the real departure 13:59:07); the motion
+  recording is unchanged (1/1).
+- Applied 14:04: frontend rebuilt (`index-B57MvMXi.js`), only the owned API restarted (PID 348574;
+  status shows threshold 0.6, stay 1.0; kiosk reattached 14:04:05; worker MossFormer2 14:04:19, no
+  ERROR). The other uncommitted frontend edits predate the 10:54 build. Reload the kiosk page to
+  see the new setting.
+
+## Reading kiosk conversations: `scripts/kiosk_sessions.py` — 2026-11-17
+
+- User question: kiosk sessions and their Codex conversations do not appear in `codex resume`.
+  Since 2026-11-14 the kiosk runs Codex with its own home (`.runtime/codex-home`), and each guest
+  thread is archived when the session ends (`archived_sessions/`); `codex resume` reads the
+  owner's `~/.codex` and has no option for archived threads.
+- `scripts/kiosk_sessions.py` (read-only): lists the newest sessions with their names from
+  `session_index.jsonl` and how often the guest spoke; `show N|HH:MM|id` prints the timeline in
+  kiosk time: guest words and Trend's speech (realtime transcript segments, joined), Codex
+  replies, kiosk notices, tool calls and results (`--full` keeps long results).
+- Tests first (`tests/test_kiosk_sessions.py`): 2 failed (no module), then passed; ruff clean.
+- Correction of an assistant statement (2026-11-17): "no guest today" came from `ls | tail` on
+  `.runtime/voice-gate/`, which sorts by name, so `gate-06…`-`gate-10…` files were cut off; 13
+  gate sessions and 12 archived threads exist for 2026-11-17 (06:42-13:38).
+
+## Audit: how often each kiosk layer around Codex fires, and what it achieved — 2026-11-17
+
+- User question: why so many layers around Codex instead of core Codex. Read-only audit of every
+  kiosk thread (`originator: trendcoffee_kiosk`, ~/.codex and .runtime/codex-home, 2026-10-17 ..
+  11-17) and the API log (248 runs, 51 dated by matching their events to thread events). Scripts
+  and numbers: `output/codex-layer-audit-2026-11-17/` (`audit.py`, `refine.py`, `stops.py`,
+  `result.json`). Heuristics: "answer spoken" = Trend's speech in the next 40 s carries the answer
+  (`claim_guard.said`); "voice delegated too" = a `<realtime_delegation>` within 15 s after.
+- Since 2026-11-01: 3,174 guest utterances, 2,423 voice delegations to Codex (core). Kiosk-started
+  rescue turns: promise/claim recovery 86, open turn 18, unheard relay 55 (160, ~6.6 % of
+  delegations); promise takeovers stay ~3.5-4 % of delegations per day (11-13 14, 11-14 14,
+  11-16 5, 11-17 1), so the voice still drops requests.
+- Outcomes: recovery 77/86 ran a tool (39 checkout/payment), 70 answers spoken, the voice
+  delegated late too in 17 (6 of them also checked out); open turn 16/18 answered, 15 spoken;
+  relay 33/49 spoken, but the voice delegated again within 15 s in 32 (value unclear); paid
+  notice 45 (43 ran kiosk_payment, 37 spoken); idle nudge 25, time warning 6.
+- Log-only stops: unbacked result 29 (16 dated: 8 were the correct QR sentence, i.e. likely false
+  stops; true catches include "Mình đã nhận thanh toán" with no payment tool), QR repeat 11,
+  wrong card 4. "Reply audio arrived while the speaker was stopped" ~1,850 lines (noise).
+  `show_spoken_items` and `say_qr` leave no trace (511 tool results carried a `qr_reply`).
+- Separate Codex home: the owner's AGENTS.md reached 781 guest threads up to 11-14, none after.
+- Not changed; candidates for the user: keep promise takeover, open turn, paid/idle/time notices,
+  the Codex home and archiving; fix the claim guard stopping the correct QR sentence; review the
+  unheard relay and the QR-repeat stop; drop the noisy reply-audio log line.
+
+## Claim guard: a pending QR backs the QR sentence — 2026-11-17
+
+- From the layer audit (above): of 16 dated "result with no kiosk tool" stops, 8 carried the QR
+  sentence. 5 were true: a payment tool had returned the QR's `qr_reply`, the guest then spoke
+  ("quét ở đâu", "xong chưa"), and Trend's QR sentence 7-16 s after the tool fell outside
+  `RELAY_WINDOW` (15 s) or after an earlier read-out (2026-11-09 16:04, 19:30, 21:36; 11-14 09:56;
+  11-16 19:21). 3 were real catches: "quét QR" with no order or QR in that thread.
+- Cause: `ClaimGuard` treated "quét QR" as a fresh result needing a recent tool, but a QR waiting
+  for payment is a lasting fact.
+- Change: `ClaimGuard.qr_ready()` when a payment tool (`kiosk_checkout`, `kiosk_payment`) returns
+  a `qr_reply`, `qr_paid()` when a tool result says paid; while a QR is pending the QR wording
+  (`QR_SENTENCE`) no longer counts as a result, every other result wording still does. Wrong-card,
+  unverified-paid and QR-repeat checks are unchanged.
+- Tests first (`tests/test_qr_speech.py`): 5 failed (4 missing API, the end-to-end live 19:21 case
+  stopped the reply with "Trend stated a result with no kiosk tool behind it"), then passed; QR,
+  claim-guard, unspoken-answer and voice-checkout suites 117 passed; root suite 916 passed, the
+  same 2 expired-fixture failures, 13 collection errors; ruff clean.
+- Applied 14:07 by restarting only the owned API (PID 199114; health ok, merchant connected; kiosk
+  and Visual link reattached 14:07:41; worker MossFormer2 14:07:56, no ERROR). Only `kiosk.py` and
+  `claim_guard.py` changed since the 06:42 start. Not yet seen live.
+
+## Kiosk threads readable with `codex resume` — 2026-11-17
+
+- User request: read kiosk sessions with `codex resume`. Probe on a copy (app-server 0.169):
+  an archived thread is not listed by default and `thread/resume` refuses it ("session … is
+  archived. Run `codex unarchive …`"); after `thread/unarchive` it is listed and resumes.
+- User decision (2026-11-17, reverses the 2026-11-04 archiving for guest threads): since
+  2026-11-14 kiosk threads live in their own home (`.runtime/codex-home`), so the owner's
+  `~/.codex` list stays clean; a thread that served a guest is no longer archived.
+- Change (`trendcoffee/codex_voice.py`): `name_thread` remembers a thread it titled; `stop_voice`
+  archives only threads never titled (unused prepared calls, or naming failed). Tests first
+  (`tests/test_codex_threads.py`): kept-unarchived failed, then passed; failed-naming still
+  archived; root suite 918 passed, the same 2 expired-fixture failures, 13 collection errors;
+  ruff clean.
+- Existing threads: `codex unarchive` on the 108 archived threads titled "Kiosk …" in the kiosk
+  home (29 untitled stay archived); `sessions/` now holds 112. `thread/list` there shows
+  "Kiosk HH:MM–HH:MM", newest first; greeting-only threads (no turn) are not listed by Codex.
+- Use: `CODEX_HOME=$PWD/.runtime/codex-home codex resume`. A resumed thread has the CLI's tools
+  (shell, files), not the kiosk tools: read it, do not order or pay from it.
+- Applied 14:42 by restarting only the owned API (PID 240159; health ok, merchant connected; kiosk
+  and Visual link reattached 14:42:12; worker MossFormer2 14:42:26). Only `codex_voice.py` and a
+  `kiosk.py` comment changed since the 14:07 start.
+
+## Review: unheard-answer relay and QR-repeat stop — 2026-11-17
+
+- Read-only, kiosk threads since 2026-11-07 and dated API runs; scripts `relay.py`,
+  `relay_sim.py`, `qr_repeat.py` in `output/codex-layer-audit-2026-11-17/`.
+- Unheard relay (55): Trend said nothing after Codex's answer in 20 (real; 10 then spoken),
+  something else in 19 (real or stale; 2 were a Codex "order not received yet" answer after the
+  kiosk had already said the QR), and the same content in other words in 16 (false: 12
+  paraphrases at 30-50 % word overlap, 3 with numbers spelled out, e.g. "46.000₫" vs "bốn mươi sáu
+  ngàn" on 11-17 09:45, 1 split over two turns; 9 then heard twice). `said` compares one Trend
+  turn with all of the answer's words at 0.5.
+- Offline alternative: content words only (no fillers such as bạn/mình/ạ/nhé, no numbers), over
+  all of Trend's speech since the answer, at 0.4: 10 of the 16 false cases counted as said, 0 of
+  the 39 others (real max 0.33). Tuned on these same cases; not applied.
+- QR-repeat stop (10 dated): 7 stopped Codex's duplicate of the QR sentence 2-3 s after the
+  kiosk said it with no guest speech in between (right); 3 cut Trend's answer to a guest's new
+  question 6-17 s later (wrong: 11-10 21:11, 11-14 09:56, 11-16 19:21).
+- Proposed, not applied: stop a QR repeat only when the guest has not spoken since the kiosk
+  said the QR; the relay comparison above; optionally no relay of an answer older than the
+  kiosk's QR speech.
+
+## Unheard-answer relay: content words over all of Trend's speech — 2026-11-17
+
+- From the review above: 16 of 55 relays asked Codex again for an answer Trend had already said
+  (in other words, with numbers spelled out, or over two turns). Real unheard cases: Trend said
+  an acknowledgement and then nothing (19), another acknowledgement instead of the answer (~8),
+  started the answer and was cut (~5), stayed silent (1); 3 more were a stale Codex answer after
+  the kiosk had said the QR (not changed here).
+- User decision (2026-11-17): compare content words only, across all of Trend's speech since the
+  answer, numbers ignored, threshold 0.4.
+- Change: `claim_guard.heard` (`HEARD_SHARE` 0.4, `_FILLER`, digits dropped); `kiosk.py` keeps
+  Trend's finished replies since the latest answer (`since_answer`) and clears the unheard answer
+  when they carry it. `said` is unchanged (still used for the kiosk's own QR sentence).
+- Tests first (`tests/test_unspoken_answer.py`, real sentences): 8 failed (6 missing `heard`, the
+  live 2026-11-17 09:45 Cinnamon rolls case and a two-turn Trà Bắc case relayed again), then
+  passed; relay, claim-guard, QR, voice-checkout and transcript suites 126 passed; root suite 926
+  passed, the same 2 expired-fixture failures, 13 collection errors; ruff clean.
+- Replay of the 55 live relays through `heard`: 10 of 16 already-said no longer relayed, all 39
+  real ones still relayed. Left: 6 paraphrases under 0.4 (e.g. "Dâu kem đá xay", 0.33).
+- Applied 15:17 by restarting only the owned API (PID 279266; health ok, merchant connected; kiosk
+  and Visual link reattached 15:17:55; worker MossFormer2 15:18:09). Only `claim_guard.py` and
+  `kiosk.py` changed since the 14:42 start. Not yet seen live.
+
 ## Invite line for passers-by, and replies in the guest's language — 2026-11-18
 
 - User request: a person 1.2-2.0 m from the kiosk should hear an invite, not open a session
@@ -2812,6 +3188,24 @@ No configuration met all four (VERDICT: NO-GO).
 - Applied 15:57: frontend built (only these 4 frontend files changed since the 2026-11-16 14:04
   build; bundle `index-BuSPdMOI.js`), API restarted (PID 95945; health ok, kiosk and Visual link
   15:57:09, worker MossFormer2 15:57:23). The kiosk page shows it after a reload (F5).
+
+## The greeting tells guests they can order by talking — 2026-11-18
+
+- User request: guests did not know they could talk to Trend to order. Greeting (user's sentence)
+  is now "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn
+  uống gì nhỉ?" (question last, so the guest answers after the clip). Design:
+  `docs/superpowers/specs/2026-11-18-greeting-voice-ordering-design.md`.
+- A prerecorded clip was capped at 4.69 s (450,000 PCM bytes; browser check 600,000 base64
+  characters), a number from the initial commit with no recorded reason. Raised to 10 s
+  (`MAX_PCM_BYTES` 960,000 in `scripts/prepare_voice_clips.py`, 1,280,000 in
+  `frontend/src/voiceAudio.ts`, `tests/test_voice_clips.py`).
+- The greeting is rendered by the reader thread (`SPOKEN` = greeting, invite); only goodbye still
+  uses the exact-repeat recipe. 24 of 24 usable voices verified word for word, 5.98-8.74 s
+  (porto and selva refused as before). `frontend/public/voice/greeting.wav` (old source) is unused.
+- Applied 17:00: frontend built (bundle `index-CmfMwSSP.js`; only `voiceAudio.ts` changed since
+  the 15:57 build), API restarted (PID 152591; controller and Visual link 17:00:06, MossFormer2
+  17:00:20; only the greeting line in `kiosk.py` changed since 15:57). Kiosk page needs F5. Not yet
+  heard by a guest.
 
 ## Menu knowledge: richer item facts, ingredient lookup, aliases — 2026-11-19
 
@@ -2906,3 +3300,513 @@ No configuration met all four (VERDICT: NO-GO).
   does not fire because the voice did reply). 16:18:06 a "Thanh toán" guest turn with no gate audio
   cut the QR sentence before "thẻ số 8". Full suite: 1033 passed; failures are the known 2 + 2
   greeting tests + flaky `test_kiosk_socket`. API restarted 16:45.
+
+## Visual: lip reading on the GPU; microphone chain — 2026-11-20
+
+- Lip opening (MediaPipe face landmarks, feeds the gate's `others_talking`) ran on the CPU on
+  purpose (11 ms/face on a laptop). On the kiosk host: 9.7 ms/face CPU vs 1.8 ms GPU; three faces
+  took 29 ms of a 34 ms camera frame. `LipReader(model, device=cfg.device)` now asks for CUDA
+  (with `ort.preload_dlls()`, CPU fallback) and logs `[lips] face landmarks on …`; the track timing
+  now includes lip reading (it was taken before, so the console hid it). Tests:
+  `tests/infrastructure/test_lips.py::test_lips_run_on_the_gpu_when_the_service_runs_on_cuda`,
+  `tests/application/test_pipeline.py::test_the_track_timing_includes_reading_the_lips`. Visual
+  suite (`-k "not venv"`): 491 passed; 13 fail on this venv before and after (8 `test_ports`:
+  `typing.get_protocol_members` needs Python 3.13; 5 async `test_mission_control` with no async
+  plugin). `tests/test_imports.py` also sweeps `Visual/.venv` (17k cases), so a plain
+  `pytest tests/` runs for more than 15 minutes. Visual restarted 16:16; live: lips on CUDA.
+- Microphone (system, not the repo): the kiosk Chromium records `easyeffects_source` (Generalplus
+  USB mic -> Easy Effects echo canceller + RNNoise). Gain 100% -> 70% (kept speech p90 −6 dBFS at
+  100%, likely clipping). RNNoise was bypassed and then turned back on: without it the noise floor
+  between words rose from −76/−89 to −33/−35 dBFS (shop music) and the gate caught word starts late
+  in 74–95% of onsets (16–26% with it).
+- Research: `docs/evals/target-speaker-vad-options-2026-11-20.md` (no personal/AV target-speaker
+  VAD replaces the gate; FireRedChat pVAD worth an offline trial). Speed on this host
+  (`output/pvad-bench-2026-11-20/`): 7.5 ms per 80 ms packet on one CPU core, 12.3 ms p99 with 16
+  of 20 cores busy, never over 80 ms. Accuracy untested (needs echo and barge-in captures).
+
+## Voice: repeat of an unheard answer swallowed a request; Codex left running after the guest — 2026-11-21
+
+- Live 12:55 (thread `01a1fcac`): the guest asked for "hai cà phê sữa" three times, nothing reached
+  the cart, the guest left at 12:56:48. Three causes (rollout + `.runtime/codex-home/logs_2.sqlite`):
+  1. 12:56:01 the guest began a new request; the kiosk's "say the unheard answer again, call no tool"
+     (`relay_unheard`) was sent 0.9 s later. `turn/start` on a thread with a running turn joins that
+     turn (schema 0.167.2: "Ignored when this request steers an already-active turn"), so Codex only
+     repeated the Matcha answer. Same pattern as the known 10:07:25 / 11-19 16:17:23 cases.
+  2. 12:56:14–12:57:15 Codex's model call for the second request took 61 s (1 output token, no
+     reasoning, no error logged): upstream slowness, not the kiosk. The open-turn handoff was sent on
+     time (12:56:38); the session viewer shows it at 12:57:15, when Codex recorded it.
+  3. After the session ended, Codex's turn called `kiosk_checkout`; the thread was unsubscribed, the
+     call was never answered, and Codex polled `wait` every ~32 s (still running at 13:01).
+- Fix 1 (committed `37d490c`): a new guest turn (`userTurn/started`) or a new Codex turn
+  (`turn/started`) drops the unheard answer. Tests `test_a_guest_turn_that_has_just_started_drops_
+  the_old_answer`, `test_a_codex_turn_started_after_the_answer_drops_it` (red, then green).
+- Fix 2 (NOT committed: it sits inside another session's uncommitted thread naming/archive code in
+  `codex_voice.py`): `CodexVoice` tracks each thread's running turn (`turn/started` /
+  `turn/completed`) and `stop_voice` sends `turn/interrupt` first (as Esc in the Codex CLI);
+  `end_call` (voice drop, same guest) does not. 5 tests in `tests/test_codex_threads.py`.
+- Root suite: 1043 passed, 9 skipped, 1 xfailed, 13 collection errors; 4 failed (the 2 expired-data
+  tests and the 2 greeting tests). Ruff clean. Deployed 13:19: API restarted (PID 239896; only
+  `codex_voice.py` and `kiosk.py` of this fix changed since the 10:48 start), log clean, no guest.
+  The orphan turn of 12:55 had already stopped at 13:01:37 (last rollout line). Not yet seen live.
+
+## Visual: Light-ASD on TensorRT; would Rust speed up the voice stack? — 2026-11-21
+
+- Rust question (user): measured, not ported. Python logic costs microseconds per 80 ms packet (gate
+  core 2.5 µs, IPC json+base64 28 µs, Rust 5.4 µs for the same); the live on-time gate delay
+  (13.7 ms p50) is mostly the ASD arrival age (~11 ms), and Light-ASD on the GPU was 7.7 ms of it.
+  GIL: Visual holds it ~2.6 % of the time; TSE + TitaNet busy add a few ms to the packet loop's tail
+  only. The hold rules delay a phrase's first packet (112 ms p50) but its last only 14 ms. Evidence:
+  `output/voice-gate-rust-bench-2026-11-21/README.md` (git-ignored, with scripts).
+- Light-ASD runs on TensorRT fp32 (user decision "dùng TensorRT"): `LightASD(tensorrt_cache=...)`,
+  `Config.asd_tensorrt_cache`, kiosk `visual_worker.asd_tensorrt_cache` (engine in
+  `.runtime/models/light_asd_trt/`; `TREND_ASD_TENSORRT=0` keeps the CUDA EP). Without TensorRT, or
+  when ONNX Runtime drops it, it prints a warning and runs on the CUDA EP as before. Dependency
+  `tensorrt-cu13-libs==10.16.1.11` (NVIDIA index) in `Visual/requirements.txt`, installed in
+  `Visual/.venv` (Visual's torch/ORT are CUDA 13). First engine build ~33 s, then cached.
+- Measured: 3.5 ms per window against 8.6 ms (CUDA EP). On the 4 staff ASD captures (189 075 bins):
+  F1/precision/recall identical, max probability diff 0.0027 (TensorRT may use TF32, which the CUDA
+  EP keeps off), at most 7 bins per capture cross a gate threshold (0.3/0.5/0.7). Evidence:
+  `output/asd-tensorrt-2026-11-21/` (`result-official.jsonl`).
+- Tests: 5 in `Visual/tests/infrastructure/test_active_speaker.py`, 1 in `test_pipeline.py`, config
+  default, `tests/test_visual_worker_asd.py` (red, then green). Visual suite: 497 passed; 13 failures
+  exist on a clean `HEAD` too (`typing.get_protocol_members` needs Python 3.13; no pytest-asyncio).
+  `tests/test_imports.py` walks `Visual/.venv` (17 628 tests): run with `-k 'not venv'`.
+- Deployed 15:11: Visual restarted (only these Visual files changed since its 07:01 start), log
+  `[asd] Light-ASD on TensorrtExecutionProvider`, 29 fps. Not yet seen with a guest: the acceptance
+  check is the on-time `delay_ms` of new decision logs against 13.7 / 25 ms (p50 / p90). Not committed.
+- Live checks on the first guests, in order: `.runtime/kiosk-visual.log` has no `[asd] inference failed`
+  (a first-inference failure would disable ASD until a Visual restart); new decision logs carry
+  non-null `guest_asd`; then compare `delay_ms`. Rollback: `TREND_ASD_TENSORRT=0` in `.runtime/kiosk.env`
+  (the launcher passes it to Visual), stop and start `--service visual`.
+- Later the same day (user: focus on Audio/Visual): (1) `Audio` `VisionAudioBridge.wait_for_evidence`
+  wakes on a pushed ASD window (`asyncio.Event` set in `_on_asd`) instead of its next 10 ms poll
+  (`_EVIDENCE_POLL_SECS` stays for v1 Vision); test `test_a_pushed_asd_window_ends_the_wait_at_once`.
+  First live session on TensorRT before this (15:22, 71 on-time packets): `delay_ms` p50 13.6, p90 14.6
+  (was 13.7 / 25): the p50 waited on the poll. (2) Light-ASD's MFCC: python_speech_features 0.6's own
+  steps with the filterbank/DCT built once, 1.27 -> 0.43 ms per window, max diff 4.7e-10; tests hold it
+  to the library (the model manifest names that library). (3) MossFormer2: already fp16;
+  `torch.compile` saves 13 % for 2-3.5 min of compilation per start, not adopted
+  (`output/tse-speed-2026-11-21/README.md`). Audio's venv imports `~/Projects/jarvis/Audio/src`
+  (editable install): run its tests with `PYTHONPATH=src`. Audio suite 310 passed, 4 skipped.
+- Deployed 15:35: Visual and API restarted (the API also loaded another session's `invite.py`
+  change, accepted by the user); `[asd] Light-ASD on TensorrtExecutionProvider`, camera link open,
+  MossFormer2 loaded. Not committed.
+
+## The QR sentence only through Codex's answer — 2026-11-21
+
+- User decision ("chế cháo thì bỏ"): remove the kiosk's own QR speech (`say_qr`, 2026-11-10:
+  `thread/realtime/appendSpeech` as soon as a payment tool returned `qr_reply`) and the stop of
+  its repeat (`repeats_qr`/`stop_repeated_qr`, `QR_REPEAT_WINDOW`), which existed only because
+  Codex's answer then said the same sentence again (11-17 review: 7 of 10 stops right, 3 cut an
+  answer to a new guest question 6-17 s later). Now the guest hears the QR sentence once, when the
+  voice says Codex's answer: about 2-3 s later than with `say_qr`.
+- Change: `kiosk.py` (the speech task, its state, the repeat stop, the `qr_reply_spoken` flag, the
+  relay's skip for the kiosk's own QR sentence), Codex `INSTRUCTIONS` no longer mention
+  `qr_reply_spoken`; `ClaimGuard`'s pending-QR rule (11-17) is unchanged.
+- Tests first (`tests/test_qr_speech.py`): 3 new failed (the kiosk still spoke, the repeat was
+  stopped, the instruction was there), then passed; the 5 tests of the old behaviour removed.
+  Related suites 161 passed; root suite 1043 passed, 9 skipped, 1 xfailed, the 4 known failures,
+  13 collection errors; ruff clean.
+- Deployed 18:57 (API restart, PID 467528), then 19:02 with the relay removal (PID 481079); only `kiosk.py` and `codex_voice.py` of this change
+  and `Visual/.../light_asd.py` (Visual process, not reloaded) changed since 15:35. Not yet live.
+- Then (user, same evening): the unheard-answer relay removed too (`relay_unheard`, `RELAY_WAIT`,
+  `unheard`/`since_answer`/`relayed`, the `item/completed` handler and its forwarding,
+  `claim_guard.said`/`heard`/`relay_turn`; this includes the uncommitted 2026-11-17 `heard` change
+  and today's `37d490c` drop rules). 11-17 review: 20 of 55 relays real, 16 false, 19 unclear. A
+  Codex answer the voice never says now stays unsaid until the guest asks again.
+  `scripts/menu_knowledge_eval.py` adds `item/completed` to its own forwarded events. Tests first
+  (`tests/test_unspoken_answer.py` rewritten: 3 new failed, then passed; `test_promising_to_look_is_a
+  _promise` kept); root suite 1023 passed, 9 skipped, 1 xfailed, the 4 known failures, 13
+  collection errors; ruff clean. Snapshots before both removals: `.runtime/snap-2026-11-21-layers/`,
+  `.runtime/snap-2026-11-21-relay/`.
+
+## Guests not heard: the NVIDIA driver did not load after a kernel update — 2026-11-23
+
+- Symptom (user: "check microphone, talking not activity"): every session since 07:13 shows "khách
+  nói 0 lần". Microphone fine: gate logs have VAD 0.95-1.0 and -37 to -15 dBFS on speech. But
+  `guest_asd` is null on almost every packet, so every phrase left as `silenced_unconfirmed` or
+  `silenced_hold_limit` (logs gate-101232-31, -101614-48, -101819-54).
+- Cause: the machine rebooted at 07:13 into kernel 7.3.4; akmods failed to build akmod-nvidia
+  615.71.09 for it (`os-interface.c`: `dmem_cgroup_register_region` int-to-pointer error,
+  `/var/cache/akmods/nvidia/615.71.09-3-for-7.3.4-300.fc45.x86_64.failed.log`). No NVIDIA driver:
+  `nvidia-smi` fails, `torch.cuda.is_available()` False, Visual logs `[asd] Light-ASD on
+  CPUExecutionProvider` (~150 ms per window, beyond the 0.12 s ASD wait). TitaNet and MossFormer2
+  in av_worker are on CPU too. Only kernel 7.2.15 has a built `kmod-nvidia`; no newer driver in
+  RPM Fusion. Not changed in code. Fix needs root (boot 7.2.15); see the user's decision below.
+
+## ClaimGuard no longer stops a result with no kiosk tool behind it — 2026-11-23
+
+- Measured first: 29 stops in `kiosk-api.log` since 2026-11-04 (25 dated, the last 2026-11-16;
+  none after the 11-17 QR fix), about 1 % of ~3,174 guest utterances. Of 8 classified in the 11-17
+  audit, 3 right (e.g. "Mình đã nhận thanh toán" with no payment tool) and 5 wrong (true QR
+  sentences, fixed 11-17); 17 never classified. User decision: remove it.
+- Change: `kiosk.py` no longer calls `guard.reply` (delta and done paths); `ClaimGuard` loses `reply`,
+  `flagged`, `blocked`, the pending-QR rule (`qr_ready`/`qr_paid`, `QR_SENTENCE`) and
+  `UNBACKED_RESULT_NOTE`. Kept: the guest request and tool record (`guest`, `tool`, `backed`,
+  `done`) for the promise takeover and spoken drinks on screen; the stop of an unverified "paid"
+  claim (`stop_unbacked_result(UNVERIFIED_PAID_NOTE, payment=True)`, which still runs
+  `kiosk_payment` through a Codex turn) and of a wrong pickup card.
+- Tests first: `test_an_unbacked_result_is_no_longer_stopped`, `test_the_guard_no_longer_judges_reply_
+  wording` failed, then passed. Removed the old-behaviour tests (reply unit tests, host stops, the
+  QR-pending guard tests); request/tool tests now check `backed()`; the recovery tests (history,
+  once per request, refused turn, keep-delegating note) now use the paid claim. Guard and QR suites
+  48 passed; root suite 995 passed, 9 skipped, 1 xfailed, the 4 known failures, 13 collection
+  errors; ruff clean. Snapshot before: `.runtime/snap-2026-11-23-claimguard/`.
+- Deployed 11:02 (API restart, PID 29336; only `kiosk.py` and `claim_guard.py` changed since the
+  10:38 start). Not yet live. Not committed.
+
+## Notes to the voice after a kiosk turn removed; documented methods only — 2026-11-23
+
+- User rule ("dùng pattern Codex/OpenAI thì làm, còn chế cháo thì bỏ"): replace the undocumented
+  `thread/realtime/appendText` notes with documented app-server methods. Probe first
+  (`output/inject-steer-probe-2026-11-23/`): a developer note sent with `thread/inject_items` was
+  never seen by the realtime voice (0/3 knew a planted name, 3/3 with `appendText`); it reaches
+  only Codex's thread history, as the docs say. `turn/steer` needs the live turn id (stale: -32600
+  "no active turn to steer"); a second `turn/start` while a turn runs joins that turn (same id), so
+  steer adds nothing for the kiosk. Docs (learn.chatgpt.com/docs/app-server) say nothing about
+  `thread/realtime/*`, `initialItems` or delegation. Codex CLI updated itself to 0.171.0 on 11-22
+  (realtime params unchanged, only with `generate-json-schema --experimental`).
+- Changes (tests first, each red then green):
+  - `paid_note` removed: if Codex refuses the paid-order turn, only the screen tells the guest.
+  - Wrong pickup card: `wrong_card_note` → `wrong_card_turn`, a Codex turn whose answer the voice
+    says. Check with the real Codex instructions (`output/wrong-card-turn-check-2026-11-23/`): 5/5
+    right ("thẻ lấy nước đúng là số 4"; no card: "đơn này chưa có thẻ nhận nước").
+  - Option (a): after the promise takeover and the open-turn hand-over, the kiosk starts its
+    Codex turn and sends the voice no note (`open_turn_note` removed; `takeover_note` now only
+    for the unverified-paid recovery, see below). Eval `output/note-removal-eval-2026-11-23/` (Codex answers a marker
+    "món này hôm nay tạm hết", 26 runs per variant, read blind): invented results 0 vs 0, Codex's
+    answer relayed within 12 s 26 vs 24 (two text runs without the note: one said only its
+    promise, one only "chọn món khác"); a second delegation of the same request was NOT measured
+    (text mode never delegates, the audio voice had delegated before the kiosk in 9/10, and a
+    delegation joining the kiosk's running turn is invisible). Live check: after each
+    `undelegated_promises`/`open_turn_handoffs` warning, look in the rollout for a second turn or a
+    duplicate cart line. Lost: the wait phrase "bạn chờ em
+    một chút nhé" (11/26 with the note). A first run with a bare "Dạ." answer showed 17 vs 5
+    "invented" results, an artifact (the voice voiced Codex's bare yes).
+  - Unverified "paid" claim: the note is KEPT. Paid rerun (8 runs per variant, Codex answers
+    "Dạ, đơn này chưa thanh toán ạ.", 20 s): without the note the voice said "đơn đã thanh toán rồi"
+    in 8/8 and relayed "chưa thanh toán" in 3/8 (5/8 ended with "lấy thẻ và nhận nước tại quầy");
+    with it 8/8 relayed (1 said paid first, then corrected). Deployed at 13:25 without the note,
+    restored 13:39 (no guest in between).
+  - Still `appendText`: that paid note, its fallback when Codex refuses the turn
+    (`UNVERIFIED_PAID_NOTE`), plus every other `thread/realtime/*` method (undocumented).
+- Root suite 996 passed, 9 skipped, 1 xfailed, the 4 known failures, 13 collection errors (an
+  earlier run also had the flaky `test_kiosk_socket.py`, passing on rerun); ruff clean. Snapshot before:
+  `.runtime/snap-2026-11-23-notes/`. Eval scripts keep a copy of the removed note texts.
+- Deployed 13:25 (PID 162860) and 13:39 (PID 183841, paid note restored); only `kiosk.py`,
+  `claim_guard.py`, `session_notices.py` changed since the 11:02 start; no ERROR after start.
+- First live session after the deploy (13:48-13:52, rollout `…01a20729…`): one open-turn hand-over
+  (13:50:27, words heard "Sữa", the guest had said "Sữa Có trà sữa không"), no note sent. Codex
+  asked back "món có sữa hay … trà sữa?"; the voice said it, the guest answered, and the voice
+  delegated that new answer (13:50:39): no second turn for the same words, no duplicate cart line.
+  14 Codex turns in the session (13 from the voice, 1 from the kiosk). The session list shows
+  "khách nói 0 lần" for it although the guest spoke many times (not investigated). Not yet live with a
+  guest. Not committed.
+
+## Codex setup: rules file, unused Codex features off, project never trusted — 2026-11-23
+
+- Spec `docs/superpowers/specs/2026-11-23-kiosk-agent-official-setup-design.md` (Part 1), plan
+  `docs/superpowers/plans/2026-11-23-kiosk-agents-md.md`, native execution. User rule refined:
+  anything Codex itself provides is acceptable, even experimental or undocumented; only kiosk
+  home-made layers are removed (memory `codex-own-features-ok`).
+- The service rules moved byte for byte to `trendcoffee/kiosk_agents.md` (`codex_voice.INSTRUCTIONS`
+  reads it), plus one RESULTS sentence: print a kiosk tool's whole result with `text(r)`, never only
+  `r.content` (with the multi-agent block gone Codex printed only `r.content` text in 15 of 76 exec
+  scripts; `kiosk_checkout`'s content holds only the QR image, so it answered "chưa có mã QR").
+- Codex features the guest never uses, off: `-c agents.enabled=false` (documented; drops the
+  collaboration tools and the 2,700-char multi-agent block, −1,784 input tokens per call),
+  `--disable goals` (−616), `--disable sleep_tool`. Evidence `output/multi-agent-block-2026-11-23/`.
+- Gate `output/agents-md-gate-2026-11-23/` (scratch homes; ordering flow, swap, 7 menu questions;
+  69 checks, 3 repeats each): yesterday's setup 69/69, ordering turn 4.78 s, menu 5.96-6.54 s;
+  **deployed setup 69/69, 4.13 s per ordering turn (−14 %), 5.96 s per menu question (−9 %)**.
+  Not adopted: rules in the kiosk home's AGENTS.md (a user message: 67/69, a placed-order rule
+  missed) and documented-keys-only thread/start (`config` placement, menu via
+  `thread/inject_items`: 68/69, 4.52 s). Both stay selectable (`TREND_CODEX_RULES`), default
+  `developer`. `thread/inject_items` does not reach the realtime voice
+  (`output/inject-steer-probe-2026-11-23/`).
+- Found and fixed: since 2026-11-17 the kiosk home trusted the repo (`config.toml`, likely an
+  interactive `codex` run), so 302 guest threads listed the repo's `.codex` MCP server
+  (`mcp__trendcoffee`: create_guest_session, checkout_order …; its process runs an invoice worker).
+  No guest called it; 17 calls came from my 12:32-13:10 eval threads (5× `create_guest_session` made
+  sessions in the live DB). The kiosk now forces `-c projects={"<repo>"={trust_level="untrusted"}}`
+  (the dotted form had no effect). `output/kiosk-trust-2026-11-23/`.
+- The menu drafter runs in `.runtime/codex-home-drafter` (no guest rules); only the kiosk API
+  (`manage_home=True`) or a caller naming its own home changes a home's AGENTS.md.
+- Tests first throughout (`tests/test_kiosk_agents.py` 23 tests, refresh/av/menu/prepared tests
+  updated); root suite 1020 passed, 9 skipped, 1 xfailed, the 4 known failures, 13 collection
+  errors; ruff clean. Final review (fresh reviewer): no Critical; 2 Important fixed; minors in the
+  ledger `.superpowers/sdd/2026-11-23-kiosk-agents-md/progress.md` (git-ignored).
+- Deployed 16:17 (API restart, PID 346832; `codex_voice.py`, `kiosk.py`, `kiosk_agents.md`
+  changed since the 13:39 start); app-server argv carries the new flags; no ERROR after start.
+  Not yet live with a guest. Not committed: `trendcoffee/kiosk_agents.md` is untracked and must be
+  committed together with `codex_voice.py`.
+- Seen at deploy, not changed: a `trendcoffee mcp` (pid 317844, invoice worker) started 16:03 by
+  an interactive `codex` (home `~/.codex`) in the repo, beside the API's own worker (the
+  2026-11-04 duplicate-worker risk).
+- 16:28 live session (first guest after the deploy): long waits. Causes (API log, rollout
+  `…16-28-14…`): 4 replies not played ("reply audio arrived … while the speaker was stopped";
+  16 such in the 13:39-16:17 run, so not new) — the guest's "Mang đi" got no audible answer and was
+  repeated 24 s later; the voice said "Dạ, em ghi nhận ạ" without delegating, and the promise
+  takeover skips a 2-word request. The "+8 s" from Codex's answer to the Trend line is the line's
+  end time; the voice got the answer 1 s after Codex and spoke ~2 s after.
+- Rolled back the 3 flags at 16:35 (PID 360302) as a precaution; then measured
+  (`output/voice-delegation-flags-2026-11-23/`): voice delegated 5/6 (before), 5/6 (deploy),
+  6/6 (rollback): the flags did not cause it. Re-enabling them waits for the user.
+
+## Speaker: hold Trend only when the guest cut it off; Codex switches back on — 2026-11-23
+
+- Design `docs/superpowers/specs/2026-11-23-speaker-hold-only-on-barge-in-design.md` (user chose
+  (b′)). Cause of the 16:28 waits: the guest spoke after Trend finished, yet every guest turn
+  stopped the server speaker and muted the browser until `assistantTurn/started`, which came after
+  each short reply ("Dạ, em ghi nhận mang đi ạ.") had played: 4/4 lost, 16 in the 13:39-16:17 run.
+- Measured first (`output/barge-in-speaker-2026-11-23/`, native voice, 5 barge-ins): Codex keeps
+  sending the cut sentence 1-3 s in 3/5, often under the same turn id as its next reply, so option
+  (a) "never hold" would let Trend talk over the guest. Kept the hold for that case only.
+- Change: `SpeakerTrack.flush()` (drop the queue, hold nothing); `kiosk.py` on
+  `userTurn/started` holds (`interrupt`) only when Trend is playing, audio is queued or a reply is
+  still streaming, else `flush`; `voice_turn` carries `hold`; the kiosk's own stops (unverified
+  paid, wrong card) send `hold=True`. Frontend `voiceTurn.ts` `voiceTurnAction`: `hold: false` →
+  `player.stop()` (no mute), otherwise `interrupt()` (an older server keeps today's behaviour).
+- Tests first: `tests/test_speaker_hold.py` (4), `test_flush_drops_queued_speech_without_holding_
+  the_next_reply`, `frontend/src/voiceTurn.test.ts` (4) red then green; `test_reply_resume` and the
+  stopped-speaker log test updated to the new rule. Root suite 1025 passed (known failures only),
+  ruff clean; frontend 87 tests, typecheck, lint, format, build.
+- Codex switches `agents.enabled=false`, `--disable goals`, `--disable sleep_tool` back on (user),
+  cleared by `output/voice-delegation-flags-2026-11-23/`.
+- Deployed 16:57 (frontend build, API restart PID 391184; `speaker.py`, `kiosk.py`,
+  `codex_voice.py` changed since 16:35); no ERROR after start. Not yet live with a guest. Not
+  committed. Live check: no "reply audio arrived … while the speaker was stopped" after a guest
+  turn that cut nothing.
+- Short answers (`output/short-answer-delegation-2026-11-23/`): neither Codex's
+  `delegationAckFiller: false` nor short-answer examples in VOICE_CONTEXT made the voice delegate
+  more (7/12, 7/12, 6/12). No Codex setting covers it; next: the takeover for 1-2-word answers.
+
+## A guest who only names an item orders it — 2026-11-24
+
+- Live 08:38: "Tiramisu choco" got "… có rượu rum ạ. Bạn muốn gọi món này không?" and an empty
+  cart; the drink was held only after the next turn, 11 s later. User: hold it, never ask that,
+  for every item, with no item names in the rule.
+- `trendcoffee/kiosk_agents.md` ORDERING: any menu item the guest just names, with or without a
+  quantity, orders it (held now, never "do you want to order it"); only a question about an item
+  is advice-only. User, same day: item knowledge is for choosing, filtering and finding items, so
+  ingredients (alcohol included) are said only when the guest asks about them, never when
+  suggesting or adding an item (replaces "say alcohol when suggesting or describing"); alcohol is
+  still never suggested to a child or a guest avoiding it.
+- Eval `output/bare-name-order-2026-11-24/`: before 6/12; final rules 23/24 over eight cases
+  (seven items incl. a quantity, a pizza, the three with alcohol, a suggestion; no ingredient
+  named; "có rượu không" still answered). Each miss is an eval artifact: its service has no menu
+  knowledge, so "Tiramisu choco" is a `partial` match needing clarification (live: `alias`).
+  Turns ~6-7 s. `tests/test_kiosk_agents.py` + `test_menu_reasoning.py` 28 passed.
+- Deployed 09:00 (first wording) and 09:08 (final, API PID 77127; only `kiosk_agents.md` changed).
+  Not committed.
+
+## A short answer after a promise goes to Codex — 2026-11-24
+
+- User chose option C, "based on Codex/OpenAI features". Short answers ("Có" to pay) were lost
+  when the voice promised without delegating (8 since 11-14; no Codex setting helps:
+  `output/short-answer-delegation-2026-11-23/`).
+- `ClaimGuard.guest` also records the guest's last turn of any length (`said_text`/`said_at`);
+  the request (≥3 words) is unchanged. `CodexVoice.running_turn(thread)` reports the turn Codex's
+  own `turn/started`/`turn/completed` events mark as running.
+- `kiosk.py` `take_over_promise`: after a promise and 3 s, a short answer newer than the request
+  is handed over with Codex's `turn/start` (`recovery_turn`: the words plus the 6 recent lines),
+  unless a Codex turn started or a tool ran since it (the request's tool does not count), or a
+  Codex turn ran when it was said or runs now (a `turn/start` then joins that turn,
+  `output/inject-steer-probe-2026-11-23/`). Turns of ≥3 words are handled as before.
+- Tests first (`tests/test_claim_guard.py`, 6): 3 red then green; 3 guards passed before and fail
+  when the running-turn checks are removed. Root suite 1029 passed, 6 failed: the two known, and
+  4 not from this change: two greeting tests expect "Chào bạn" (the greeting now says "Trend xin
+  chào bạn!"), and two `test_voice_checkout` word caps (<1540/<1550) that `kiosk_agents.md` now
+  exceeds (1594 words, since this morning's ordering rule). Ruff clean. User then chose to raise
+  both caps to <1650 (`tests/test_voice_checkout.py`, 26 passed).
+- Deployed 09:31 (API PID 108955; only `claim_guard.py`, `codex_voice.py`, `kiosk.py` changed
+  since 09:08); no ERROR after start. Not committed. Live check: "Trend promised … the kiosk runs
+  the request" after a 1-2 word guest answer, and the Codex turn text quoting it.
+
+## Face-ID: greet a consenting returning guest by name — 2026-11-25
+
+- Design `docs/superpowers/specs/2026-11-25-face-id-design.md` (approved; approach A′), plan
+  `docs/superpowers/plans/2026-11-25-face-id.md` (native execution; ledger
+  `.superpowers/sdd/2026-11-25-face-id/progress.md`). User decisions: recognition only (no liveness
+  gate), accuracy over licence, consent after an order (voice + screen card, asked again each
+  visit), everyone treated the same, data only from the internet (no kiosk recording).
+- Bake-off `output/face-id-bakeoff-2026-11-25/results.md` (LFW + CPLFW + C920-like degradation;
+  1:N with 300 regulars, 5,000 strangers): today's embedder, unaligned, named 9 % of regulars at
+  zero wrong names; five-point alignment alone lifted it to 81-95 %. Chosen: InsightFace
+  `buffalo_l` w600k_r50 + SCRFD 10G: LFW 99.7 %, CPLFW 95.0 %, 97.5 % of regulars named at the
+  user's threshold 0.50 (margin 0.03), 98-99 % under simulated distance/webcam/dark/side light;
+  4.3 ms detection + 4.5 ms per face. One LFW pair (Flor_Montulo/Nora_Bendijo, 0.635) looks like a
+  label error; next highest impostor: Serena/Venus Williams 0.423. In-session resume 0.45.
+- Visual: `align.py` (ArcFace template), `FaceEmbedder.extract(..., landmarks)`, ByteTrack keeps a
+  lost face's gallery ≤ 30 s and gives the old id back above 0.45 (`resumes` in the console),
+  `face_embedding` / `face_forget` only for the socket that owns the video, C920 only.
+- Kiosk: `face_id.py` (AES-GCM names/templates, ≤ 5 templates, dedupe, usual items from linked
+  orders, forget, 365-day expiry), tables `face_profiles/face_templates/face_orders`;
+  recognition at session open (≤ 0.3 s, never slower), a `known_guest_turn` Codex turn after the
+  greeting clip; `face_id_offer` after checkout (once per session), tool `kiosk_face_id`
+  (propose_name/forget), commands `face_id_consent` (same face as at open) / `face_id_forget`,
+  FACE-ID rule in `kiosk_agents.md` (word cap now < 1700), `scripts/face_id.py` for staff,
+  counters `face_matches/face_unknown/face_enrolled/face_forgotten`. `TREND_FACE_ID=0` turns it
+  off. Screen: `FaceIdConsent` card and **Quên tôi** (`src/faceId.ts`).
+- Tests: root 1068 passed (known failures only + flaky `test_kiosk_socket`), Visual face suites
+  291 passed (pre-existing: `test_ports` needs Python 3.13, `test_mission_control` needs
+  pytest-asyncio), frontend 95 tests, typecheck, lint, format, build.
+- Deployed 13:15-13:16 (frontend build, Visual PID 319562 with the new models, API PID 319075);
+  Visual link open 13:16:01, no ERROR. `Visual/models/face_recognition_w600k_r50.onnx` (174 MB)
+  and `scrfd_10g.onnx` are not in git. Not committed. Not yet live with a guest. Live checks: a
+  consent after an order, a named greeting on the next visit, a forget; face (`resumes`) vs
+  distance (`rebind`) counts, for the user's later choice on removing the distance fallback.
+- Final review (fresh reviewer): no Critical. Fixed the same day, test-first: orders placed by a
+  recognised guest now link to the profile; the session's face data is dropped at `end()`;
+  decrypted templates are cached and scored with `math.sumprod` (1,000 profiles < 0.1 s), late
+  matches counted as `face_late`; ByteTrack `appearance_floor` 0.2 stops another face from keeping
+  the guest's id inside `track_buffer` (CPLFW buffalo_l: 8 % of extreme-pose same-person pairs
+  below 0.2, 97.6 % of different-person pairs); the consent card now says the name and usual items
+  go to Trend's AI assistant (only the face numbers stay on the kiosk). Root 1074 passed (known
+  failures only), Visual 300 passed, frontend 95. Redeployed 13:31 (Visual 343819, API 343859).
+  User 2026-11-25: "Quên tôi" keeps the Codex rollouts as they are (no redaction); Codex memories are off and each guest gets a new thread, so it never reaches a later conversation; the name stays only as stored text in
+  rollouts (`.runtime/codex-home`). Deferred minors in the ledger.
+- Live 13:47 and 13:50: the guest was recognised and greeted by name (Kiosk notice in the
+  rollout), but "Quên tôi" was invisible: it sat under `.checkout-dock` (z-index 1001). Now
+  `.face-id-forget` sits above the dock (z-index 1005), the consent card too; layering tests
+  first; frontend rebuilt (the kiosk page needs a reload). Then moved into the top bar as a
+  member chip (yellow initial circle, grey name, red "Quên tôi" under it, before the cart bucket);
+  frontend 102 tests; sized to the cart bucket (avatar 30px, name 15px, Quên tôi 10px).
+- Paused by the user 15:01 (API PID 415689): greeting by name with usual items, the consent card
+  and "Quên tôi" are off unless `TREND_FACE_ID=1`; only the in-session re-identification in Visual
+  stays (a face that returns within 30 s keeps its id above 0.45; another face in the box below
+  0.2 gets a new id; the distance rebind is the fallback). The 2 stored profiles are kept; the
+  FACE-ID rule and `kiosk_face_id` tool stay but never fire without a profile store.
+- Live check 15:16-15:23: Visual resumes +4, one kiosk distance rebind (51 -> 52, 15:20:39). To tell a
+  missed resume from a stranger, each new id now prints one numbers-only line in the Visual log:
+  `[track] HH:MM:SS new face id=.. resumed=yes|no lost=<id> cos=.. after=..s kept=<id> cos=.. unseen=..f`
+  (`ByteTrack.take_new_faces`); compare with the API's `Kiosk guest found again` lines. Visual restarted
+  15:56 (PID 471477). The 9 Visual `ERROR` lines since 13:31 were kiosk page reloads and the API restart.
+
+## Merchant: the kiosk signs in as its staff account "NV kiosk" — 2026-11-26
+
+- Owner goal: the kiosk agent (Codex) sells and serves as the shop's staff account "NV kiosk"
+  (role WAITER, branch `ba9355f797`). API discovery, read-only first and then owner-approved writes,
+  is in `docs/research/trendcoffee-system-api.md`. Facts that shape the code (live, 2026-11-26):
+  `POST /auth/login {phonenumber, password}` gives a 1 h Bearer JWT; a staff order is `POST /orders`
+  with `owner`/`approvalBy` = the staff slug (from `/auth/profile`); `/payment/initiate/public`
+  refuses a staff order ("Initiate public payment denied"), while the staff `/payment/initiate` pays
+  staff and guest orders alike; the public `GET /orders/{slug}` (QR, `chefOrders[].status`) and
+  `/invoice/export/public` work for staff orders; an unpaid order makes no chef ticket or print.
+  Every live test order was deleted again.
+- `merchant.py`: `StaffLogin` signs in lazily, renews the token 120 s before its `exp`, renews once
+  on a 401 and repeats the call, and falls back to the public routes for 60 s after a failed sign-in.
+  The password and tokens are never logged. `create` and `initiate` use the staff routes when signed
+  in. Settings: `TREND_MERCHANT_PHONE` + `TREND_MERCHANT_PASSWORD` in `.runtime/kiosk.env`; without
+  them the kiosk keeps the public routes. Tests: `tests/test_merchant_staff.py` (8); the existing
+  merchant/checkout tests still pass (166). The new client was checked live (create → initiate →
+  QR, then deleted). API restarted 14:16 (PID 267572).
+- Not yet done: Codex tools for customer lookup by phone (points), vouchers for a cart and drink
+  progress. Codex must never hold the token: the account can delete orders and read every customer.
+  The password was shared in chat, so the owner should change it and update `kiosk.env`.
+
+## Kiosk: member, points and Xu payment — 2026-11-26
+
+- Owner goal: Trend serves like the counter staff: a guest may give a Trend account phone, earn and
+  spend points, and pay by VietQR or Xu; Trend can suggest best sellers. Design, live facts and live
+  results: `docs/superpowers/specs/2026-11-26-kiosk-loyalty-xu-design.md`; flow:
+  `docs/workflows/merchant-checkout.md` ("Member, points and Xu"). Built uncommitted in the main tree.
+- Member: by spoken phone (`kiosk_customer`) or the on-screen keypad before ordering; exact 10-digit
+  match; label = given name or "Thành viên ···NNN". The phone is never shown or logged (merchant error
+  bodies and the Rust monitor mask it). The order is placed under the member (owner), so points (5 % of
+  the subtotal) are credited on payment. No account creation.
+- Points: chosen before the QR (`kiosk_points`, cart control), 1 point = 1 đ, capped at
+  min(balance, total − 1,000 đ); no hidden voucher with points. Method: VietQR (default) or Xu QR
+  (`method` on `kiosk_checkout`/`kiosk_payment`; the guest scans it signed in to Trend, "Quét QR trả bằng
+  xu"). After a QR only Xu → VietQR is allowed, never a second VietQR.
+- A merchant order that vanishes ("Order not found") becomes `cancelled` and polling stops (closes the
+  open poller-never-stops item).
+- Suggestions: `kiosk_menu sort=best_sellers` (POS top-sell, 7 days) and a member's usual items. Not
+  built: vouchers, promotions, chef/drink status, stock.
+- Agent guidance lives in the tool descriptions (new `kiosk_customer`, `kiosk_points`, `method`,
+  `sort=best_sellers`); `kiosk_agents.md` stays within the 1700-word cap (1680).
+- Tests (new): `tests/test_merchant_loyalty.py` (19), `tests/test_service_loyalty.py` (27),
+  `tests/test_kiosk_loyalty.py` (18), frontend `MemberKeypad.test.tsx`, `PayMethodSwitch.test.tsx`,
+  `PaymentQr.test.tsx` (vitest 122 pass); Rust monitor 55 pass. Not yet committed.
+- Open (deferred minors in the build ledger): a lost switch can stay `switch_pending`; the loyalty
+  block sits at the bottom of the Cart sidebar (visual check pending).
+
+## Kiosk: a question how to pay never picks the method — 2026-11-27
+- Live 09:10 and 09:11: the guest asked "thanh toán như thế nào"; Codex placed the order at once,
+  once with Xu (no member, the guest never named Xu) and once with VietQR. Cause: the
+  `kiosk_checkout`/`kiosk_payment` method text said "use method=xu when the guest asks how to pay"
+  (the spec says *offer*), and the "a request to pay is itself the yes" rule counted the question as
+  a yes.
+- Fix: the method is only the way the guest chose. A question how to pay places nothing: hold and
+  answer 'Dạ, bạn có thể quét mã VietQR bằng app ngân hàng, hoặc trả bằng Xu trong app Trend ạ.
+  Bạn chọn cách nào ạ?'; a plain yes keeps VietQR. Rules file 1690 words (< 1700). Tests:
+  `test_voice_checkout.py` + `test_kiosk_loyalty.py` 52 pass. API restarted (PID 65062).
+- Also 2026-11-27: the printed invoice no longer carries the "AI ORDER, QUY KHACH..." line
+  (`printer.py`); the POS order description keeps its AI ORDER text.
+- Then (user: how does a guest know the ways to pay?): the pay question itself names both, e.g.
+  'Bạn thanh toán luôn bằng VietQR qua app ngân hàng hay bằng Xu trong app Trend ạ?'; 'VietQR'/'Xu'
+  count as the yes. The duplicate "Never read a phone number back" left the rules file (it stays in
+  kiosk_customer) to keep it at 1696 words. API restarted (PID 70208).
+- Open: live replay of "thanh toán như thế nào" (no unheld kiosk_checkout after the question).
+
+## Kiosk vouchers: group voucher by phone, typed code, points + voucher — 2026-11-27
+- Spec `docs/superpowers/specs/2026-11-27-kiosk-vouchers-design.md` (owner approved; live facts:
+  POS applies voucher first then points; all live vouchers need a member-owned order), plan
+  `docs/superpowers/plans/2026-11-27-kiosk-vouchers.md`, workflow `docs/workflows/merchant-checkout.md`
+  "Vouchers". Owner decisions: phone alone unlocks group vouchers (A); the guest types codes; the
+  guest can turn a voucher off/on or choose another; hidden voucher stays (configurable).
+- Built task by task with a reviewer each (merchant.py, service.py, kiosk.py + `kiosk_voucher`,
+  screen `VoucherBlock`), then a whole-change review and an owner-approved fix wave (3 rounds) that
+  added the "never more than told" guard (`total_changed`), Vietnamese POS reasons, an 8 s validate
+  timeout (live validate median 1.8 s, max 3.6 s), a 15 s retry pause, `TREND_GROUP_VOUCHERS`.
+- Tests: root 1259 passed + the 4 known failures, 13 collection errors; frontend 147; ruff clean.
+  New: `tests/test_merchant_vouchers.py`, `test_service_vouchers.py`, `test_kiosk_vouchers.py`,
+  `frontend/src/components/VoucherBlock.test.tsx`. Not committed.
+- Live, read-only or deleted test orders (owner's test account): private voucher + 1,000 points on
+  a staff order → 35,000 → 31,500 → 30,500; a deleted unpaid order gives its voucher use back.
+- Deployed: frontend built, API restarted (PID 349903), health ok, no log errors.
+- Task 0 passed 13:31: the test account is in the VIP group; a staff-route order with VIP20%TC gave
+  35,000 → 28,000, with 1,000 points 27,000; deleted unpaid, use and points back.
+- Open: paid acceptance order; whether a POS-dropped unpaid order returns its voucher use. Pre-existing
+  (phase 2): if a member/points do not attach at create, the order is placed at full price after
+  Trend said the points total (Trend is told to say points were not used).
+- Live 13:41–13:44 (owner, test account in VIP): VIP20%TC applied, POS 35,000 → 28,000 and 40,000 →
+  32,000 matched the QR; no order paid, no points used. Found: (1) Codex had the voucher in the hold
+  result but never told the guest → `kiosk_checkout` description now says to announce a new voucher
+  once ('Bạn được giảm <percent> % theo ưu đãi <title>, còn <payableVnd> đồng.'), test added, API
+  restarted 13:5x (PID 366258); (2) a create that timed out (5.3 s, merchant_unreachable) still
+  created the order on the POS with the voucher (pre-existing uncertain-create gap, now holds a
+  voucher use); (3) the 13:41 Xu order carried no voucher, cause not yet found. The 4 unpaid test
+  orders were deleted at the owner's request; VIP uses back to 3,699.
+- 14:15 (owner): a member who typed the phone and said "thanh toán" got the order at once (no points
+  offer, no voucher sentence, no method question). Owner chose a hold: on the voice path the first
+  "pay" of a member with points and no points decision returns `points_offer` (nothing placed, one
+  offer per guest session; touch pay never held); Trend says the voucher, offers the points and asks
+  VietQR/Xu in one reply. `tests/test_kiosk_points_offer.py` (11), reviewed. The owner's real test
+  phone was found in the phase-2 tests/plan/Rust monitor (uncommitted) and replaced by fake numbers.
+  API restarted 14:5x (PID 455209) at the owner's word, which also loads another session's
+  uncommitted Xu-QR-token work in merchant.py/service.py; root suite 1306 passed + the 4 known.
+
+## Kiosk camera QR: member ID QR, Xu by the guest's QR, scan dialog with live camera — 2026-11-27
+
+Specs: [camera QR](superpowers/specs/2026-11-27-kiosk-camera-qr-design.md),
+[scan dialog](superpowers/specs/2026-11-27-kiosk-qr-scan-preview-design.md). Plans in `superpowers/plans/` (same names).
+
+- The kiosk has no reader; the C920 reads QR codes with `zxing-cpp` on Visual's 640×480 frames, only while the
+  kiosk asks (`qr_scan`), and only for the kiosk's own socket. Spike: 179/184 reads at 640×480 (~1 ms); OpenCV
+  `QRCodeDetector` read far fewer. 640×480 is enough at 20–40 cm; 1080p (A') stays a fallback.
+- "Tích điểm" opens "Quét QR để tìm thành viên" (tabs Mã QR / Số điện thoại) with a live mirrored camera picture;
+  the member ID QR ("Mã QR của tôi", the slug) attaches the member like a phone number.
+- A member's Xu order on the C920 waits for the guest's own "Thanh toán bằng Xu" QR and is paid with
+  `pointPaymentType:"self"`. Live: SELF works for NV kiosk only on an order owned by the token's user (else 160205
+  "QR token does not belong to the order owner"); payment is final when initiate returns. A Xu order without a
+  member keeps the shop Xu QR; "Không quét được? Hiện mã của quán" is the fallback.
+- Money safety: one SELF attempt at a time (DB claim), a tried token is never sent again, and after a lost or
+  unclear answer nothing pays again before a read shows the order unpaid (≥30 s). No slug or token in logs.
+- Live 2026-11-27: two member Xu orders paid by camera (invoices printed); scan dialog checked; V4: track loop
+  15.0 ms with the dialog open vs 15.2 ms closed. 21,000 đ (verification) + 11,097 đ (live) of the owner's Xu spent.
+- Known limits: "Camera thiết bị này" has no camera QR; printed membership cards and RFID are not supported; far
+  distances (>40 cm) untested; a used token sent to a new order (V3a) untested; the shop-QR fallback not run live.
+- Not committed (shared working tree). Files of this work include `frontend/src/useKioskVoice.ts` (`code`, `jpeg`
+  on `KioskEvent`), `frontend/src/qrHints.test.ts`, `frontend/src/components/KeypadPad.tsx`, `QrScanDialog.tsx`,
+  `CameraPreview.tsx`, `qrPreview.ts`, `Visual/application/read_qr.py`, `Visual/infrastructure/qr/`.

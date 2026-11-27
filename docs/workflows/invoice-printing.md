@@ -12,7 +12,7 @@ PDF lấy từ `POST https://trendcoffee.net/api/latest/invoice/export/public` v
 
 Yêu cầu cài CUPS (`lp`, `ipptool`) và Poppler (`pdftoppm`). `lpstat -p GP-C180I` chỉ đọc trạng thái máy in. Adapter không thay đổi cấu hình CUPS hoặc hàng đợi khác.
 
-Mỗi bản in có dòng cố định in đậm phía trên hóa đơn: `AI ORDER,QUY KHACH VUI LONG DOI 15 NHAN MON TAI QUAY NHE`. Nội dung được xuống hai dòng để vừa giấy, xuất hiện một lần cho cả tài liệu nhiều trang và không sửa PDF merchant.
+Bản in chỉ gồm PDF hóa đơn của merchant, không thêm dòng nào phía trên (dòng `AI ORDER,QUY KHACH VUI LONG DOI 15 NHAN MON TAI QUAY NHE` đã bỏ ngày 2026-11-27 theo yêu cầu của chủ quán).
 
 ## Tool và trạng thái
 

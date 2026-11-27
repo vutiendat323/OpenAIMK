@@ -6,7 +6,8 @@ Vietnamese café kiosk for touch and voice ordering, sourced menu answers, merch
 payment QR, order progress and invoice printing. HTTP, MCP and native voice share
 one Python business service and SQLite database.
 
-Refreshed 2026-11-12 from local manifests, CodeGraph source and recent progress.
+Refreshed 2026-11-12 from local manifests, CodeGraph source and recent progress; map,
+request lifecycle and status updated 2026-11-27 (PROGRESS through 2026-11-27).
 Root `AGENTS.md`'s empty-scaffold description is historical: application source,
 Git history and `.codegraph/` now exist. Start with [CLAUDE.md](../CLAUDE.md) and
 latest [PROGRESS.md](PROGRESS.md) entries; dated availability is not live status.
@@ -54,11 +55,14 @@ flowchart LR
 | `trendcoffee/kiosk.py`, `codex_voice.py`, `native_peer.py` | Shared cart/guest lifecycle and native voice; `codex_voice.py` `_voice_start` / `VOICE_CONTEXT` set how the voice starts, `kiosk.py` `watch_open_turn` hands a stuck guest turn to Codex |
 | `trendcoffee/session_notices.py`, `claim_guard.py` | Kiosk-written Codex turns and notes (idle, time limit, open guest turn) and checks on what Trend says |
 | `trendcoffee/voice_gate.py`, `gate_session.py`, `av_transport.py` | Packet decisions, voiceprint/TSE driver, worker IPC |
-| `trendcoffee/merchant.py`, `invoices.py`, `printer.py` | Merchant verification, official invoices and CUPS |
+| `trendcoffee/kiosk_agents.md` | Codex service rules (thread/start `developerInstructions`); < 1700 words, checked by `tests/test_voice_checkout.py` |
+| `trendcoffee/merchant.py`, `invoices.py`, `printer.py` | Merchant orders and payment (staff sign-in `StaffLogin`, member lookup, points, VietQR/Xu), official invoices and CUPS |
+| `trendcoffee/face_id.py` | Cross-visit Face-ID; paused, off unless `TREND_FACE_ID=1` |
 | `frontend/src/App.tsx`, `state.ts`, `api.ts`, `useKioskVoice.ts` | Touch UI, reducer, HTTP client, voice/media lifecycle |
 | `trendcoffee/avatar.py`, `scripts/ditto_server.py`, `scripts/ditto_realtime.py` | Avatar proxy, video service and GPU generation |
 | `frontend/public/`, `trendcoffee/static/` | Source public assets; built kiosk and staff console |
-| `Audio/`, `Visual/`, `Metric3D/` | Audio/speaker domain, camera/ASD/lip sync, depth integration |
+| `Audio/`, `Visual/`, `Metric3D/` | Audio/speaker domain, camera/ASD/lip sync, depth integration; `Audio/` and `Visual/` have their own `CLAUDE.md`, venv and tests (`Visual/` is also its own Git repo) |
+| `tools/kiosk-monitor/` | Rust read-only monitor behind `scripts/kiosk_sessions.py tui` (build: `cargo build --release --manifest-path tools/kiosk-monitor/Cargo.toml`; Python fallback otherwise) |
 | `tests/`, `scripts/`, `data/`, `docs/` | Backend/browser checks, launcher, public knowledge, workflows/evidence |
 | `.runtime/`, `output/` | Local database/settings/process records; generated probes/evidence |
 
@@ -71,7 +75,14 @@ a stable `checkout_id` protects retries. `Store` persists state; merchant mode a
 creates/verifies the external order and supplies payment data. `ServiceError(code,
 status)` becomes a JSON error, translated by the frontend. QR display does not mean paid.
 
-Voice tools and controlled touch commands share `InteractionHost`'s cart/service.
+Voice tools and controlled touch commands share `InteractionHost`'s cart/service. A Codex
+tool call enters the `tool` closure in `InteractionHost._open_voice` (`kiosk.py`):
+it checks the guest generation and voice connection, returns a repeated `callId`'s cached
+result, validates the arguments against `TOOLS` (JSON Schema), then `_tool` dispatches by
+name to `Service`. `Service.checkout` is `quote` + `submit`; in merchant mode `submit` sends
+the order to `MerchantClient.create` (staff route with the member as owner when signed in,
+otherwise the public route) and `initiate` makes the VietQR or Xu QR (Xu needs the staff
+sign-in, else `xu_unavailable`).
 Microphone audio passes the selected ownership gate before reaching native voice;
 guest generations reject retired events. Pet speech uses WebRTC with PCM fallback;
 Ditto also sends audio through `/api/avatar` for video generation.
@@ -81,7 +92,9 @@ developer `initialItems` entry, no startup context), and the voice hands every g
 Codex, which owns the menu, cart and tools. A `prompt` parameter replaces Codex's own prompt and,
 live, handed 0 of 7 turns over (2026-11-12). The V3 voice has no turn-detection setting and no
 event to end a turn, so a guest turn it leaves open for 4 s is handed to Codex by the kiosk
-(`watch_open_turn`, words from the transcript deltas). `ClaimGuard` stops results no tool produced.
+(`watch_open_turn`, words from the transcript deltas). The kiosk layers still around Codex
+(promise takeover, open-turn hand-over, the unverified-"paid" stop) are listed in `CLAUDE.md`;
+the stop of a result with no kiosk tool behind it was removed on 2026-11-23.
 
 ## Conventions and boundaries
 
@@ -117,7 +130,7 @@ before exercising checkout.
 |---|---|
 | Frontend / MCP development | `npm run dev` / root: `uv run trendcoffee mcp` |
 | Focused backend regression | `.venv/bin/python -m pytest tests/test_service.py -q` |
-| Full backend suite | `.venv/bin/python -m pytest -q` (environment caveat below) |
+| Full backend suite | `.venv/bin/python -m pytest -q --continue-on-collection-errors --ignore-glob='tests/*_browser.py'` (expected errors and failures: `CLAUDE.md`) |
 | Backend lint / format | `.venv/bin/ruff check trendcoffee tests`; `.venv/bin/ruff format --check trendcoffee tests` |
 | Frontend checks | `npm test`; `npm run typecheck`; `npm run lint`; `npm run format:check` |
 | Frontend / Python build | `npm run build` / root: `uv build` |
@@ -134,16 +147,18 @@ setup is separate from root sync; see [voice workflow](workflows/kiosk-voice.md)
 
 ## Evidence and unknowns
 
-Latest progress (2026-11-16, live since the API restart at 12:24):
-SyncNet is used for enrolment only; the gate releases an onset on a voice match, two ASD
-confirmations, the phrase end or the 0.48 s hold limit (counted from the first evidence packet;
-up to 1.9 s before any ASD), and separates real overlap with MossFormer2. Missing ASD with a
-visible face remains unexplained. Root sync does not provision
-all worker environments, so the root suite has 13 collection errors from missing ML dependencies
-(re-run 2026-11-12: 821 passed, 9 skipped, 1 xfailed, 13 errors, ruff clean).
-`tests/test_kiosk_socket.py` fails about 1 run in 10 with a `CancelledError`, also on a clean
-`HEAD`; browser tests (`tests/*_browser.py`) were not run. Physical latency and avatar visual
-acceptance require their specific evaluations: [voice](evals/consistent-kiosk-voice.md),
+Status as of 2026-11-27 from `docs/PROGRESS.md` (live state: `scripts/kiosk.py status`).
+Voice gate: SyncNet for enrolment only, MossFormer2 separates real overlap (2026-11-16); a scored
+guest barge-in over Trend is kept (11-19); Light-ASD runs on TensorRT (11-21); missing ASD with a
+visible face was unexplained as of 11-16. Other changes (selection; PROGRESS has all): home-made layers
+around Codex were trimmed (11-21, 11-23); Codex runs from the `kiosk_agents.md` rules file with
+its unused features off (11-23); a bare item name orders it, and a short answer after a promise
+goes to Codex (11-24); Face-ID was built and then paused (11-25); the kiosk signs in to the
+merchant as its staff account and has members, points and Xu payment (11-26, not committed); a
+question how to pay never picks the method (11-27, live replay still open). Expected test
+results and known failures: `CLAUDE.md` (Style and verification); browser tests
+(`tests/*_browser.py`) run separately. Physical latency and avatar visual acceptance require
+their specific evaluations: [voice](evals/consistent-kiosk-voice.md),
 [latency](evals/voice-connection-latency.md), and latest progress.
 
 Voice, 2026-11-12, from `docs/PROGRESS.md` and `output/voice-config-ab-2026-11-12/`: synthetic

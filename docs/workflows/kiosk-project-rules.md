@@ -25,7 +25,10 @@ and test counts describe their recorded runs, not current runtime state.
 - 2D character mode was cancelled by the user on 2026-11-01; do not restore its model path. Its code, assets,
   tests and scripts are preserved in `output/avatar-quality-review/cancelled-2d/`.
   On 2026-11-03 the user added a separate code-driven Pet from OpenJarvis. Settings →
-  Nhân vật selects Pet / Avatar 3D (default); turn off the microphone before changing.
+  Nhân vật selects Pet / Avatar 3D; turn off the microphone before changing. Since 2026-11-14
+  (user decision) the kiosk uses the Pet only: it is the default character, and the 3D avatar's
+  service (port 8010, ~3.8 GB GPU) no longer starts with `scripts/kiosk.py start` (autostart,
+  Kiosk Manager "all"); it starts only by name (`--service avatar`).
   Pet uses browser Three.js, bypasses AvatarPlayer and `/api/avatar`, and keeps native voice/Fusion.
   It does not restore the cancelled 2D model path.
 
@@ -37,8 +40,12 @@ and test counts describe their recorded runs, not current runtime state.
   ('Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.' with the order's pickup
   card, from the tool's `qr_reply`; user decision 2026-11-06; orders without a card keep
   'Bạn quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
-  2026-11-05): Trend words it naturally (1–2 friendly sentences, may mention the order) only after a
-  tool reports paid; `claim_guard.PAID` recognises free wording;
+  2026-11-05; amended 2026-11-14): only after a tool reports paid, Trend confirms naturally, may
+  mention at most two drinks and "tại bàn"/"mang đi", but never speaks a table number or label.
+  Every verified-paid reply ends with "Quý khách lấy thẻ và nhận nước tại quầy bên trong giúp nhé."
+  The two-sentence reply may use about 40 words including that reminder. Do not promise table
+  delivery or that drinks are ready. Applies to automatic notices and payment questions;
+  `claim_guard.PAID` recognises free wording;
   ask whether the guest wants to pay before placing an order (user decision 2026-11-13, replacing "no order
   confirmation questions"); at most two drink names spoken; never claim checkout/payment success before tool verification.
 - Speaker playout (added 2026-11-03): Pet character uses browser WebRTC audio via `SpeakerTrack`
@@ -79,12 +86,20 @@ and test counts describe their recorded runs, not current runtime state.
   replaced (new total quantity, note), other drinks stay; resends no longer order a drink twice.
   When the requested order has a pending QR, final speech is only the tool's `qr_reply`
   (“Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.”). Verified paid status
-  gets a paid answer. Pickup cards: every new order gets card 1–16, rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant
+  gets a paid answer. Pickup cards: every new order gets card 1–10 (16 until the user's 2026-11-16 decision), rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant
   order description (no card header on the printed invoice, user decision 2026-11-06); see `docs/superpowers/specs/2026-11-06-vibrating-card-design.md`.
   See `docs/evals/qr-checkout-flow.md` for the payment contract and fixture evidence.
   The kiosk itself has the realtime voice say `qr_reply` (`append_speech`) when the tool returns
   (2026-11-10); Codex still ends with qr_reply and the voice's repeat is stopped (`QR_REPEAT_WINDOW`).
   Keep QR inline and stable checkout IDs on retries; preserve per-cup and whole-order notes.
+- Guest presence (user decision 2026-11-16): while a session is active the guest stays while their
+  face track is near; when that track is gone, exactly one face nearer than the presence distance
+  becomes the guest (Visual gives a face hidden over ~1 s a new id), and with none or several a
+  near body keeps the session; nothing near for `leave_seconds` ends it. A nearer face never takes
+  over while the owner is still tracked. Once in a session the guest's own face may be up to
+  `presence_stay_m` (1.0 m, staff setting) away, for the QR step-back; starting, re-binding and
+  the body fallback keep `presence_distance_m`. Leave time is 2 s (staff setting, 2026-11-16).
+  See `docs/PROGRESS.md` (2026-11-16, presence).
 - Invite (user decision 2026-11-18): a person facing the kiosk (a measured face, not a body) at
   1.2-2.0 m for 1 s hears "Bạn ơi, ghé Trend chọn món yêu thích nhé!" once per track, at most once a
   minute, never in or just after a session and never opening one (`invite.py`). It is a prerecorded
@@ -106,6 +121,9 @@ and test counts describe their recorded runs, not current runtime state.
   EN: Quantity), and close X only (no back button, no category badge, no synthetic notes).
 - Keep requested UI changes in the existing kiosk. The checkout dock stays full width;
   cart and checkout results remain in the sidebar. Build frontend changes before viewing them.
+- Member, points and Xu (2026-11-26): a guest may give a Trend account phone (voice or keypad) before
+  ordering, spend points, and pay by VietQR or Xu QR; the order is placed under the member and the
+  phone is never shown or logged. Rules and live results: `docs/superpowers/specs/2026-11-26-kiosk-loyalty-xu-design.md`.
 
 ## Voice gate (2026-11-11, live on the kiosk)
 
@@ -117,6 +135,9 @@ and test counts describe their recorded runs, not current runtime state.
   (`curl -s http://127.0.0.1:8080/api/kiosk/status`). `TREND_VOICE_GATE_CAPTURE` stays off while real guests are served.
   Separator recovery (gate mode): if `av-worker.log` shows `gate separator: MossFormer2 ... failed to load` or the
   separator misbehaves, set `TREND_TSE=bsrnn` in `.runtime/kiosk.env`, then restart the API as above.
+  Light-ASD runs on TensorRT fp32 (2026-11-21, 3.5 ms against 8.6 ms per window; engine cache
+  `.runtime/models/light_asd_trt/`). A TensorRT load failure falls back to the CUDA EP by itself; to force
+  the CUDA EP, set `TREND_ASD_TENSORRT=0` in `.runtime/kiosk.env`, then stop and start `--service visual`.
 - User decisions (2026-11-11): never make the guest repeat on overlap; keep Visual/ASD/TitaNet, no Sortformer, no
   AV-SepFormer for now. Rule 2 (every utterance held until confirmed) stays, with a shorter hold (below).
 - Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;

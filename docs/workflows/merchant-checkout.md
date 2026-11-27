@@ -36,6 +36,72 @@ Read-only inspection on 2026-10-17 found these calls in the official [applicatio
 
 The adapter verifies the merchant reference, item IDs/quantities and subtotal before displaying payment, and checks payment amount/method. When the response includes a branch, it must match the submitted branch. The guest order response observed on 2026-10-19 omits this field; in that case it must echo the exact `Kiosk <local order UUID>` description and fulfillment type sent when creating the order. An explicitly incorrect or null branch still fails validation. It supports merchant PNG/JPEG data images or images fetched from exact merchant-owned hosts, with size/redirect restrictions. It does not generate its own bank account or QR. The 15-minute window comes from the merchant's [payment instructions](https://trendcoffee.net/payment-instructions).
 
+## Staff sign-in (2026-11-26)
+
+With `TREND_MERCHANT_PHONE` and `TREND_MERCHANT_PASSWORD` set (in `.runtime/kiosk.env`), the kiosk
+signs in as its staff account "NV kiosk" (role WAITER). It places orders with `POST /orders`
+(`owner`/`approvalBy` = the staff slug) and initiates payment with the staff `/payment/initiate`,
+because the public route refuses a staff order. Reads, QR, payment polling and invoice export keep
+the public routes. A failed sign-in falls back to the public routes. Details and the permission map
+are in `docs/research/trendcoffee-system-api.md`.
+
+## Member, points and Xu (2026-11-26)
+
+Design and live results: `docs/superpowers/specs/2026-11-26-kiosk-loyalty-xu-design.md`.
+
+- **Member.** Before ordering, the guest gives a Trend account phone by voice (`kiosk_customer`) or on
+  the on-screen keypad. The staff client searches `GET /user?role=CUSTOMER&phonenumber=` (a substring
+  match) and the kiosk keeps only an exact 10-digit match. The label is the given name, else
+  "Thành viên ···NNN". The phone is never shown, stored or logged (rejection bodies are masked; the
+  Rust monitor masks it in tool calls and spoken lines). A guest with no account orders as before; the
+  kiosk never creates accounts.
+- **Owner.** The order owner cannot change after `POST /orders`, so the member must be known first.
+  The order is placed with `owner` = the member's slug (`approvalBy` stays the staff slug). Points are
+  credited on payment: 5 % of the subtotal, for bank transfer and Xu alike.
+- **Spending points** (`kiosk_points`, or the cart control). Chosen before any QR, never after:
+  `POST /accumulated-point/order/{slug}/apply-points {pointsToUse}`. 1 point = 1 đ; the amount is
+  capped at min(balance, total − 1,000 đ). `subtotal` falls and `originalSubtotal` stays, so the
+  payable amount is `payment.amount` = `subtotal`. Since 2026-11-27 points combine with a voucher
+  (see Vouchers). Cancelling the reservation after a QR exists leaves the QR amount unchanged, so the
+  kiosk does not allow it. Deleting an unpaid order releases the reserved points.
+- **Method** (`method` on `kiosk_checkout` / `kiosk_payment`, or the dock switch). VietQR is the
+  default and resets after each placed order. Xu: `POST /payment/initiate {orderSlug,
+  paymentMethod: "point", pointPaymentType: "qr"}` (staff route only; without staff sign-in the
+  answer is `merchant_xu_unavailable`). The QR is a PNG data image in `payment.qrCode`, like VietQR.
+  The guest scans it in the web/app Trend while signed in ("Quét QR trả bằng xu"); Xu comes off that
+  account's own wallet, a balance separate from points.
+- **Switching.** After a QR, only Xu to VietQR is allowed (the old Xu QR dies). Never a second VietQR,
+  and never away from VietQR; a lost switch answer is rechecked and never initiates twice.
+- **Vanished order.** An unpaid merchant order may disappear ("Order not found"). The kiosk marks its
+  order `cancelled`, stops polling and says so. A paid order is never changed by this.
+- **Suggestions.** `kiosk_menu sort=best_sellers` uses the POS top-sell of the last 7 days (cached
+  10 min) and returns only the best-selling items to Codex; a member's usual items come from
+  `GET /orders?owner=`. Out of scope: account creation, promotions, drink-ready status, stock.
+
+## Vouchers (2026-11-27)
+
+Spec: `docs/superpowers/specs/2026-11-27-kiosk-vouchers-design.md` (live facts and checks at its end).
+
+- **One voucher per order**, chosen in this order: a code the guest typed on screen, else the
+  member's group voucher from staff `POST /voucher/order/eligible` (largest %), else the hidden
+  voucher (`TREND_HIDDEN_VOUCHER_CODE`, unset = `TestAI`, empty = off, ≤ 10 %). Only
+  `percent_order`; `TREND_GROUP_VOUCHERS=0` turns the group path off.
+- **Identity.** A voucher with `isVerificationIdentity: true` (all live ones: VIP20%TC,
+  NHANVIEN20PHANTRAM, vetaumetro) works only on an order owned by a member; the POS refuses it
+  otherwise (`143416`). A typed code therefore needs the guest's phone first.
+- **Money.** POS: `subtotal = originalSubtotal − originalSubtotal × % − points` (voucher first). The
+  kiosk requires that exact amount (a non-whole discount is not applied; at least 1,000 đ stays to
+  pay). A guest-visible voucher is re-validated (`POST /voucher/validate`, 8 s) right before create;
+  a refusal places nothing (`voucher_dropped`). A hidden voucher the POS ignores on a non-member
+  order is accepted at the listed price.
+- **Never more than told.** The kiosk remembers the last total Trend said; a spoken yes whose
+  current total is higher places nothing (`total_changed`) and Trend says the new total first.
+- **Guest choice.** Off / on / another voucher, by voice (`kiosk_voucher`) or screen, before the QR;
+  a declined voucher and a typed code stay for the guest's session.
+- **Privacy.** Codex and the page see title and % only; codes are never logged or spoken back.
+- **Uses.** A create takes one use; deleting the unpaid order gives it back (live). Whether an
+  order the POS drops on its own gives it back is not yet seen.
+
 ## Retry and recovery
 
 The local quote has one durable order record. Creation is claimed before the network POST; repeating the same quote never creates another merchant order. If creation response is lost, `uncertain` requires staff reconciliation. Once a merchant reference exists, read-only refreshes can recover QR/status; they never create a replacement order or repeat payment initiation. Mismatched amounts/items require staff review and suppress QR. Concurrent delayed reads cannot overwrite merchant-verified paid status.

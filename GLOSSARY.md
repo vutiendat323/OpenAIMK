@@ -51,6 +51,30 @@ _Tránh_: Đặt đơn, xác nhận đã trả tiền
 Mã do quán cung cấp để khách thực hiện thanh toán cho đơn tương ứng; sự hiện diện của mã không chứng minh đơn đã được trả tiền.
 _Tránh_: Biên lai, xác nhận thanh toán
 
+**Thành viên**:
+Khách có tài khoản Trend, được kiosk nhận ra bằng số điện thoại họ đọc hoặc gõ, hoặc bằng Mã QR định danh đưa trước camera, trước khi gọi món; đơn được đặt dưới tên thành viên để họ tích điểm. Kiosk không tạo tài khoản mới.
+_Tránh_: Khách quen, khách đã nhận diện khuôn mặt
+
+**Điểm tích lũy**:
+Điểm của thành viên, cộng 5 % giá trị đơn khi đơn được thanh toán; 1 điểm trừ 1 đ khi khách chọn dùng điểm trước khi có mã QR.
+_Tránh_: Xu, voucher
+
+**Xu**:
+Ví xu trong tài khoản Trend của khách, tách khỏi điểm tích lũy; khách trả bằng cách quét mã QR xu của quán bằng tài khoản Trend của chính mình, hoặc (đơn của thành viên) đưa Mã QR Xu của khách trước camera kiosk.
+_Tránh_: Điểm tích lũy, tiền mặt
+
+**Mã QR định danh**:
+Mã QR cố định của thành viên trong app Trend (màn "Mã QR của tôi"); kiosk chỉ đọc nó khi khách mở hộp "Tích điểm", để nhận ra thành viên như khi gõ số điện thoại.
+_Tránh_: Mã QR thanh toán, thẻ thành viên
+
+**Mã QR Xu của khách**:
+Mã QR trong app Trend (màn "Thanh toán bằng Xu") mà khách đưa trước camera để kiosk trừ Xu cho đơn của chính thành viên đó; khác với Mã QR thanh toán do quán tạo.
+_Tránh_: Mã QR thanh toán, mã QR xu của quán
+
+**Voucher**:
+Mã giảm giá do quán tạo trên POS, giảm một phần trăm giá trị đơn; một đơn có một voucher; voucher yêu cầu xác minh chỉ dùng cho đơn của thành viên.
+_Tránh_: Điểm tích lũy, Xu
+
 ## Nhân viên ảo
 
 **Nhân vật Trend**:
