@@ -3842,3 +3842,41 @@ Specs: [camera QR](superpowers/specs/2026-11-27-kiosk-camera-qr-design.md),
 - Live effect: from this restart every eligible kiosk order gets the hidden 10 % (the QR amount is
   lower than the listed total), as before TestAI ran out. Acceptance still open: the first real
   order (e.g. 35,000 → 31,500 on the POS).
+
+## Guest presence: the session holds while the camera reads a QR; leave 3 s — 2026-11-28
+
+- User goal: optimise the presence decision ("khách đã đi") when the face is covered. Live false
+  ends earlier the same day: 09:24:00 (the same track 45 re-entered 2 s later) and 09:28:30 (ended
+  during a guest turn, re-greeted 3 s later).
+- Evidence (passive recorder of Visual's 5 Hz presence stream, 11:34–14:33; replaying the real
+  `PresencePolicy` reproduced every live enter, rebind and leave to the second): the closest calls
+  had the face gone and under 0.5 s left: 11:40:35 and 12:33:34/37 during a Xu QR at the camera
+  (absent 1.6 s, 2.0 s, 1.8 s of 2.0 s; the phone hid face and body, the body read 4.5–6 m), and
+  12:47:07 in a staff motion test (leaning, absent 2.0 s of 2.0 s; the body read 0.67–0.74 m).
+  Staff motion test 12:46–12:48 (turn, lean, bow, phone, phone on the lens, step back, walk off): no
+  false end; Face-ID resumed 6 of 10 returns (misses at cos 0.23–0.42).
+- Variants replayed (spec table): leave 2.5/3 s, body or rebind up to 1.0 m, a longer hold unless
+  the body is far (fooled by the phone), Face-ID resume at 0.35–0.40 (no change: the risky moments
+  have no face at all). Owner's pick: hold while scanning, and leave 3 s.
+- Change: `PresencePolicy.set_scanning(on, now)`, `scanning`, `SCAN_LEAVE_SECONDS` 10 s (never
+  shorter than `leave_seconds`); scanning off while the guest is hidden restarts the absence clock;
+  `diagnostics()["scanning"]`; log line `Kiosk guest kept during a QR scan (absent N s) at
+  HH:MM:SS` once per absence. `InteractionHost._sync_qr_scan` sets it from `_qr_purpose()` before
+  its early returns. `leave_seconds` 2.0 -> 3.0 through `PUT /api/kiosk/timing` (applied 15:06).
+  Spec `docs/superpowers/specs/2026-11-28-kiosk-presence-qr-hold-design.md`, plan
+  `docs/superpowers/plans/2026-11-28-kiosk-presence-qr-hold.md`.
+- Tests first: `tests/test_presence_scan.py` (11: 9 policy, 2 host; each failed, then passed). Root
+  suite 1434 passed, 9 skipped, 1 xfailed, the 4 known failures, 13 collection errors; ruff clean.
+  Replay of the day with the new code: the closest call has 0.99 s left (was -0.01 s); every real
+  departure ends 1.0 s later; the QR absences count against 10 s.
+- Final review (fresh reviewer): no Critical or Important. Fixed: a scan that blinks off and on
+  (a Visual reconnect, a C920 that comes and goes) restarted the absence clock each time, so a
+  guest who left during a Xu wait could hold the session until `session_limit_seconds`; now one
+  restart per absence. Deferred minors in the plan's ledger (`.superpowers/sdd/`, git-ignored).
+- Applied 15:06 and, with the fix, 15:17 by restarting only the API (PID 370845; kiosk
+  controller re-attached 15:17:17; `leave_seconds` 3.0 kept).
+- Live 15:18:33-15:19:09 (staff, presence recorder): Xu paid by the guest's own QR at the camera
+  (15:18:59) with the face seen the whole time, so the hold was not needed and no log line came;
+  the guest then walked off (body 6-8 m) and the session ended 3.0 s after the face left
+  (15:19:06.4 -> 15:19:09.4): leave 3 s seen live. The hold itself is not yet seen live (a
+  phone that hides the face for over 3 s).

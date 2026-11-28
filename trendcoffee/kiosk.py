@@ -149,6 +149,10 @@ def boundary_speech(kind, voice=None):
 # a new customer: no pause, only the usual enter_seconds (user decision 2026-11-05). A
 # positive value would hold the same track back for that long after a session ends.
 BLOCK_SECONDS = 0.0
+# While the kiosk waits for a code from the C920, the phone held to the lens hides the guest's
+# face and body: an absence ends the session only after this long (owner 2026-11-28, spec
+# docs/superpowers/specs/2026-11-28-kiosk-presence-qr-hold-design.md).
+SCAN_LEAVE_SECONDS = 10.0
 
 
 class PresencePolicy:
@@ -178,6 +182,10 @@ class PresencePolicy:
         self.blocked_track = None
         self.reasons = {}
         self.last = None
+        self.scanning = False  # the kiosk waits for a code from the camera (set_scanning)
+        self.scan_leave_seconds = SCAN_LEAVE_SECONDS
+        self._kept_logged = False
+        self._scan_restarted = False  # one restart per absence: a blinking scan cannot hold forever
 
     def _why(self, reason, **values):
         """Numbers only: why the last camera event did or did not open a session."""
@@ -194,7 +202,19 @@ class PresencePolicy:
             "threshold_m": self.threshold,
             "stay_m": self.stay_threshold,
             "enter_seconds": self.enter_seconds,
+            "scanning": self.scanning,
         }
+
+    def set_scanning(self, on, now):
+        """The kiosk waits for a code from the camera, or no longer does. A guest still hidden
+        when the scan stops gets the usual leave time from that moment."""
+        on = bool(on)
+        if on == self.scanning:
+            return
+        self.scanning = on
+        if not on and self.active and self.absent_since is not None and not self._scan_restarted:
+            self.absent_since = now
+            self._scan_restarted = True
 
     def observe(self, event, now, wall, *, authorized=False):
         result = self._observe(event, now, wall, authorized=authorized)
@@ -301,15 +321,31 @@ class PresencePolicy:
             self.since = None
             if self.active and self.absent_since is None:
                 self.absent_since = self.last_received + self.freshness
-        if (
-            self.active
-            and self.absent_since is not None
-            and now - self.absent_since >= self.leave_seconds
-        ):
+        if self.absent_since is None:
+            self._kept_logged = self._scan_restarted = False
+        limit = (
+            max(self.scan_leave_seconds, self.leave_seconds)
+            if self.scanning
+            else self.leave_seconds
+        )
+        if self.active and self.absent_since is not None and now - self.absent_since >= limit:
             self.active = False
             self.candidate = self.since = self.absent_since = None
             self.track_id = None
             return "leave"
+        if (
+            self.scanning
+            and self.active
+            and self.absent_since is not None
+            and now - self.absent_since >= self.leave_seconds
+            and not self._kept_logged
+        ):
+            self._kept_logged = True  # once per absence: the hold kept a guest
+            logging.getLogger(__name__).warning(
+                "Kiosk guest kept during a QR scan (absent %.1f s) at %s",
+                now - self.absent_since,
+                time.strftime("%H:%M:%S"),
+            )
         return None
 
     def reset(self, *, block=False):
@@ -2862,14 +2898,16 @@ class InteractionHost:
         """Visual scans for QR codes while the kiosk waits for one and only then (a video-owner
         command), told only when that changes. A failed send is sent again by the next call or
         on the next link; Visual stops scanning when the link closes. Never raises."""
-        socket = self.vision
-        if socket is None:
-            return
         try:
             wanted = self._qr_purpose() is not None
         except Exception as error:
             logging.getLogger(__name__).warning("QR scan state unknown: %s", type(error).__name__)
             wanted = False
+        # The phone held to the lens hides the guest: presence holds them meanwhile (2026-11-28).
+        self.policy.set_scanning(wanted, self.clock())
+        socket = self.vision
+        if socket is None:
+            return
         if wanted == self.qr_scan_sent:
             return
         self.qr_scan_sent = wanted  # before the send: a call meanwhile does not send it again

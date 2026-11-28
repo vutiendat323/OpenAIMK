@@ -98,8 +98,12 @@ and test counts describe their recorded runs, not current runtime state.
   near body keeps the session; nothing near for `leave_seconds` ends it. A nearer face never takes
   over while the owner is still tracked. Once in a session the guest's own face may be up to
   `presence_stay_m` (1.0 m, staff setting) away, for the QR step-back; starting, re-binding and
-  the body fallback keep `presence_distance_m`. Leave time is 2 s (staff setting, 2026-11-16).
-  See `docs/PROGRESS.md` (2026-11-16, presence).
+  the body fallback keep `presence_distance_m`. Leave time is 3 s (staff setting; 2 s from
+  2026-11-16, back to 3 s on 2026-11-28). While the kiosk waits for a code from the C920 (a Xu
+  order awaiting the guest's own Xu QR, or the Tích điểm keypad), an absence ends the session only
+  after `SCAN_LEAVE_SECONDS` (10 s): the phone on the lens hides face and body (owner 2026-11-28,
+  `docs/superpowers/specs/2026-11-28-kiosk-presence-qr-hold-design.md`).
+  See `docs/PROGRESS.md` (2026-11-16 and 2026-11-28, presence).
 - Invite (user decision 2026-11-18): a person facing the kiosk (a measured face, not a body) at
   1.2-2.0 m for 1 s hears "Bạn ơi, ghé Trend chọn món yêu thích nhé!" once per track, at most once a
   minute, never in or just after a session and never opening one (`invite.py`). It is a prerecorded
