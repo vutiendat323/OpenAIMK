@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from . import menu_knowledge
 from .agent import Agent
-from .merchant import from_environment
+from .merchant import VOUCHER_CODE_CHARS, from_environment
 from .service import Service, ServiceError
 
 
@@ -83,6 +83,12 @@ class TimingUpdate(Input):
     warning_seconds: float | None = None
 
 
+class HiddenVoucherUpdate(Input):
+    """The shop's hidden voucher code (Settings → Kiosk); empty turns it off."""
+
+    code: str = Field(max_length=VOUCHER_CODE_CHARS)
+
+
 def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     svc = service or Service(
         os.environ.get("TREND_DB", ".runtime/trendcoffee.db"),
@@ -97,6 +103,10 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
         if kiosk_host is not None and getattr(kiosk_host, "timing", None) is not None
         else KioskTiming(svc.store.path.parent / "kiosk-timing.json")
     )
+    from .hidden_voucher import for_service
+
+    # Also kept next to the database; a saved code replaces the environment's from now on.
+    hidden_voucher = for_service(svc)
     secret = staff_token if staff_token is not None else os.environ.get("TREND_STAFF_TOKEN", "")
     # Temporary switch (TREND_STAFF_PROMPT=off): Settings and the microphone buttons open without
     # the staff code prompt, so only Ctrl+Alt+S guards them. Staff HTTP routes keep the token.
@@ -249,6 +259,15 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
         # session limits always start with the next guest.
         applied = bool(kiosk_host and kiosk_host.apply_timing())
         return {**result, "applies": "now" if applied or not kiosk_host else "next_guest"}
+
+    # Staff only, reading included: anyone who knows the code can use the voucher in the app.
+    @app.get("/api/kiosk/voucher", dependencies=[Depends(staff)])
+    def kiosk_voucher():
+        return hidden_voucher.describe()
+
+    @app.put("/api/kiosk/voucher", dependencies=[Depends(staff)])
+    def update_kiosk_voucher(data: HiddenVoucherUpdate):
+        return hidden_voucher.update(data.code)
 
     @app.get("/api/kiosk/voices")
     async def kiosk_voices():

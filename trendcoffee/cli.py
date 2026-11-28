@@ -63,8 +63,10 @@ def main(argv=None):
             ws_max_size=300000,
         )
     elif args.command == "mcp":
+        from .hidden_voucher import for_service
         from .mcp_server import create_server
 
+        for_service(service)  # the hidden voucher staff saved in Settings, as the API uses
         # All diagnostics go to stderr; stdout belongs exclusively to MCP JSON-RPC.
         if not service.menu() and Path(args.bundle).exists():
             service.ingest(json.loads(Path(args.bundle).read_text()))

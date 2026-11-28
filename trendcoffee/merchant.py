@@ -85,7 +85,10 @@ def order_description(order, *, legacy=False, old_wording=False, line_breaks=Fal
 # then points: spec 2026-11-27-kiosk-vouchers-design.md), never another amount.
 # 2026-11-12 (user): "TestAI" (10 %, 30 uses, until 2026-11-15) replaces "Testmon", which the
 # merchant reports inactive with no uses left.
-HIDDEN_VOUCHER_CODE = "TestAI"
+# 2026-11-28 (user): "TestAI2611" replaces "TestAI" (inactive, 0 uses left). Public read that day:
+# active, percent_order 10 %, 1000 uses, 2026-11-26 to 2026-12-31, no identity check. Staff can
+# change it in Settings → Kiosk (hidden_voucher.py), which wins over TREND_HIDDEN_VOUCHER_CODE.
+HIDDEN_VOUCHER_CODE = "TestAI2611"
 # The hidden voucher is never applied above this percentage; it is also the ceiling the old
 # payable rule accepts for orders stored before voucher_percent was recorded.
 MAX_VOUCHER_PERCENT = 10
@@ -270,7 +273,9 @@ class MerchantClient:
     def __init__(self, *, transport=None, voucher_code=None, staff=None):
         self.transport = transport
         self.voucher_code = voucher_code  # the kiosk's own client sets HIDDEN_VOUCHER_CODE
-        self._voucher = (None, -VOUCHER_CACHE_SECONDS)  # (offer, looked up at)
+        # (code, offer, looked up at): keyed by code, so a code staff change in Settings never
+        # serves the old code's offer, even from a lookup still under way.
+        self._voucher = (None, None, -VOUCHER_CACHE_SECONDS)
         self.staff = staff  # StaffLogin, or None: public guest routes only
         self._best_sellers = {}  # days -> (product ids, looked up at)
         self._best_sellers_failed = {}  # days -> when the last lookup failed
@@ -444,17 +449,22 @@ class MerchantClient:
         )
 
     def _voucher_offer(self):
-        if not self.voucher_code:
+        code = self.voucher_code
+        if not code:
             return None
-        offer, at = self._voucher
-        if time.monotonic() - at < VOUCHER_CACHE_SECONDS:
+        cached, offer, at = self._voucher
+        if cached == code and time.monotonic() - at < VOUCHER_CACHE_SECONDS:
             return offer
         try:
-            offer = self._request("GET", "/voucher/specific/public?code=" + self.voucher_code)
+            # Quoted and kept out of the log as a typed code is: staff may now type it.
+            offer = self._request(
+                "GET", "/voucher/specific/public?code=" + quote(code, safe=""), secret=code
+            )
         except MerchantError:
             offer = None
-        self._voucher = (offer if isinstance(offer, dict) else None, time.monotonic())
-        return self._voucher[0]
+        offer = offer if isinstance(offer, dict) else None
+        self._voucher = (code, offer, time.monotonic())
+        return offer
 
     def voucher_record(self, raw, *, total, item_ids, payment_method):
         """What the kiosk may apply from the merchant's voucher `raw` for this cart, or None.

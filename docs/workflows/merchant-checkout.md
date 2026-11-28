@@ -84,8 +84,15 @@ Spec: `docs/superpowers/specs/2026-11-27-kiosk-vouchers-design.md` (live facts a
 
 - **One voucher per order**, chosen in this order: a code the guest typed on screen, else the
   member's group voucher from staff `POST /voucher/order/eligible` (largest %), else the hidden
-  voucher (`TREND_HIDDEN_VOUCHER_CODE`, unset = `TestAI`, empty = off, ≤ 10 %). Only
-  `percent_order`; `TREND_GROUP_VOUCHERS=0` turns the group path off.
+  voucher (≤ 10 %). Only `percent_order`; `TREND_GROUP_VOUCHERS=0` turns the group path off.
+- **Hidden voucher code** (2026-11-28): staff set it in Settings → Kiosk → Voucher ẩn; it shows
+  only after the staff code is typed (`GET`/`PUT /api/kiosk/voucher`, staff token, reading
+  included). Order of use: the code saved there (`.runtime/kiosk-voucher.json`, next to the
+  database; empty = off), else `TREND_HIDDEN_VOUCHER_CODE` (empty = off), else the built-in
+  `TestAI2611` (`merchant.py`). A save asks the POS first: an unknown code saves nothing
+  (`voucher_not_found`), and the POS's own spelling is kept (its lookup ignores case, but the
+  kiosk applies the offer only when the codes match exactly). It applies from the next order.
+  The screen line says whether it can apply (inactive, used up, expired, above 10 %, members only).
 - **Identity.** A voucher with `isVerificationIdentity: true` (all live ones: VIP20%TC,
   NHANVIEN20PHANTRAM, vetaumetro) works only on an order owned by a member; the POS refuses it
   otherwise (`143416`). A typed code therefore needs the guest's phone first.

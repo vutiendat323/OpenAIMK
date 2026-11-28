@@ -23,6 +23,43 @@ const english: Record<string, string> = {
   'Đã lưu. Áp dụng ngay cho khách tiếp theo.': 'Saved. Applies to the next guest.',
   'Đã lưu. Khách hiện tại giữ thiết lập cũ; áp dụng từ khách tiếp theo.':
     'Saved. The current guest keeps the old settings; applies from the next guest.',
+  'Voucher ẩn': 'Hidden voucher',
+  'Mã voucher': 'Voucher code',
+  'Kiosk tự giảm cho đơn mà không báo khách. Để trống để tắt.':
+    'The kiosk applies it to orders without telling the guest. Leave empty to turn it off.',
+  'Nhập mã nhân viên bên dưới để xem và đổi mã.':
+    'Enter the staff code below to see and change it.',
+  'Đang tắt': 'Off',
+  'Đang áp dụng: giảm {percent} %, còn {remaining} lượt, đến {ends}.':
+    'Applies: {percent} % off, {remaining} uses left, until {ends}.',
+  'Đang tắt: đơn của kiosk không có voucher ẩn.': 'Off: kiosk orders get no hidden voucher.',
+  'POS không có mã này nên không đơn nào được giảm.':
+    'The POS has no such code, so no order gets a discount.',
+  'Chưa hỏi được POS về mã này. Bạn thử lại sau nhé.':
+    'The POS could not be asked about this code. Try again later.',
+  'Mã khác chữ hoa, chữ thường so với POS nên không áp dụng. Bạn lưu lại mã nhé.':
+    'The code differs in upper/lower case from the POS, so it does not apply. Save it again.',
+  'Mã đang tắt trên POS nên không đơn nào được giảm.':
+    'The code is turned off on the POS, so no order gets a discount.',
+  'Kiosk chỉ dùng voucher giảm theo phần trăm đơn.':
+    'The kiosk only uses vouchers that take a percentage off the order.',
+  'Kiosk không tự giảm quá 10 % nên không áp dụng mã này.':
+    'The kiosk never takes more than 10 % off by itself, so this code does not apply.',
+  'Mã đã hết lượt dùng nên không đơn nào được giảm.':
+    'The code has no uses left, so no order gets a discount.',
+  'Mã chưa đến ngày dùng.': 'The code is not valid yet.',
+  'Mã đã hết hạn nên không đơn nào được giảm.':
+    'The code has expired, so no order gets a discount.',
+  'Mã cần xác minh danh tính nên chỉ giảm cho đơn của thành viên.':
+    'The code needs identity verification, so only members’ orders get the discount.',
+  'POS trả về voucher không đọc được.': 'The POS returned a voucher that cannot be read.',
+  'Đã lưu mã. Áp dụng từ đơn tiếp theo.': 'Code saved. Applies from the next order.',
+  'Đã tắt voucher ẩn từ đơn tiếp theo.': 'Hidden voucher off from the next order.',
+  'POS không có mã voucher này. Bạn kiểm tra chữ hoa, chữ thường nhé.':
+    'The POS has no such voucher code. Check upper and lower case.',
+  'Mã voucher không hợp lệ.': 'The voucher code is not valid.',
+  'Kiosk chưa bật kết nối quán nên không có voucher ẩn.':
+    'The kiosk is not connected to the shop, so there is no hidden voucher.',
   'Khôi phục mặc định': 'Restore defaults',
   'Đang lưu…': 'Saving…',
   Lưu: 'Save',

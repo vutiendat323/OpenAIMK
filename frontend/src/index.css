@@ -4562,6 +4562,11 @@ p {
   text-align: left;
   -webkit-text-security: disc;
 }
+/* The hidden voucher code stays readable: staff check its spelling (case-sensitive). */
+.kiosk-voucher-code input {
+  width: 160px;
+  text-align: left;
+}
 .kiosk-timing-input input[aria-invalid='true'] {
   border-color: #c0392b;
 }

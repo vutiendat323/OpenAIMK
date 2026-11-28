@@ -3810,3 +3810,35 @@ Specs: [camera QR](superpowers/specs/2026-11-27-kiosk-camera-qr-design.md),
 - Not committed (shared working tree). Files of this work include `frontend/src/useKioskVoice.ts` (`code`, `jpeg`
   on `KioskEvent`), `frontend/src/qrHints.test.ts`, `frontend/src/components/KeypadPad.tsx`, `QrScanDialog.tsx`,
   `CameraPreview.tsx`, `qrPreview.ts`, `Visual/application/read_qr.py`, `Visual/infrastructure/qr/`.
+
+## Hidden voucher: TestAI2611, and staff set the code in Settings → Kiosk — 2026-11-28
+
+- User request: hidden voucher code `TestAI` → `TestAI2611`, and a Settings screen to set/edit it.
+  Public POS read: `TestAI` inactive, 0 uses left (the hidden voucher had been giving nothing);
+  `TestAI2611` active, `percent_order` 10 %, 1000 uses, 2026-11-26 to 2026-12-31, no identity
+  check, VietQR and Xu allowed; all 87 menu items are among its products; `hidden_voucher()` on a
+  sample cart gives 10 %. `HIDDEN_VOUCHER_CODE = "TestAI2611"` (`merchant.py`).
+- Settings → Kiosk → "Voucher ẩn" (owner's choice: the code shows only after the staff code, since
+  anyone with it can use the voucher in the Trend app). `trendcoffee/hidden_voucher.py`, staff-only
+  `GET`/`PUT /api/kiosk/voucher`; saved in `.runtime/kiosk-voucher.json` (0600), which wins over
+  `TREND_HIDDEN_VOUCHER_CODE` and the built-in code; empty = off. A save asks the POS first: unknown
+  code → `voucher_not_found`, nothing saved. The POS lookup ignores case (`testai2611` answers
+  `TestAI2611`) but `hidden_voucher()` needs the exact code, so the POS spelling is saved. The line
+  under the field says if it applies or why not. Code never logged.
+- Fixed with it: the offer cache is keyed by code (a change applies at once, never the old offer),
+  and the lookup quotes the code and hides it from rejection logs.
+- Tests: `tests/test_hidden_voucher_setting.py` (28), two default-code asserts updated; root 1408
+  passed + the 4 known failures, 13 collection errors; frontend 197 (`hiddenVoucher.test.ts`,
+  `HiddenVoucherField.test.tsx`); ruff, typecheck, oxlint, prettier clean. Headless Chromium on a
+  separate API (port 18080, own DB): field disabled until the staff code, then `TestAI2611` with
+  "Đang áp dụng: giảm 10 %, còn 1000 lượt, đến 31/12/2026."; an unknown code refused; `testai2611`
+  saved as `TestAI2611`.
+- Deployed: frontend built, API restarted (PID 156788); live `GET /api/kiosk/voucher` → 403 without
+  the staff code, `TestAI2611` with it; no saved file yet (the built-in code is in use). Not committed.
+- Note: the MCP server (`trendcoffee mcp`) also loads the saved code. The on-screen keyboard covers
+  the Save button while a Settings field has focus (as before): tap outside it (e.g. the dialog
+  title) to close it, then tap Lưu; a physical Enter in the field also saves. Pages open before
+  the build keep the old bundle (no auto-reload): reload the kiosk and Katana browsers.
+- Live effect: from this restart every eligible kiosk order gets the hidden 10 % (the QR amount is
+  lower than the listed total), as before TestAI ran out. Acceptance still open: the first real
+  order (e.g. 35,000 → 31,500 on the POS).

@@ -1,5 +1,6 @@
 import type { MenuCategory, MenuItem, Order, Payment, Progress } from './types'
 import type { KioskTimingInfo, TimingValues } from './kioskTiming'
+import type { HiddenVoucherInfo } from './hiddenVoucher'
 
 const messages: Record<string, string> = {
   invalid_session: 'Phiên khách đã hết hạn. Bạn tải lại trang để bắt đầu lại.',
@@ -32,6 +33,9 @@ const messages: Record<string, string> = {
   xu_scan_closed: 'Đơn này không còn chờ quét mã Xu.',
   voucher_dropped: 'Voucher không còn áp dụng, bạn xem lại tổng tiền nhé',
   voucher_unverified: 'Chưa kiểm tra được voucher, bạn thử lại hoặc bỏ voucher nhé',
+  voucher_not_found: 'POS không có mã voucher này. Bạn kiểm tra chữ hoa, chữ thường nhé.',
+  invalid_voucher_code: 'Mã voucher không hợp lệ.',
+  merchant_disabled: 'Kiosk chưa bật kết nối quán nên không có voucher ẩn.',
 }
 export class ApiError extends Error {
   code: string
@@ -113,6 +117,11 @@ export const api = {
       'PUT',
       values,
     ),
+  // Staff only, reading included: the code lets anyone use the voucher in the Trend app.
+  hiddenVoucher: (staffCode: string) =>
+    request<HiddenVoucherInfo>('kiosk/voucher', staffCode, 'GET', undefined, 12000),
+  saveHiddenVoucher: (staffCode: string, code: string) =>
+    request<HiddenVoucherInfo>('kiosk/voucher', staffCode, 'PUT', { code }, 12000),
 }
 export const money = (value: number) => new Intl.NumberFormat('vi-VN').format(value) + 'đ'
 export const folded = (value: string) =>

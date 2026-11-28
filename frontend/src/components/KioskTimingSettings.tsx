@@ -3,7 +3,10 @@ import { Button } from './ui/button'
 import { api } from '../api'
 import { parseTimingInput, timingErrors, timingGroups } from '../kioskTiming'
 import type { KioskTimingInfo, TimingField, TimingValues } from '../kioskTiming'
+import { hiddenVoucherChanged } from '../hiddenVoucher'
+import type { HiddenVoucherInfo } from '../hiddenVoucher'
 import { usePreferences } from '../usePreferences'
+import { HiddenVoucherField } from './HiddenVoucherField'
 
 type Drafts = Record<TimingField, string>
 
@@ -18,6 +21,40 @@ export function KioskTimingSettings() {
   const [staffCode, setStaffCode] = useState('')
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  // The hidden voucher, read for the staff code typed below (never stored in the browser).
+  const [voucher, setVoucher] = useState<{
+    staff: string
+    info?: HiddenVoucherInfo
+    error?: string
+  } | null>(null)
+  const [voucherDraft, setVoucherDraft] = useState('')
+  const [voucherStatus, setVoucherStatus] = useState<{
+    kind: 'ok' | 'error'
+    text: string
+  } | null>(null)
+
+  useEffect(() => {
+    const staff = staffCode.trim()
+    if (!staff) return
+    let active = true
+    // Asked once typing pauses, so a half-typed staff code does not reach the server per key.
+    const timer = setTimeout(() => {
+      api
+        .hiddenVoucher(staff)
+        .then((info) => {
+          if (!active) return
+          setVoucher({ staff, info })
+          setVoucherDraft(info.code)
+        })
+        .catch((error: Error) => {
+          if (active) setVoucher({ staff, error: error.message })
+        })
+    }, 400)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [staffCode])
 
   useEffect(() => {
     let active = true
@@ -49,6 +86,9 @@ export function KioskTimingSettings() {
     !!info &&
     !!values &&
     (Object.keys(values) as TimingField[]).some((name) => values[name] !== info.values[name])
+  const loaded = voucher && voucher.staff === staffCode.trim() ? voucher : null
+  const voucherInfo = loaded?.info ?? null
+  const voucherChanged = hiddenVoucherChanged(voucherInfo, voucherDraft)
 
   if (!info || !drafts || !values) {
     return (
@@ -60,21 +100,42 @@ export function KioskTimingSettings() {
 
   async function save() {
     if (!values || Object.keys(errors).length) return
+    const staff = staffCode.trim()
     setSaving(true)
     setStatus(null)
+    setVoucherStatus(null)
     try {
-      const result = await api.saveKioskTiming(staffCode.trim(), values)
-      setInfo(result)
-      setDrafts(asDrafts(result.values))
-      setStatus({
-        kind: 'ok',
-        text:
-          result.applies === 'now'
-            ? 'Đã lưu. Áp dụng ngay cho khách tiếp theo.'
-            : 'Đã lưu. Khách hiện tại giữ thiết lập cũ; áp dụng từ khách tiếp theo.',
-      })
-    } catch (error) {
-      setStatus({ kind: 'error', text: (error as Error).message })
+      if (changed) {
+        try {
+          const result = await api.saveKioskTiming(staff, values)
+          setInfo(result)
+          setDrafts(asDrafts(result.values))
+          setStatus({
+            kind: 'ok',
+            text:
+              result.applies === 'now'
+                ? 'Đã lưu. Áp dụng ngay cho khách tiếp theo.'
+                : 'Đã lưu. Khách hiện tại giữ thiết lập cũ; áp dụng từ khách tiếp theo.',
+          })
+        } catch (error) {
+          setStatus({ kind: 'error', text: (error as Error).message })
+        }
+      }
+      if (voucherChanged) {
+        try {
+          const saved = await api.saveHiddenVoucher(staff, voucherDraft.trim())
+          setVoucher({ staff, info: saved })
+          setVoucherDraft(saved.code)
+          setVoucherStatus({
+            kind: 'ok',
+            text: saved.code
+              ? 'Đã lưu mã. Áp dụng từ đơn tiếp theo.'
+              : 'Đã tắt voucher ẩn từ đơn tiếp theo.',
+          })
+        } catch (error) {
+          setVoucherStatus({ kind: 'error', text: (error as Error).message })
+        }
+      }
     } finally {
       setSaving(false)
     }
@@ -135,6 +196,16 @@ export function KioskTimingSettings() {
           })}
         </fieldset>
       ))}
+      <HiddenVoucherField
+        info={voucherInfo}
+        error={loaded?.error}
+        draft={voucherDraft}
+        onDraft={(text) => {
+          setVoucherStatus(null)
+          setVoucherDraft(text)
+        }}
+        status={voucherStatus}
+      />
       <div className="settings-row kiosk-timing-row">
         <label htmlFor="kiosk-timing-staff">{t('Mã nhân viên')}</label>
         <span className="kiosk-timing-input kiosk-timing-code">
@@ -178,7 +249,12 @@ export function KioskTimingSettings() {
         </Button>
         <Button
           type="submit"
-          disabled={saving || !changed || !staffCode.trim() || Object.keys(errors).length > 0}
+          disabled={
+            saving ||
+            !(changed || voucherChanged) ||
+            !staffCode.trim() ||
+            Object.keys(errors).length > 0
+          }
         >
           {t(saving ? 'Đang lưu…' : 'Lưu')}
         </Button>

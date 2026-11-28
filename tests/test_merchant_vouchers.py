@@ -304,7 +304,7 @@ def test_hidden_voucher_code_comes_from_the_environment(monkeypatch):
 
     monkeypatch.setenv("TREND_MERCHANT_ENABLED", "1")
     monkeypatch.delenv("TREND_HIDDEN_VOUCHER_CODE", raising=False)
-    assert from_environment().voucher_code == "TestAI"
+    assert from_environment().voucher_code == "TestAI2611"
     monkeypatch.setenv("TREND_HIDDEN_VOUCHER_CODE", "NEW1")
     assert from_environment().voucher_code == "NEW1"
     monkeypatch.setenv("TREND_HIDDEN_VOUCHER_CODE", " NEW2 ")
