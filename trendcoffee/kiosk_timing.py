@@ -25,7 +25,8 @@ FIELDS = {
     "presence_stay_m": (1.0, 0.3, 3.0),
     "enter_seconds": (2.0, 0.5, 10.0),
     "leave_seconds": (3.0, 1.0, 30.0),
-    "idle_seconds": (120.0, 15.0, 600.0),
+    # Minimum 1 s (user decision 2026-11-28; it was 15 s): staff can test the quiet prompt quickly.
+    "idle_seconds": (120.0, 1.0, 600.0),
     "session_limit_seconds": (600.0, 120.0, 3600.0),
     "warning_seconds": (60.0, 0.0, 300.0),
 }

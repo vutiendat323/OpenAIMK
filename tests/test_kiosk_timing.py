@@ -36,7 +36,7 @@ def test_a_stored_file_from_before_the_stay_distance_keeps_its_values(tmp_path):
 def test_values_are_saved_and_survive_a_restart(tmp_path):
     path = tmp_path / "kiosk-timing.json"
     KioskTiming(path).update({"enter_seconds": 1.5, "idle_seconds": 90})
-    assert KioskTiming(path).update({"idle_seconds": 15})["values"]["idle_seconds"] == 15.0
+    assert KioskTiming(path).update({"idle_seconds": 1})["values"]["idle_seconds"] == 1.0
     KioskTiming(path).update({"idle_seconds": 90})
     reloaded = KioskTiming(path)
     assert reloaded.values["enter_seconds"] == 1.5
@@ -49,7 +49,7 @@ def test_values_are_saved_and_survive_a_restart(tmp_path):
     [
         {"enter_seconds": 0},
         {"idle_seconds": 10_000},
-        {"idle_seconds": 14.9},  # the shortest quiet before Trend asks is 15 s
+        {"idle_seconds": 0.9},  # the shortest quiet before Trend asks is 1 s
         {"presence_distance_m": float("nan")},
         {"leave_seconds": True},
         {"leave_seconds": "3"},
