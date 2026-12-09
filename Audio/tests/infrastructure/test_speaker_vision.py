@@ -3,12 +3,15 @@
 import asyncio
 import base64
 import json
+import struct
 import time
 from contextlib import asynccontextmanager
 
+import numpy as np
 import pytest
 
 from audio.domain.evidence import FaceTrackBuffer
+from audio.domain.lips import CROP_SIDE, LipCrops
 from audio.infrastructure.config.toml_store import load_speaker_settings
 from audio.infrastructure.vision.asd_bridge import VisionAudioBridge
 
@@ -31,7 +34,7 @@ class FakeSocket:
         value = await self.inbound.get()
         if value is None:
             raise StopAsyncIteration
-        return json.dumps(value)
+        return value if isinstance(value, bytes) else json.dumps(value)
 
     def status(self, stream_id, status):
         self.inbound.put_nowait(
@@ -672,3 +675,160 @@ async def test_pushed_asd_reaches_the_face_buffer_and_is_aged(monkeypatch):
     )
     assert len(bridge.asd_age_ms) == 1 and bridge.asd_age_ms[0] >= 0
     await bridge.close()
+
+
+def _crop_message(track_id, ts, fill=7, *, magic=b"LIP1", side=CROP_SIDE):
+    header = struct.pack("<4sid", magic, track_id, ts)
+    return header + bytes([fill]) * (side * side)
+
+
+async def _ready_bridge(monkeypatch, crops):
+    sockets = [FakeSocket()]
+    _sequenced_connect(monkeypatch, sockets)
+    bridge = VisionAudioBridge("ws://vision", "voice-1", FaceTrackBuffer(), crops=crops)
+    await bridge.start()
+    await eventually(lambda: bool(sockets[0].sent))
+    stream_id = sockets[0].sent[0]["stream_id"]
+    sockets[0].status(stream_id, "ready")
+    await eventually(lambda: bridge.ready)
+    return bridge, sockets, stream_id
+
+
+@pytest.mark.anyio
+async def test_the_bridge_subscribes_to_crops_after_the_stream_starts(monkeypatch):
+    sockets = [FakeSocket(), FakeSocket()]
+    _sequenced_connect(monkeypatch, sockets)
+    bridge = VisionAudioBridge(
+        "ws://vision", "voice-1", FaceTrackBuffer(), crops=LipCrops()
+    )
+    await bridge.start()
+    await eventually(lambda: bool(sockets[0].sent))
+    first = sockets[0].sent[0]
+    await asyncio.sleep(0.03)
+    assert all(m["cmd"] != "asd_crops" for m in sockets[0].sent)  # not before ready
+    sockets[0].status(first["stream_id"], "ready")
+    await eventually(lambda: any(m["cmd"] == "asd_crops" for m in sockets[0].sent))
+    sub = next(m for m in sockets[0].sent if m["cmd"] == "asd_crops")
+    assert sub == {"cmd": "asd_crops", "stream_id": first["stream_id"], "on": True}
+
+    sockets[0].inbound.put_nowait(None)  # Vision restarts: subscribe again
+    await eventually(lambda: bool(sockets[1].sent))
+    second = sockets[1].sent[0]["stream_id"]
+    sockets[1].status(second, "ready")
+    await eventually(lambda: any(m["cmd"] == "asd_crops" for m in sockets[1].sent))
+    assert (
+        next(m for m in sockets[1].sent if m["cmd"] == "asd_crops")["stream_id"]
+        == second
+    )
+    await bridge.close()
+
+
+@pytest.mark.anyio
+async def test_binary_crops_reach_the_buffer(monkeypatch):
+    crops = LipCrops()
+    crops.set_track(7)
+    bridge, sockets, _ = await _ready_bridge(monkeypatch, crops)
+    now = time.time()
+    sockets[0].inbound.put_nowait(_crop_message(7, now, fill=9))
+    sockets[0].inbound.put_nowait(_crop_message(8, now + 0.04))  # another track
+    await eventually(lambda: bridge.crops_received == 2)
+    assert bridge.crops_bad == 0
+    window = crops.window(now - 0.02, now + 0.02, min_coverage=0.5)
+    assert window is not None and window.shape == (1, CROP_SIDE, CROP_SIDE)
+    assert int(window[0, 0, 0]) == 9  # track 7's crop; track 8's was dropped
+    await bridge.close()
+
+
+@pytest.mark.anyio
+async def test_a_malformed_crop_is_counted_and_dropped(monkeypatch):
+    crops = LipCrops()
+    crops.set_track(7)
+    bridge, sockets, _ = await _ready_bridge(monkeypatch, crops)
+    now = time.time()
+    sockets[0].inbound.put_nowait(_crop_message(7, now, magic=b"XXXX"))
+    sockets[0].inbound.put_nowait(_crop_message(7, now, side=100))
+    sockets[0].inbound.put_nowait(b"LIP1")  # shorter than the header
+    sockets[0].inbound.put_nowait(_crop_message(7, now + 0.04))  # the loop lives on
+    await eventually(lambda: bridge.crops_received == 1)
+    assert bridge.crops_bad == 3
+    await bridge.close()
+
+
+@pytest.mark.anyio
+async def test_a_refused_subscription_keeps_the_bridge_working(monkeypatch):
+    crops = LipCrops()
+    crops.set_track(7)
+    bridge, sockets, stream_id = await _ready_bridge(monkeypatch, crops)
+    sockets[0].inbound.put_nowait(
+        {"event": "asd_crops_status", "stream_id": stream_id, "status": "not_owner"}
+    )
+    sockets[0].inbound.put_nowait(_crop_message(7, time.time()))
+    await eventually(lambda: bridge.crops_received == 1)
+    assert bridge.ready
+    await bridge.close()
+
+
+@pytest.mark.anyio
+async def test_without_a_buffer_nothing_changes(monkeypatch):
+    sockets = [FakeSocket()]
+    _sequenced_connect(monkeypatch, sockets)
+    bridge = VisionAudioBridge("ws://vision", "voice-1", FaceTrackBuffer())
+    await bridge.start()
+    await eventually(lambda: bool(sockets[0].sent))
+    stream_id = sockets[0].sent[0]["stream_id"]
+    sockets[0].status(stream_id, "ready")
+    await eventually(lambda: bridge.ready)
+    sockets[0].inbound.put_nowait(_crop_message(7, time.time()))
+    bridge.pin(7)
+    await eventually(lambda: any(m["cmd"] == "asd_track" for m in sockets[0].sent))
+    await asyncio.sleep(0.05)
+    assert all(m["cmd"] != "asd_crops" for m in sockets[0].sent)
+    assert bridge.crops_received == 0 and bridge.crops_bad == 0
+    assert bridge.ready
+    await bridge.close()
+
+
+@pytest.mark.anyio
+async def test_the_v1_fallback_does_not_subscribe(monkeypatch):
+    sockets = [FakeSocket(), FakeSocket()]
+    _sequenced_connect(monkeypatch, sockets)
+    bridge = VisionAudioBridge(
+        "ws://vision", "voice-1", FaceTrackBuffer(), crops=LipCrops()
+    )
+    await bridge.start()
+    await eventually(lambda: bool(sockets[0].sent))
+    sockets[0].status(sockets[0].sent[0]["stream_id"], "invalid")
+    await eventually(lambda: bool(sockets[1].sent))
+    sockets[1].status(sockets[1].sent[0]["stream_id"], "ready")
+    await eventually(lambda: bridge.ready)
+    await asyncio.sleep(0.05)
+    assert all(m["cmd"] != "asd_crops" for m in sockets[1].sent)
+    await bridge.close()
+
+
+def _grey():
+    return np.zeros((CROP_SIDE, CROP_SIDE), np.uint8)
+
+
+def _held(crops, ts):
+    return crops.coverage(ts - 0.02, ts + 0.02) > 0
+
+
+def test_pin_sets_the_crop_track():
+    crops = LipCrops()
+    bridge = VisionAudioBridge("ws://vision", "voice-1", FaceTrackBuffer(), crops=crops)
+    now = time.time()
+    crops.add(7, now, _grey())
+    assert not _held(crops, now)  # no track followed yet
+    bridge.pin(7)
+    crops.add(7, now + 0.04, _grey())
+    assert _held(crops, now + 0.04)
+    bridge.pin(8)  # another guest: track 7's crops are dropped
+    assert not _held(crops, now + 0.04)
+    crops.add(7, now + 0.08, _grey())
+    crops.add(8, now + 0.08, _grey())
+    assert _held(crops, now + 0.08)
+    bridge.pin(None)  # no pin, no track
+    assert not _held(crops, now + 0.08)
+    crops.add(8, now + 0.12, _grey())
+    assert not _held(crops, now + 0.12)

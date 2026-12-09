@@ -37,7 +37,10 @@ packages = ["src/audio"]
 target-version = "py311"
 src = ["src", "tests"]
 # Vendored ClearerVoice-Studio model code keeps its upstream style (see its SOURCE.md).
-extend-exclude = ["src/audio/infrastructure/tse/mossformer2"]
+extend-exclude = [
+    "src/audio/infrastructure/tse/mossformer2",
+    "src/audio/infrastructure/tse/av_mossformer2",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]

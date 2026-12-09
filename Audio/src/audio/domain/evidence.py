@@ -13,6 +13,11 @@ from dataclasses import dataclass
 # is judged by the customer's mouth within 0.3 s either side of it.
 VISION_WINDOW_SECS = 0.3
 LIP_SYNC_VALID_SECS = 2.0  # a lip-sync result older than this is no answer
+# The voice gate re-reads a separated packet's ASD from the window ending about two
+# packets after it, at least one (offline sweep 2026-12-04: it stopped a still face and
+# silenced 4.9 % of the guest's own speech; the newest window silenced 7-18 %).
+ASD_REREAD_LAG_SECS = 0.16
+ASD_REREAD_MIN_LAG_SECS = 0.08
 
 
 class FaceTrackBuffer:
@@ -167,11 +172,59 @@ class FaceTrackBuffer:
         self, track_id: int, t0: float, t1: float, *, stream_id: str, now: float
     ) -> float | None:
         """Mean of the current stream's newest complete 25-bin ASD window."""
-        if not stream_id or not all(map(math.isfinite, (t0, t1, now))) or t1 <= t0:
+        if not math.isfinite(now):
             return None
+        valid = [
+            (start, values)
+            for start, values in self._covering_asd(track_id, t0, t1, stream_id)
+            if now - (start + 1.0) <= 1.0
+        ]
+        if not valid:
+            return None
+        start, values = max(valid, key=lambda item: item[0])
+        return self._asd_mean(start, values, t0, t1, stream_id)
+
+    def active_speaker_after(
+        self,
+        track_id: int,
+        t0: float,
+        t1: float,
+        *,
+        stream_id: str,
+        lag: float = ASD_REREAD_LAG_SECS,
+        min_lag: float = ASD_REREAD_MIN_LAG_SECS,
+    ) -> float | None:
+        """The span's own ASD bins re-read from a window that ends after it.
+
+        Of the current stream's complete windows covering the span, the one ending
+        closest to ``t1 + lag`` among those ending at or after ``t1 + min_lag`` (the
+        earlier on a tie); without one, the newest covering window. The voice gate
+        reads a separated packet's ASD this way once its separation is back: the
+        packet's own window lets a still face through, the newest one loses words.
+        """
+        windows = self._covering_asd(track_id, t0, t1, stream_id)
+        later = [w for w in windows if w[0] + 1.0 >= t1 + min_lag - 1e-3]
+        if later:
+            # Distances to the millisecond: a tie is not decided by float noise.
+            start, values = min(
+                later, key=lambda w: (round(abs(w[0] + 1.0 - (t1 + lag)), 3), w[0])
+            )
+        elif windows:
+            start, values = max(windows, key=lambda item: item[0])
+        else:
+            return None
+        return self._asd_mean(start, values, t0, t1, stream_id)
+
+    def _covering_asd(
+        self, track_id: int, t0: float, t1: float, stream_id: str
+    ) -> list[tuple[float, Sequence[float]]]:
+        """(start, probabilities) of the track's well-formed 25-bin ASD windows of
+        the current stream that cover [t0, t1]."""
+        if not stream_id or not all(map(math.isfinite, (t0, t1))) or t1 <= t0:
+            return []
         with self._lock:
             if stream_id != self._asd_stream:
-                return None
+                return []
             if self._asd_pushed:
                 windows = [
                     dict(w) for w in self._asd_windows if w.get("track_id") == track_id
@@ -214,11 +267,19 @@ class FaceTrackBuffer:
             end = start + 1.0
             # 1 ms slack: Vision's window end and this chunk end are separate
             # float sums of the same samples at Unix-second magnitudes.
-            if start <= t0 + 1e-3 and t1 <= end + 1e-3 and now - end <= 1.0:
+            if start <= t0 + 1e-3 and t1 <= end + 1e-3:
                 valid.append((start, values))
-        if not valid:
-            return None
-        start, values = max(valid, key=lambda item: item[0])
+        return valid
+
+    def _asd_mean(
+        self,
+        start: float,
+        values: Sequence[float],
+        t0: float,
+        t1: float,
+        stream_id: str,
+    ) -> float | None:
+        """The window's bins weighted by their overlap with [t0, t1]."""
         weighted = sum(
             p * max(0.0, min(t1, start + (i + 1) * 0.04) - max(t0, start + i * 0.04))
             for i, p in enumerate(values)

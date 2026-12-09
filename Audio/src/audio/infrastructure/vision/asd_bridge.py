@@ -7,11 +7,15 @@ import base64
 import json
 import logging
 import math
+import struct
 import time
 import uuid
 from collections import deque
 
+import numpy as np
+
 from audio.domain.evidence import AudioSpan, FaceTrackBuffer
+from audio.domain.lips import CROP_SIDE, LipCrops
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +29,12 @@ _MAX_AGES = 512
 # A v1 Vision sends ASD with its faces events, outside this bridge: the wait
 # polls for it this often. A v2 push (`_on_asd`) wakes the wait at once.
 _EVIDENCE_POLL_SECS = 0.01
+# Visual's lip-crop frames (Visual/presentation/ws_server.py; Audio does not import
+# Visual, so the wire format is mirrored): magic, track id (int32), camera time
+# (float64), then CROP_SIDE x CROP_SIDE uint8 pixels, row-major.
+LIP_CROP_MAGIC = b"LIP1"
+_CROP_HEADER = struct.Struct("<4sid")
+_CROP_BYTES = CROP_SIDE * CROP_SIDE
 
 
 def _now() -> float:
@@ -32,8 +42,19 @@ def _now() -> float:
 
 
 class VisionAudioBridge:
-    def __init__(self, url: str, session_id: str, faces: FaceTrackBuffer) -> None:
+    def __init__(
+        self,
+        url: str,
+        session_id: str,
+        faces: FaceTrackBuffer,
+        *,
+        crops: LipCrops | None = None,
+    ) -> None:
         self._url = url
+        self._crops = crops
+        # Face crops of the followed guest: in memory only, never logged or written.
+        self.crops_received = 0
+        self.crops_bad = 0
         self._session_id = session_id
         self._faces = faces
         self._task: asyncio.Task | None = None
@@ -131,6 +152,8 @@ class VisionAudioBridge:
     def pin(self, track_id: int | None) -> None:
         """Hold Vision's ASD on the locked customer (v2); None lets it pick
         the nearest face. Remembered across reconnects."""
+        if self._crops is not None:
+            self._crops.set_track(track_id)
         if track_id == self._pin:
             return
         self._pin = track_id
@@ -150,6 +173,23 @@ class VisionAudioBridge:
             self.asd_age_ms.append((_now() - (t0 + 1.0)) * 1000.0)
         self._faces.add_asd(event)
         self._asd_pushed.set()
+
+    def _on_crop(self, raw: bytes | bytearray) -> None:
+        """One binary frame from Visual; a bad one is counted, never fatal."""
+        if (
+            len(raw) != _CROP_HEADER.size + _CROP_BYTES
+            or bytes(raw[:4]) != LIP_CROP_MAGIC
+        ):
+            self.crops_bad += 1
+            return
+        _, track_id, ts = _CROP_HEADER.unpack_from(raw)
+        pixels = np.frombuffer(raw, np.uint8, _CROP_BYTES, _CROP_HEADER.size)
+        try:
+            self._crops.add(track_id, ts, pixels.reshape(CROP_SIDE, CROP_SIDE))
+        except ValueError:
+            self.crops_bad += 1
+            return
+        self.crops_received += 1
 
     async def wait_for_evidence(
         self,
@@ -258,6 +298,8 @@ class VisionAudioBridge:
         self._queued.clear()
         self._start, self._samples = None, 0
         self._seq = 0
+        if self._crops is not None:
+            self._crops.clear()
 
     async def _send(self, ws, stream_id: str) -> None:
         try:
@@ -343,6 +385,12 @@ class VisionAudioBridge:
                             )
                         )
                         async for raw in ws:
+                            if self._crops is not None and isinstance(
+                                raw, (bytes, bytearray)
+                            ):
+                                if self._ready:
+                                    self._on_crop(raw)
+                                continue
                             try:
                                 event = json.loads(raw)
                             except (TypeError, ValueError):
@@ -389,6 +437,17 @@ class VisionAudioBridge:
                             if event.get("event") == "asd":
                                 self._on_asd(event, stream_id)
                                 continue
+                            if event.get("event") == "asd_crops_status":
+                                if (
+                                    event.get("stream_id") == stream_id
+                                    and event.get("status") != "ok"
+                                ):
+                                    logger.warning(
+                                        "Vision lip crops refused (%s); "
+                                        "continuing without crops",
+                                        event.get("status"),
+                                    )
+                                continue
                             if (
                                 event.get("event") != "asd_audio_status"
                                 or event.get("stream_id") != stream_id
@@ -406,6 +465,16 @@ class VisionAudioBridge:
                                 if sender is None:
                                     sender = asyncio.create_task(
                                         self._send(ws, stream_id)
+                                    )
+                                if self._version == 2 and self._crops is not None:
+                                    await ws.send(
+                                        json.dumps(
+                                            {
+                                                "cmd": "asd_crops",
+                                                "stream_id": stream_id,
+                                                "on": True,
+                                            }
+                                        )
                                     )
                             elif status == "invalid" and self._version == 2:
                                 # A Vision older than v2: no pins, ASD via faces.

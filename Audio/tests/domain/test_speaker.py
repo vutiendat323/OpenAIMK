@@ -426,6 +426,84 @@ def test_asd_lookup_selects_newest_valid_window():
     ) == pytest.approx(0.2)
 
 
+# The gate's ASD re-read of a separated packet [100.0, 100.08] from a Light-ASD window
+# that ends after it (AV-MossFormer2 gate, 2026-12-04 sweep: two packets later).
+
+
+def _asd_window(end, values, *, track=7, stream="s"):
+    return {
+        "stream_id": stream,
+        "track_id": track,
+        "t0": end - 1.0,
+        "frame_secs": 0.04,
+        "probabilities": list(values),
+    }
+
+
+def _pushed(*windows):
+    faces = FaceTrackBuffer()
+    faces.set_asd_stream("s")
+    faces.use_pushed_asd(True)
+    for window in windows:
+        faces.add_asd(window)
+    return faces
+
+
+def _re_read(faces, stream_id="s"):
+    return faces.active_speaker_after(7, 100.0, 100.08, stream_id=stream_id)
+
+
+def test_asd_re_read_takes_the_window_ending_two_packets_after_the_packet():
+    # Windows end every 80 ms after the packet, lag L scoring L / 10: not the packet's
+    # own window (0.0), not the newest (0.6).
+    faces = _pushed(
+        *(_asd_window(100.08 + 0.08 * lag, [lag / 10] * 25) for lag in range(7))
+    )
+    assert _re_read(faces) == pytest.approx(0.2)
+
+
+def test_asd_re_read_is_the_mean_of_the_packets_own_two_bins():
+    values = [0.5] * 25
+    values[19], values[20] = 0.2, 0.6  # [100.0, 100.08] in the window ending at 100.24
+    faces = _pushed(_asd_window(100.24, values))
+    assert _re_read(faces) == pytest.approx(0.4)
+
+
+def test_asd_re_read_takes_the_closest_window_ending_a_packet_or_more_after_it():
+    # The packet's own window (lag 0) is left out; lag 3 is closer to lag 2 than lag 6.
+    faces = _pushed(
+        _asd_window(100.08, [0.0] * 25),
+        _asd_window(100.32, [0.3] * 25),
+        _asd_window(100.56, [0.6] * 25),
+    )
+    assert _re_read(faces) == pytest.approx(0.3)
+    # Lag 1 and lag 3 are equally close: the earlier one.
+    faces = _pushed(_asd_window(100.16, [0.1] * 25), _asd_window(100.32, [0.3] * 25))
+    assert _re_read(faces) == pytest.approx(0.1)
+
+
+def test_asd_re_read_falls_back_to_the_newest_covering_window():
+    # No window ends a packet or more after the packet: the newest one covering it.
+    faces = _pushed(_asd_window(100.08, [0.2] * 25), _asd_window(100.12, [0.7] * 25))
+    assert _re_read(faces) == pytest.approx(0.7)
+
+
+def test_asd_re_read_needs_a_valid_covering_window_of_the_track_and_stream():
+    faces = _pushed(
+        _asd_window(100.04, [0.9] * 25),  # ends before the packet does
+        _asd_window(100.24, [0.9] * 25, track=3),  # another face
+        _asd_window(100.24, [0.9] * 24),  # malformed
+        _asd_window(100.32, [float("nan")] * 25),  # malformed
+    )
+    assert _re_read(faces) is None
+    faces.add_asd(_asd_window(100.40, [0.8] * 25))
+    assert _re_read(faces) == pytest.approx(0.8)
+    assert _re_read(faces, stream_id="old") is None
+    assert faces.active_speaker_after(7, 100.08, 100.0, stream_id="s") is None
+    faces.set_asd_stream("new")
+    assert _re_read(faces) is None
+
+
 @pytest.mark.parametrize(
     ("probability", "mouth", "expected"),
     [(0.7, 0.05, A), (0.3, 0.9, R), (0.5, 0.9, A), (0.5, 0.05, R)],
