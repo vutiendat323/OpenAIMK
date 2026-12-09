@@ -13,5 +13,16 @@ export default defineConfig({
       '/voice-capture.js': 'http://127.0.0.1:8080',
     },
   },
-  build: { outDir: '../trendcoffee/static', emptyOutDir: false, assetsDir: 'kiosk-assets' },
+  build: {
+    outDir: '../trendcoffee/static',
+    emptyOutDir: false,
+    assetsDir: 'kiosk-assets',
+    // Two pages: the guest kiosk, and the staff dashboard served at /dashboard.
+    rolldownOptions: {
+      input: {
+        index: path.resolve(import.meta.dirname, 'index.html'),
+        dashboard: path.resolve(import.meta.dirname, 'dashboard.html'),
+      },
+    },
+  },
 })

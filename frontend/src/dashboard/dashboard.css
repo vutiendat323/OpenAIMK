@@ -1,0 +1,254 @@
+@import '../index.css';
+
+/* The staff dashboard only; the guest kiosk never loads this file. */
+
+/* The state variants the template's classes are written with (shadcn/tailwind.css). */
+@custom-variant data-open {
+  &:where([data-state='open']),
+  &:where([data-open]:not([data-open='false'])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state='closed']),
+  &:where([data-closed]:not([data-closed='false'])) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-disabled='true']),
+  &:where([data-disabled]:not([data-disabled='false'])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state='active']),
+  &:where([data-active]:not([data-active='false'])) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation='horizontal']) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation='vertical']) {
+    @slot;
+  }
+}
+@utility no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@theme inline {
+  /* The template's corners; the kiosk's are rounder, for touch. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  /* Readable on the dark background too. */
+  --color-destructive: var(--dash-error);
+  /* The kiosk's accent text is dark green, unreadable on a dark menu. */
+  --color-accent-foreground: var(--foreground);
+  --color-sidebar: color-mix(in srgb, var(--background), var(--foreground) 4%);
+  --color-sidebar-foreground: var(--foreground);
+  --color-sidebar-accent: color-mix(in srgb, var(--background), var(--foreground) 10%);
+  --color-sidebar-accent-foreground: var(--foreground);
+  --color-sidebar-border: var(--line);
+  --color-sidebar-ring: var(--color-ring);
+}
+
+/* The kiosk's line colour stays the default, but a utility may now choose another. */
+@layer base {
+  * {
+    border-color: var(--line);
+  }
+}
+* {
+  border-color: revert-layer;
+}
+
+/* The kiosk's touch sizes are unlayered and beat the template's utilities; give them back.
+   Unlayered here too, and not scoped to .dash: the panels render in <body>. */
+button,
+input,
+select,
+textarea {
+  font-size: revert-layer;
+  line-height: revert-layer;
+}
+button svg {
+  width: revert-layer;
+  height: revert-layer;
+}
+button[data-slot='button'] {
+  min-height: revert-layer;
+  border-radius: revert-layer;
+  font-weight: revert-layer;
+}
+button[data-size^='icon'] {
+  min-width: revert-layer;
+}
+input[data-slot='input'] {
+  height: revert-layer;
+  border-radius: revert-layer;
+  font-size: revert-layer;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--dash-bar);
+}
+
+:root {
+  --dash-bar: #1f8056;
+  --dash-error: #ad382b;
+}
+:root[data-theme='dark'] {
+  --dash-bar: #4f9e74;
+  --dash-error: #f3a89e;
+}
+.dash {
+  color: var(--foreground);
+}
+/* The kiosk's form controls, which the settings form expects from its popup. */
+.dash-kiosk {
+  --settings-background: var(--card);
+  --settings-text: var(--foreground);
+  --settings-muted: var(--muted-text);
+  --settings-line: var(--line);
+  --settings-outline: var(--line);
+}
+.dash-code {
+  -webkit-text-security: disc;
+}
+.dash-empty {
+  margin: 24px 0;
+  color: var(--muted-text);
+  text-align: center;
+}
+.dash-error {
+  color: var(--dash-error);
+  font-size: 13px;
+}
+.dash-chart {
+  margin: 0;
+}
+.dash-chart-max {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 11px;
+}
+.dash-chart-scroll {
+  overflow-x: auto;
+}
+.dash-chart svg {
+  display: block;
+}
+.dash-chart figcaption {
+  min-height: 18px;
+  margin-top: 4px;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+.dash-grid {
+  stroke: var(--line);
+}
+.dash-axis {
+  fill: var(--muted-text);
+  font-size: 11px;
+}
+.dash-area {
+  fill: url(#dash-area-fill);
+}
+.dash-area-top {
+  stop-color: var(--dash-bar);
+  stop-opacity: 0.4;
+}
+.dash-area-bottom {
+  stop-color: var(--dash-bar);
+  stop-opacity: 0.05;
+}
+.dash-line {
+  fill: none;
+  stroke: var(--dash-bar);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.dash-column rect {
+  fill: transparent;
+  cursor: pointer;
+}
+.dash-column.chosen rect {
+  fill: color-mix(in srgb, var(--dash-bar) 10%, transparent);
+}
+.dash-dot {
+  fill: var(--dash-bar);
+  stroke: var(--card);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+/* Reward / Marketing. */
+.dash-campaign-note {
+  padding: 8px 12px;
+  border: 1px solid var(--dash-error);
+  border-radius: var(--radius-lg);
+  color: var(--dash-error);
+  font-size: 13px;
+}
+.dash-campaign-gates {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+}
+.dash-campaign-gates li + li {
+  margin-top: 4px;
+}
+.dash-campaign-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.dash-campaign-tabs [role='tab'] {
+  margin-bottom: -1px;
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted-text);
+  font-size: 14px;
+  font-weight: 500;
+}
+.dash-campaign-tabs [role='tab'][data-state='active'] {
+  border-bottom-color: var(--dash-bar);
+  color: var(--foreground);
+}
+.dash-campaign-tier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dash-campaign-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.dash-campaign-log li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}

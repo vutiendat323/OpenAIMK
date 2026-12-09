@@ -1,17 +1,18 @@
 import { useRef, useState } from 'react'
-import { Tabs } from 'radix-ui'
 import { usePreferences } from '../usePreferences'
-import { keypadStep } from '../phoneKeypad'
+import { PHONE_LENGTH, keypadStep } from '../phoneKeypad'
 import { CameraPreview } from './CameraPreview'
+import { PopupLogo } from './PopupLogo'
 import { KeypadPad } from './KeypadPad'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog'
 import './member-loyalty.css'
 
-type Tab = 'qr' | 'phone'
+// The phone pad without its own "Xong": the dialog's Xác nhận sends the number (KFC style).
+const PHONE_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '⌫', '']
 
-// The dialog's content, mounted only while it is open: the digits typed and the tab chosen start
-// afresh each time.
+// The dialog's content, mounted only while it is open: the digits typed start afresh each time.
+// One page like KFC's ĐĂNG NHẬP (owner 2026-11-28): scan the member QR, HOẶC type the phone.
 export function QrScanBody({
   qrReady,
   scanning,
@@ -30,12 +31,6 @@ export function QrScanBody({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = usePreferences()
-  // The starting tab is chosen once, when the dialog opens: a guest typing digits stays on the
-  // phone tab whatever the camera does later.
-  const [chosen, setTab] = useState<Tab>(qrReady ? 'qr' : 'phone')
-  // A QR tab that cannot work gives way to the phone tab, and stays gone.
-  const tab: Tab = qrReady ? chosen : 'phone'
-  if (chosen !== tab) setTab(tab)
   // The host's scan window has been open and is closed now, with no member found: time is over.
   const [seen, setSeen] = useState(false)
   if (scanning && !seen) setSeen(true)
@@ -54,47 +49,73 @@ export function QrScanBody({
     }
   }
   return (
-    <Tabs.Root className="qr-scan-tabs" value={tab} onValueChange={(value) => setTab(value as Tab)}>
-      <Tabs.List className="qr-scan-tablist" aria-label={t('Quét QR để tìm thành viên')}>
-        <Tabs.Trigger className="qr-scan-tab" value="qr" disabled={!qrReady}>
-          {t('Mã QR')}
-        </Tabs.Trigger>
-        <Tabs.Trigger className="qr-scan-tab" value="phone">
-          {t('Số điện thoại')}
-        </Tabs.Trigger>
-      </Tabs.List>
-      {!qrReady && (
+    <div className="qr-scan-body">
+      {qrReady ? (
+        <>
+          <section className="qr-scan-section">
+            <p className="qr-scan-lead">
+              {t('Vui lòng quét mã thành viên trong app Trend vào camera của kiosk')}
+            </p>
+            {expired ? (
+              <div className="qr-scan-expired">
+                <p>{t('Hết thời gian quét.')}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="qr-scan-rescan"
+                  disabled={disabled}
+                  onClick={onRescan}
+                >
+                  {t('Quét lại')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="qr-scan-visuals">
+                  <CameraPreview label={t('Camera quét mã QR')} />
+                  <div className="payment-xu-guide">
+                    <img src="/kiosk_qr_smooth.webp" alt="" className="qr-scan-demo" />
+                    <p className="payment-xu-guide-text qr-scan-instruction">
+                      {t('Mở mã thành viên trong app Trend, đưa mã đến camera cách khoảng 20 cm.')}
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+          <p className="qr-scan-or">{t('HOẶC')}</p>
+        </>
+      ) : (
         <p className="qr-scan-note">
           {t('Camera tại kiosk chưa sẵn sàng. Bạn nhập số điện thoại nhé.')}
         </p>
       )}
-      <Tabs.Content className="qr-scan-panel" value="qr">
-        {expired && qrReady ? (
-          <div className="qr-scan-expired">
-            <p>{t('Hết thời gian quét.')}</p>
-            <Button
-              type="button"
-              variant="outline"
-              className="qr-scan-rescan"
-              disabled={disabled}
-              onClick={onRescan}
-            >
-              {t('Quét lại')}
-            </Button>
-          </div>
-        ) : (
-          <>
-            <CameraPreview label={t('Camera quét mã QR')} />
-            <p className="qr-scan-instruction">
-              {t('Mở app Trend → Mã QR của tôi, rồi đưa mã vào khung')}
-            </p>
-          </>
-        )}
-      </Tabs.Content>
-      <Tabs.Content className="qr-scan-panel" value="phone">
-        <KeypadPad digits={digits} onKey={press} />
-      </Tabs.Content>
-    </Tabs.Root>
+      <section className="qr-scan-section">
+        <p className="qr-scan-lead">{t('Đăng nhập bằng số điện thoại')}</p>
+        <KeypadPad digits={digits} keys={PHONE_KEYS} onKey={press} />
+      </section>
+      <p className="qr-scan-footnote">
+        {t('Tích điểm, dùng điểm và ưu đãi')}
+      </p>
+      <div className="qr-scan-actions">
+        <Button
+          type="button"
+          variant="outline"
+          className="qr-scan-skip"
+          onClick={() => onOpenChange(false)}
+        >
+          {t('Trở lại')}
+        </Button>
+        <Button
+          type="button"
+          className="qr-scan-confirm"
+          disabled={disabled || digits.length !== PHONE_LENGTH}
+          onClick={() => press('Xong')}
+        >
+          {t('Xác nhận')}
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -123,8 +144,9 @@ export function QrScanDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="qr-scan-dialog" overlayClassName="qr-scan-overlay">
         <DialogHeader>
-          <DialogTitle>{t('Quét QR để tìm thành viên')}</DialogTitle>
-          <DialogDescription>
+          <PopupLogo />
+          <DialogTitle className="qr-scan-title">{t('ĐĂNG NHẬP')}</DialogTitle>
+          <DialogDescription className="sr-only">
             {t('Quét mã QR định danh hoặc nhập số điện thoại để tích điểm')}
           </DialogDescription>
         </DialogHeader>

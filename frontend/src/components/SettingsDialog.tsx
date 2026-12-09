@@ -24,6 +24,7 @@ import {
   DialogTrigger,
 } from './ui/dialog'
 import { usePreferences } from '../usePreferences'
+import { characterChoices, parseCharacter } from '../characters'
 import { KioskTimingSettings } from './KioskTimingSettings'
 import type { useKioskVoice } from '../useKioskVoice'
 
@@ -203,11 +204,8 @@ export function SettingsDialog({
                     label={t('Nhân vật')}
                     value={character}
                     disabled={voice.armed || voice.busy}
-                    onValueChange={(value) => setCharacter(value === 'pet' ? 'pet' : 'avatar3d')}
-                    options={[
-                      { value: 'avatar3d', label: 'Avatar 3D' },
-                      { value: 'pet', label: 'Pet' },
-                    ]}
+                    onValueChange={(value) => setCharacter(parseCharacter(value))}
+                    options={[...characterChoices]}
                   />
                 </label>
                 {voice.armed && (

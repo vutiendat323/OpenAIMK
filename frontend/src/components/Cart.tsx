@@ -7,11 +7,10 @@ import type { ChangeEvent } from 'react'
 import type { Dispatch } from 'react'
 import { Button } from '@/components/ui/button'
 import type { Action, KioskState } from '../state'
+import { voucherScanReady } from '../state'
 import { money } from '../api'
 import { ProductImage } from './ProductImage'
-import { MemberKeypad } from './MemberKeypad'
-import { PayMethodSwitch } from './PayMethodSwitch'
-import { VoucherBlock } from './VoucherBlock'
+import { MemberOffers } from './MemberOffers'
 import type { Fulfillment, ImageMap } from '../types'
 import cartBucket from '../../Category/green-open-bucket-no-drumstick.png'
 
@@ -340,49 +339,31 @@ export function Cart({
           </label>
         </div>
       </div>
-      {count > 0 && loyalty && (
+      {(count > 0 || state.memberDialog || state.member) && loyalty && (
         <div className="kfc-cart-loyalty">
-          <MemberKeypad
+          <MemberOffers
             member={state.member}
+            voucher={state.voucher}
+            pointsUsed={state.pointsUsed}
             disabled={submitting}
             qrReady={state.memberQrReady}
             scanning={state.memberScan}
+            dialogOpen={state.memberDialog}
+            entryAllowed={state.voucherEntry}
+            entryOpen={voucherEntryOpen}
             onScan={(value) => dispatch({ type: 'member_scan', value })}
             onPhone={(value) => dispatch({ type: 'member_phone', value })}
             onForget={() => dispatch({ type: 'member_forget' })}
-          />
-          <VoucherBlock
-            voucher={state.voucher}
-            member={state.member}
-            entryAllowed={state.voucherEntry}
-            entryOpen={voucherEntryOpen}
-            disabled={submitting}
             onCode={(value) => dispatch({ type: 'voucher_code', value })}
             onOff={() => dispatch({ type: 'voucher_off' })}
             onOn={() => dispatch({ type: 'voucher_on' })}
             onChoose={(value) => dispatch({ type: 'voucher_choose', value })}
             onOpenEntry={onVoucherEntry}
-          />
-          {state.member && state.member.points > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              className="points-switch"
-              aria-pressed={state.pointsUsed > 0}
-              disabled={submitting}
-              onClick={() => dispatch({ type: 'points', value: state.pointsUsed > 0 ? 0 : 'all' })}
-            >
-              {state.pointsUsed > 0
-                ? `${t('Đang dùng')} ${state.pointsUsed} ${t('điểm')}`
-                : `${t('Dùng')} ${state.member.points} ${t('điểm')}`}
-            </Button>
-          )}
-          <PayMethodSwitch
-            value={state.paymentMethod}
-            disabled={submitting}
-            member={state.member !== null}
-            qrCamera={state.qrCamera}
-            onChange={(value) => dispatch({ type: 'pay_method', value })}
+            voucherScanReady={voucherScanReady(state)}
+            voucherDialog={state.voucherDialog}
+            voucherChecking={state.voucherChecking}
+            onVoucherScan={(value) => dispatch({ type: 'voucher_scan', value })}
+            onPoints={(value) => dispatch({ type: 'points', value })}
           />
         </div>
       )}

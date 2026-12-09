@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 
 export type Theme = 'light' | 'dark' | 'system'
 export type Language = 'vi' | 'en'
-export type Character = 'avatar3d' | 'pet'
+export type Character = 'avatar3d' | 'pet' | 'trend'
 
 export const PreferencesContext = createContext<{
   theme: Theme

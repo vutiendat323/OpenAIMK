@@ -5,6 +5,8 @@ export type PaymentMethod = 'vietqr' | 'xu'
 export interface Member {
   label: string
   points: number
+  // The member's Xu wallet, when the kiosk could read it (the menu greeting shows it).
+  xu?: number
   usualItems: { id: string; name: string }[]
 }
 // The voucher the kiosk host applied to this cart. `title` null with an `error` means no voucher
@@ -67,7 +69,14 @@ export interface Quote {
   mode?: 'merchant_api' | 'local_queue_only'
   vibrating_card?: number
 }
+// The gift a paid order earned (receipt gift campaign); absent when the campaign is off.
+export type Gift = {
+  kind: 'item' | 'voucher' | 'cup' | 'keychain'
+  name: string
+  percent?: number | null
+}
 export interface Order extends Omit<Quote, 'confirmation_token' | 'expires_at'> {
+  gift?: Gift
   status: string
   payment_status: string
   created_at: string

@@ -1,6 +1,16 @@
 import type { MenuCategory, MenuItem, Order, Payment, Progress } from './types'
 import type { KioskTimingInfo, TimingValues } from './kioskTiming'
 import type { HiddenVoucherInfo } from './hiddenVoucher'
+import type { OrderPage, OrderQuery, Overview, Range } from './dashboard/data'
+import type {
+  Campaign,
+  CampaignData,
+  CampaignListing,
+  CampaignReport,
+  GiftItems,
+  LogEntry,
+  ServerAction,
+} from './dashboard/campaigns'
 
 const messages: Record<string, string> = {
   invalid_session: 'Phiên khách đã hết hạn. Bạn tải lại trang để bắt đầu lại.',
@@ -35,7 +45,12 @@ const messages: Record<string, string> = {
   voucher_unverified: 'Chưa kiểm tra được voucher, bạn thử lại hoặc bỏ voucher nhé',
   voucher_not_found: 'POS không có mã voucher này. Bạn kiểm tra chữ hoa, chữ thường nhé.',
   invalid_voucher_code: 'Mã voucher không hợp lệ.',
+  // Why "Quét mã QR voucher" cannot open (final review 2026-12-02 I3).
+  voucher_scan_busy: 'Bạn trả Xu cho đơn đang chờ trước, rồi quét voucher nhé',
+  voucher_needs_cart: 'Bạn chọn món trước rồi nhập mã nhé',
+  voucher_unavailable: 'Hiện chưa kiểm tra được voucher, bạn thử lại sau nhé',
   merchant_disabled: 'Kiosk chưa bật kết nối quán nên không có voucher ẩn.',
+  invalid_date_range: 'Khoảng ngày không hợp lệ (tối đa 366 ngày).',
 }
 export class ApiError extends Error {
   code: string
@@ -122,6 +137,72 @@ export const api = {
     request<HiddenVoucherInfo>('kiosk/voucher', staffCode, 'GET', undefined, 12000),
   saveHiddenVoucher: (staffCode: string, code: string) =>
     request<HiddenVoucherInfo>('kiosk/voucher', staffCode, 'PUT', { code }, 12000),
+  // Staff dashboard (/dashboard).
+  dashboardOverview: (staffCode: string, range: Range) =>
+    request<Overview>(
+      'staff/dashboard/overview?' + new URLSearchParams(range),
+      staffCode,
+      'GET',
+      undefined,
+      20000,
+    ),
+  dashboardOrders: (staffCode: string, query: OrderQuery) =>
+    request<OrderPage>(
+      'staff/dashboard/orders?' + new URLSearchParams({ ...query, page: String(query.page) }),
+      staffCode,
+      'GET',
+      undefined,
+      20000,
+    ),
+  // Reward / Marketing (/dashboard): staff code as the token.
+  campaigns: (staffCode: string) =>
+    request<CampaignListing>('staff/campaigns', staffCode, 'GET', undefined, 12000),
+  createCampaign: (staffCode: string, data: CampaignData) =>
+    request<Campaign>('staff/campaigns', staffCode, 'POST', data, 12000),
+  saveCampaign: (staffCode: string, id: string, data: CampaignData) =>
+    request<Campaign>(`staff/campaigns/${encodeURIComponent(id)}`, staffCode, 'PUT', data, 12000),
+  campaignAction: (staffCode: string, id: string, action: ServerAction) =>
+    request<Campaign>(
+      `staff/campaigns/${encodeURIComponent(id)}/${action}`,
+      staffCode,
+      'POST',
+      undefined,
+      12000,
+    ),
+  deleteCampaign: (staffCode: string, id: string) =>
+    request<{ deleted: true }>(
+      `staff/campaigns/${encodeURIComponent(id)}`,
+      staffCode,
+      'DELETE',
+      undefined,
+      12000,
+    ),
+  setCampaignStock: (staffCode: string, id: string, stock: Record<string, number | null>) =>
+    request<Campaign>(
+      `staff/campaigns/${encodeURIComponent(id)}/stock`,
+      staffCode,
+      'PUT',
+      stock,
+      12000,
+    ),
+  campaignReport: (staffCode: string, id: string, range: Range) =>
+    request<CampaignReport>(
+      `staff/campaigns/${encodeURIComponent(id)}/report?` + new URLSearchParams(range),
+      staffCode,
+      'GET',
+      undefined,
+      12000,
+    ),
+  campaignLog: (staffCode: string, id: string) =>
+    request<LogEntry[]>(
+      `staff/campaigns/${encodeURIComponent(id)}/log`,
+      staffCode,
+      'GET',
+      undefined,
+      12000,
+    ),
+  giftItems: (staffCode: string) =>
+    request<GiftItems>('staff/gift-items', staffCode, 'GET', undefined, 12000),
 }
 export const money = (value: number) => new Intl.NumberFormat('vi-VN').format(value) + 'đ'
 export const folded = (value: string) =>

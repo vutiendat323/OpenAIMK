@@ -6,7 +6,6 @@
   padding: 12px 0 4px;
   border-top: 1px solid var(--line);
 }
-.member-keypad,
 .member-card {
   display: grid;
   gap: 10px;
@@ -29,9 +28,6 @@
   color: var(--muted-text);
   font-size: 12px;
 }
-.member-keypad-open[data-slot='button'],
-.member-card-forget[data-slot='button'],
-.points-switch[data-slot='button'],
 .pay-method-option[data-slot='button'] {
   min-height: 44px;
   padding: 0 16px;
@@ -42,10 +38,6 @@
   font-size: 13px;
   font-weight: 700;
 }
-.member-keypad-open[data-slot='button'] {
-  text-transform: uppercase;
-}
-.points-switch[data-slot='button'][aria-pressed='true'],
 .pay-method-option[data-slot='button'][aria-checked='true'] {
   border-color: var(--primary);
   background: var(--primary);
@@ -107,6 +99,30 @@
   gap: 10px;
   justify-items: center;
 }
+.payment-qr[data-status='awaiting_scan'] > h3,
+.payment-qr[data-status='pending'] > h3 {
+  font-size: 20px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+.payment-qr-alternative {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+.payment-qr-alternative .payment-switch-vietqr[data-slot='button'] {
+  padding: 2px 16px;
+}
+.payment-qr[data-status='pending'] .payment-qr-alternative .payment-switch-vietqr[data-slot='button'] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.payment-qr-alternative img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
 .payment-xu-amount {
   font-size: 22px;
   font-variant-numeric: tabular-nums;
@@ -137,66 +153,145 @@
   font-size: 13px;
   font-weight: 700;
 }
-/* Voucher line, the other vouchers to pick, and the typed-code field. */
+.payment-xu-options {
+  display: flex;
+  justify-content: center;
+  width: min(100%, 340px);
+}
+.payment-xu-or {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--foreground);
+}
+.payment-xu-options img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.payment-xu-options [data-slot='button'] {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px;
+  white-space: normal;
+  line-height: 1.2;
+}
+.payment-xu-options .payment-xu-shop-qr {
+  border-radius: 6px 0 0 6px;
+}
+.payment-xu-options .payment-switch-vietqr {
+  border-color: var(--primary);
+  border-radius: 0 6px 6px 0;
+  background: var(--primary);
+  color: #fff;
+}
+.payment-xu-options [data-slot='button']:only-child {
+  border-radius: 6px;
+}
+/* Voucher and rewards cards share the same layout. */
 .voucher-block,
 .voucher-line,
 .voucher-entry {
   display: grid;
   gap: 8px;
 }
-.voucher-line-applied,
 .voucher-entry {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
 }
-.voucher-line-applied {
+.loyalty-tile {
   display: grid;
-  gap: 8px;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 88px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 2px 5px rgb(21 47 34 / 7%);
 }
-.voucher-line-text {
-  font-size: 14px;
-  font-weight: 700;
+.loyalty-tile[data-applied='true'] {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--line));
+}
+.loyalty-tile-art {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+}
+.loyalty-tile-art img {
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
+}
+.loyalty-tile-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.voucher-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.loyalty-tile-copy strong {
+  color: var(--primary);
+  font-size: 1rem;
+  line-height: 1.25;
 }
-.voucher-button[data-slot='button'],
-.voucher-open[data-slot='button'] {
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 13px;
+.loyalty-tile-copy span {
+  color: var(--muted-text);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+}
+.loyalty-tile-copy .loyalty-tile-status {
+  color: var(--primary);
   font-weight: 700;
 }
-.voucher-open[data-slot='button'] {
-  text-transform: uppercase;
+.voucher-button[data-slot='button'],
+.points-switch[data-slot='button'] {
+  position: relative;
+  min-width: 100px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+/* Keep the touch target 44 px tall around the compact button. */
+.voucher-button[data-slot='button']::after,
+.points-switch[data-slot='button']::after,
+.voucher-apply[data-slot='button']::after {
+  position: absolute;
+  inset: -7px 0;
+  content: '';
+}
+.voucher-button[data-action='voucher_off'],
+.points-switch[aria-pressed='true'] {
+  border-color: var(--muted-text);
 }
 .voucher-input {
   min-width: 0;
   min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: 8px;
   background: var(--background);
   color: var(--foreground);
   font-size: 16px;
 }
 .voucher-apply[data-slot='button'] {
-  min-height: 44px;
-  padding: 0 16px;
+  position: relative;
+  min-width: 100px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 14px;
   border: 1px solid var(--primary);
-  border-radius: 2px;
+  border-radius: 999px;
   background: var(--primary);
   color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  text-transform: uppercase;
+  font-size: 14px;
+  font-weight: 600;
 }
 .voucher-error {
   margin: 0;
@@ -207,47 +302,102 @@
 
 /* The scan dialog of "Tích điểm" and the camera picture in it (also on the Xu waiting panel). */
 .qr-scan-dialog {
-  max-width: min(420px, calc(100% - 2rem));
+  max-width: min(580px, calc(100% - 2rem));
+  max-height: 94vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 28px 36px 24px;
+  border: 3px solid var(--primary);
+  border-radius: 14px;
   z-index: 1006;
+}
+.qr-scan-dialog::-webkit-scrollbar {
+  display: none;
 }
 /* Above the cart sidebar (70), its resize handle (71), the checkout dock (1001) and the
    Face-ID consent (1005); the shadcn default z-50 left the dialog's right half behind the cart. */
 .qr-scan-overlay {
   z-index: 1006;
 }
-.qr-scan-tabs {
-  display: grid;
-  gap: 12px;
+/* One page like KFC's ĐĂNG NHẬP (owner 2026-11-28): scan, HOẶC, phone, Bỏ qua | Xác nhận. */
+.qr-scan-title {
+  text-align: center;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #3d3d3d;
 }
-.qr-scan-tablist {
+.qr-scan-body {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border-radius: 2px;
-  background: var(--background);
+  gap: 16px;
 }
-.qr-scan-tab {
+.qr-scan-section {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.qr-scan-section .camera-preview {
+  width: 100%;
+  max-width: 340px;
+}
+.qr-scan-lead {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+.qr-scan-or {
+  margin: 0;
+  color: var(--primary);
+  font-size: 20px;
+  font-weight: 800;
+  text-align: center;
+}
+.qr-scan-section .member-keypad-pad {
+  width: 100%;
+  max-width: 380px;
+}
+.qr-scan-dialog .member-keypad-digits {
+  order: 2;
+  border: 2px solid #3d3d3d;
+  border-radius: 0;
+  background: transparent;
+  font-size: 24px;
+  text-align: center;
+}
+.qr-scan-dialog .member-keypad-key[data-slot='button'] {
   min-height: 44px;
-  padding: 0 12px;
-  border: 0;
+  border: 1px solid #777;
   border-radius: 2px;
   background: transparent;
-  color: var(--muted-text);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 22px;
 }
-.qr-scan-tab[data-state='active'] {
+.qr-scan-footnote {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 13px;
+  text-align: center;
+}
+.qr-scan-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.qr-scan-actions [data-slot='button'] {
+  min-height: 54px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 800;
+}
+.qr-scan-skip[data-slot='button'] {
+  border: 2px solid #4a4a4a;
+  background: #fff;
+  color: #3d3d3d;
+}
+.qr-scan-confirm[data-slot='button'] {
   background: var(--primary);
   color: #fff;
-}
-.qr-scan-tab:disabled {
-  opacity: 0.45;
-}
-.qr-scan-panel {
-  display: grid;
-  gap: 10px;
 }
 .qr-scan-note,
 .qr-scan-instruction {
@@ -259,6 +409,124 @@
 .qr-scan-instruction {
   color: var(--foreground);
   font-weight: 600;
+}
+/* Keep the scan and phone controls visible together on kiosk screens. */
+[data-slot='dialog-content'].qr-scan-dialog {
+  gap: 6px;
+  width: calc(100% - 12px);
+  max-width: 620px;
+  max-height: calc(100dvh - 8px);
+  padding: 12px 20px;
+  background: #fff;
+}
+.qr-scan-body {
+  gap: 6px;
+}
+.qr-scan-section {
+  gap: 4px;
+}
+.qr-scan-section .camera-preview {
+  width: min(100%, 220px, 14dvh * 4 / 3);
+}
+.qr-scan-visuals {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+.qr-scan-visuals .camera-preview {
+  flex: 0 1 auto;
+  margin: 0;
+}
+.qr-scan-demo {
+  display: block;
+  width: min(25%, 120px);
+  height: auto;
+  object-fit: contain;
+}
+.qr-scan-section .qr-scan-demo {
+  width: min(100%, 11dvh);
+}
+.qr-scan-section .qr-scan-visuals {
+  flex-direction: column;
+  gap: 2px;
+}
+.payment-xu-waiting .qr-scan-visuals {
+  flex-direction: column;
+  gap: 2px;
+  background: #fff;
+}
+.payment-xu-waiting .camera-preview {
+  width: min(100%, 220px, 22dvh * 4 / 3);
+}
+.payment-xu-guide {
+  position: relative;
+  width: min(320px, calc(100vw - 48px));
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+}
+.payment-qr-shop-guide > img {
+  width: 210px;
+  height: 180px;
+  object-fit: contain;
+}
+.qr-scan-section .payment-xu-guide {
+  min-height: 10dvh;
+}
+.qr-scan-section .payment-xu-guide-text {
+  padding: 8px 4px;
+  font-size: 12px;
+}
+.payment-xu-waiting .payment-xu-guide .qr-scan-demo {
+  width: 190px;
+  max-width: 60%;
+}
+.payment-xu-guide-text {
+  position: absolute;
+  left: 20%;
+  right: 0;
+  margin: 0;
+  padding: 10px 12px;
+  background: rgba(250, 251, 250, 0.45);
+  backdrop-filter: blur(6px);
+  color: #273e34;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  border-radius: 4px;
+  box-shadow: 0 0 14px 7px rgba(250, 251, 250, 0.45);
+}
+.qr-scan-dialog .member-keypad-pad,
+.qr-scan-dialog .member-keypad-keys {
+  gap: 4px;
+}
+.qr-scan-dialog .member-keypad-digits {
+  min-height: 40px;
+  padding: 4px 8px;
+  font-size: 18px;
+}
+.qr-scan-dialog .member-keypad-key[data-slot='button'] {
+  min-height: 44px;
+  font-size: 18px;
+}
+.qr-scan-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.qr-scan-actions [data-slot='button'] {
+  min-height: 44px;
+  min-width: 100px;
+  padding: 0 16px;
+  border-radius: 3px;
+  font-size: 14px;
+}
+[data-slot='dialog-content'].qr-scan-dialog .qr-scan-confirm[data-slot='button']:not(:disabled) {
+  background: #c9002b;
+  color: #fff;
 }
 .qr-scan-expired {
   display: flex;
@@ -340,4 +608,582 @@
   border-right-width: 4px;
   border-bottom-width: 4px;
   border-bottom-right-radius: 6px;
+}
+
+.member-offers {
+  container-type: inline-size;
+  min-width: 0;
+  background: var(--card);
+}
+.member-shortcuts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  max-width: 324px;
+  margin-inline: auto;
+  padding-block: 4px 10px;
+}
+.member-shortcuts[data-member='false'] {
+  grid-template-columns: 1fr;
+  justify-items: center;
+  padding-bottom: 0;
+}
+/* A guest with a voucher wallet: two columns, wide enough for one line each. */
+.member-shortcuts[data-member='false'][data-vouchers='true'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 264px;
+}
+.member-shortcut.member-guest-vouchers {
+  color: var(--primary);
+  font-weight: 700;
+  cursor: default;
+}
+.member-shortcut-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.member-shortcut {
+  display: grid;
+  grid-template-rows: 64px auto;
+  justify-items: center;
+  gap: 4px;
+  min-height: 90px;
+  padding: 0 6px 10px;
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+  cursor: pointer;
+}
+.member-shortcut > img {
+  align-self: center;
+  width: 90px;
+  height: 90px;
+  object-fit: contain;
+}
+.member-shortcut[aria-selected='true'] {
+  color: var(--primary);
+  font-weight: 700;
+}
+.member-shortcut:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.member-shortcut:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.member-offers-panel:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.member-offers-heading {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 1.125rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+.member-account-dialog {
+  z-index: 1006;
+}
+.member-offers-empty {
+  margin: 0;
+  padding: 8px 4px;
+  color: var(--muted-text);
+  font-size: 0.875rem;
+}
+@container (max-width: 340px) {
+  .loyalty-tile {
+    grid-template-columns: 54px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .loyalty-tile-art {
+    grid-row: span 2;
+  }
+  .loyalty-tile-art img {
+    width: 44px;
+    height: 44px;
+  }
+  .loyalty-tile > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+/* Thanh toán before the order exists, KFC style (owner 2026-11-28): a big title with a thin
+   "Quay lại giỏ" pill, a spaced radio list with no separators, and a centred pill "Đặt đơn". */
+.pay-step {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 1.75rem 0.5rem 1.5rem;
+}
+.pay-step-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.pay-step-header h2 {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #3d3d3d;
+}
+.pay-step-back-cart[data-slot='button'] {
+  min-height: 40px;
+  padding: 0 1.5rem;
+  border: 1.5px solid #8f8f8f;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: #4a4a4a;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.pay-step-label {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #4a4a4a;
+}
+.pay-step-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.pay-step-option {
+  display: flex;
+  align-items: center;
+  gap: 2.5rem;
+  min-height: 72px;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: transparent;
+  color: #3d3d3d;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pay-step-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.pay-step-option:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+}
+.pay-step-radio {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #9a9a9a;
+  border-radius: 50%;
+  background: #fff;
+  color: #fff;
+}
+.pay-step-radio svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 3.5;
+}
+.pay-step-option[aria-checked='true'] .pay-step-radio {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.pay-step-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.pay-step-option-label {
+  font-size: 1rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.pay-step-option-hint {
+  font-size: 0.75rem;
+  color: #6b6b6b;
+}
+.pay-step-change {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: #fff4ec;
+  color: #9a3412;
+  font-size: 0.875rem;
+}
+.pay-step-points {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  color: #3d3d3d;
+  font-weight: 600;
+}
+.pay-step-points-drop[data-slot='button'] {
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 999px;
+}
+.pay-step-total {
+  margin: 0;
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.75rem;
+  color: #3d3d3d;
+}
+.pay-step-total strong {
+  font-size: 1.5rem;
+}
+.pay-step-send[data-slot='button'] {
+  align-self: center;
+  min-width: 62%;
+  min-height: 56px;
+  padding: 0 2.5rem;
+  border-radius: 999px;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+/* An earlier unpaid order: one slim line on Thanh toán; its QR opens as its own view. */
+.pay-step-earlier-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.75rem;
+  background: #fff4ec;
+  color: #9a3412;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.pay-step-earlier-open[data-slot='button'] {
+  flex: none;
+  min-height: 40px;
+  border-radius: 999px;
+  border-color: currentColor;
+  background: transparent;
+  color: inherit;
+}
+.pay-step-earlier {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.75rem 0.5rem 1.5rem;
+}
+
+/* The menu greets a known member, like KFC's "Chào Phong · MEMBER" (owner 2026-11-28). */
+.member-greeting {
+  margin: 0 0 1rem;
+}
+.member-greeting-hello {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.2;
+  color: #3d3d3d;
+}
+.member-greeting-meta {
+  margin: 0.375rem 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: #3d3d3d;
+}
+.member-greeting-points {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.member-greeting-points svg {
+  width: 20px;
+  height: 20px;
+  fill: var(--primary);
+  stroke: var(--primary);
+}
+.member-greeting-xu svg {
+  fill: none;
+  stroke: #b7791f;
+}
+.member-greeting-tier {
+  letter-spacing: 0.04em;
+}
+
+/* Membership card */
+.member-account-dialog[data-slot='dialog-content'] {
+  width: min(560px, calc(100vw - 32px));
+  max-width: 560px;
+  padding: 28px;
+  border-radius: 16px;
+  background: #17633f;
+  color: #fff;
+}
+.member-account-dialog [data-slot='dialog-close'] {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #fff;
+}
+.member-account-dialog [data-slot='dialog-close']:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.member-account-dialog .member-card {
+  display: flex;
+  min-height: 240px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 24px;
+}
+.member-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding-right: 36px;
+}
+.member-card-logo {
+  width: 110px;
+  max-height: 60px;
+  object-fit: contain;
+  object-position: left top;
+  filter: brightness(0) invert(1);
+}
+.member-card-greeting {
+  display: grid;
+  text-align: right;
+  font-size: 18px;
+}
+.member-card-greeting strong {
+  overflow-wrap: anywhere;
+}
+.member-account-dialog .member-card-info {
+  gap: 4px;
+  margin-top: auto;
+}
+.member-account-dialog .member-card-info strong {
+  font-size: clamp(28px, 5vw, 40px);
+  line-height: 1.1;
+}
+.member-account-dialog .member-card-balance {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+}
+.member-card-balance svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.member-account-dialog .member-card-forget[data-slot='dialog-close'] {
+  align-self: flex-end;
+  padding: 0 4px;
+}
+
+/* The voucher QR scan (spec 2026-12-02): an icon button beside Áp dụng opens the scan dialog. */
+.voucher-entry:has(.voucher-scan) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+/* Only the icon (owner 2026-12-02): no ring; the 44 px touch target stays. */
+.voucher-scan[data-slot='button'] {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--primary);
+}
+.voucher-scan[data-slot='button'] svg {
+  width: 22px;
+  height: 22px;
+}
+.voucher-scan-status {
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}
+/* Owner 2026-12-03: no divider above "Ví voucher" (or "Tích điểm") in the cart. */
+.member-offers-panel:not([hidden]) {
+  border-top: 0;
+}
+/* The voucher popup (owner 2026-12-02/03): as large as ĐĂNG NHẬP with a big camera and guide
+   picture, no empty bands around the code field. */
+.voucher-scan-dialog .qr-scan-body {
+  gap: 12px;
+}
+.voucher-scan-dialog .qr-scan-section {
+  gap: 8px;
+}
+.voucher-scan-dialog .qr-scan-section .camera-preview {
+  width: min(100%, 340px, 26dvh * 4 / 3);
+}
+/* The guide as the owner's reference picture (2026-12-03): a large drawing with a frosted card
+   over its right half. The picture has wide empty sides, so half its width is cut off. */
+.voucher-scan-dialog .qr-scan-section .payment-xu-guide {
+  --guide-height: 21dvh;
+  width: min(340px, 100%);
+  height: var(--guide-height);
+  min-height: 0;
+  overflow: hidden;
+}
+.voucher-scan-dialog .qr-scan-section .qr-scan-demo {
+  width: calc(var(--guide-height) / 2);
+  height: var(--guide-height);
+  margin-left: 24px;
+  object-fit: cover;
+}
+.voucher-scan-dialog .qr-scan-section .payment-xu-guide-text {
+  left: calc(24px + var(--guide-height) / 4);
+  right: 10px;
+  padding: 14px 16px;
+  border: 1px solid rgb(255 255 255 / 80%);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 45%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+  backdrop-filter: blur(3px);
+  font-size: 17px;
+}
+.voucher-scan-dialog .qr-scan-instruction strong {
+  color: #c8102e;
+  font-weight: 800;
+}
+.voucher-scan-dialog .voucher-scan-input {
+  width: 100%;
+  max-width: 380px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 2px solid #3d3d3d;
+  border-radius: 0;
+  background: transparent;
+  font-size: 18px;
+  text-align: center;
+}
+.voucher-scan-dialog .qr-scan-footnote {
+  font-weight: 700;
+}
+.voucher-scan-error {
+  text-align: center;
+}
+/* The checkout dock is under the popup's overlay, so the keyboard goes to the screen's edge. */
+body:has(.voucher-scan-dialog) .kiosk-keyboard-wrapper {
+  bottom: 8px;
+}
+/* While the code field has the focus the popup sits at the top, above the keyboard, and the
+   camera goes beside the guide. Nothing is hidden (owner: never the QR scan part). */
+[data-slot='dialog-content'].voucher-scan-dialog[data-typing='true'] {
+  top: 8px;
+  --tw-translate-y: 0;
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-body {
+  gap: 6px;
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-section {
+  gap: 4px;
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-section .qr-scan-visuals {
+  flex-direction: row;
+  gap: 12px;
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-section .camera-preview {
+  width: min(240px, 16dvh * 4 / 3);
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-section .payment-xu-guide {
+  --guide-height: 16dvh;
+  width: 300px;
+}
+.voucher-scan-dialog[data-typing='true'] .qr-scan-section .payment-xu-guide-text {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+/* A short window: the same typing layout, tighter, so it still ends above the keyboard. */
+@media (max-height: 760px) {
+  [data-slot='dialog-content'].voucher-scan-dialog[data-typing='true'] {
+    gap: 2px;
+    padding-block: 6px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-title {
+    font-size: 22px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-body,
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-section {
+    gap: 2px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-lead {
+    font-size: 14px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-or {
+    font-size: 15px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-section .camera-preview {
+    width: min(240px, 15dvh * 4 / 3);
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-section .payment-xu-guide {
+    --guide-height: 15dvh;
+  }
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-section .payment-xu-guide-text {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .voucher-scan-dialog[data-typing='true'] .voucher-scan-input,
+  .voucher-scan-dialog[data-typing='true'] .qr-scan-actions [data-slot='button'] {
+    min-height: 40px;
+  }
+}
+/* Short windows: smaller pictures and keys make room for the logo, so Xác nhận stays in sight. */
+@media (max-height: 760px) {
+  .voucher-scan-dialog .qr-scan-section .camera-preview {
+    width: min(100%, 340px, 22dvh * 4 / 3);
+  }
+  .voucher-scan-dialog .qr-scan-section .payment-xu-guide {
+    --guide-height: 19dvh;
+  }
+}
+@media (max-height: 680px) {
+  .voucher-scan-dialog .qr-scan-section .camera-preview {
+    width: min(100%, 340px, 19dvh * 4 / 3);
+  }
+  .voucher-scan-dialog .qr-scan-section .payment-xu-guide {
+    --guide-height: 17dvh;
+  }
+  .qr-scan-dialog:not(.voucher-scan-dialog) .qr-scan-title {
+    font-size: 22px;
+  }
+  .qr-scan-dialog:not(.voucher-scan-dialog) .qr-scan-section .camera-preview {
+    width: min(100%, 220px, 11.5dvh * 4 / 3);
+  }
+  .qr-scan-dialog:not(.voucher-scan-dialog) .camera-preview-corner {
+    width: 20px;
+    height: 20px;
+  }
+  .qr-scan-dialog:not(.voucher-scan-dialog) .member-keypad-key[data-slot='button'] {
+    min-height: 40px;
+  }
 }

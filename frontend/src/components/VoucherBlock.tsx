@@ -1,12 +1,14 @@
-import { useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, Ref } from 'react'
+import { ScanLine } from 'lucide-react'
 import { usePreferences } from '../usePreferences'
 import { Button } from './ui/button'
 import type { Member, Voucher } from '../types'
-import { codeStep, voucherErrorText } from '../voucherCode'
+import { CODE_LENGTH, codeStep, voucherErrorText } from '../voucherCode'
+import { VoucherScanDialog } from './VoucherScanDialog'
 import './member-loyalty.css'
+import voucherArt from '../../Category/Restaurant kiosk price tag-11.png'
 
-const CODE_LENGTH = 50
 const groupThousands = (value: number) => String(Math.round(value)).replace(/\B(?=(\d{3})+$)/g, '.')
 
 export function VoucherLine({
@@ -23,60 +25,49 @@ export function VoucherLine({
   onChoose: (title: string) => void
 }) {
   const { t } = usePreferences()
-  const line =
-    `${t('Voucher')} ${voucher.title}` +
-    (voucher.percent != null ? ` −${voucher.percent} %` : '') +
-    (voucher.discountVnd != null ? ` (−${groupThousands(voucher.discountVnd)} đ)` : '')
-  const others = voucher.options.filter((option) => option.title !== voucher.title)
-  if (voucher.off)
-    return (
-      <div className="voucher-line voucher-line-off">
-        <Button
-          type="button"
-          variant="outline"
-          className="voucher-button"
-          data-action="voucher_on"
-          disabled={disabled}
-          onClick={onOn}
-        >
-          {t('Dùng lại voucher')}
-        </Button>
-      </div>
-    )
+  const options = voucher.options.filter((option) => option.title !== voucher.title)
+  const current = voucher.title ?? (voucher.off ? t('Không dùng voucher') : null)
+  const tiles = current ? [{ title: current, percent: voucher.percent }, ...options] : options
+  if (!tiles.length) return null
+
   return (
     <div className="voucher-line">
-      {voucher.title && (
-        <div className="voucher-line-applied">
-          <span className="voucher-line-text">{line}</span>
-          <Button
-            type="button"
-            variant="outline"
-            className="voucher-button"
-            data-action="voucher_off"
-            disabled={disabled}
-            onClick={onOff}
-          >
-            {t('Bỏ')}
-          </Button>
-        </div>
-      )}
-      {others.length > 0 && (
-        <div className="voucher-options">
-          {others.map((option) => (
+      {tiles.map(({ title, percent }) => {
+        const isCurrent = title === current
+        const applied = isCurrent && !voucher.off
+        const discount = applied ? voucher.discountVnd : null
+        return (
+          <div key={title} className="loyalty-tile" data-applied={applied}>
+            <div className="loyalty-tile-art">
+              <img src={voucherArt} alt="" />
+            </div>
+            <div className="loyalty-tile-copy">
+              <strong>{title}</strong>
+              {percent ? (
+                <span>{t('Giảm {percent}%').replace('{percent}', String(percent))}</span>
+              ) : null}
+              {isCurrent && voucher.off && voucher.title && <span>{t('Không dùng voucher')}</span>}
+              {applied && (
+                <span className="loyalty-tile-status">
+                  {t('Đang áp dụng')}
+                  {discount ? ` · −${groupThousands(discount)} đ` : ''}
+                </span>
+              )}
+            </div>
             <Button
-              key={option.title}
               type="button"
               variant="outline"
               className="voucher-button"
-              data-option={option.title}
+              data-action={isCurrent ? (applied ? 'voucher_off' : 'voucher_on') : undefined}
+              data-option={isCurrent ? undefined : title}
               disabled={disabled}
-              onClick={() => onChoose(option.title)}
+              onClick={isCurrent ? (applied ? onOff : onOn) : () => onChoose(title)}
             >
-              {`${option.title} −${option.percent} %`}
+              {t(isCurrent ? (applied ? 'Bỏ' : 'Dùng lại voucher') : 'Dùng ngay')}
             </Button>
-          ))}
-        </div>
-      )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -86,16 +77,24 @@ export function CodeEntry({
   disabled,
   onChange,
   onApply,
+  inputRef,
+  scanReady = false,
+  onScan,
 }: {
   draft: string
   disabled: boolean
   onChange: (value: string) => void
   onApply: () => void
+  inputRef?: Ref<HTMLInputElement>
+  // The kiosk camera can read a voucher QR now (snapshot memberQrReady).
+  scanReady?: boolean
+  onScan?: () => void
 }) {
   const { t } = usePreferences()
   return (
     <div className="voucher-entry">
       <input
+        ref={inputRef}
         type="text"
         className="voucher-input"
         aria-label={t('Mã giảm giá')}
@@ -116,11 +115,25 @@ export function CodeEntry({
         type="button"
         className="voucher-apply"
         data-action="voucher_code"
-        disabled={disabled}
+        disabled={disabled || !draft.trim()}
         onClick={onApply}
       >
         {t('Áp dụng')}
       </Button>
+      {scanReady && onScan && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="voucher-scan"
+          data-action="voucher_scan"
+          aria-label={t('Quét mã QR voucher')}
+          disabled={disabled}
+          onClick={onScan}
+        >
+          <ScanLine aria-hidden="true" />
+        </Button>
+      )}
     </div>
   )
 }
@@ -136,6 +149,10 @@ export function VoucherBlock({
   onOn,
   onChoose,
   onOpenEntry,
+  scanReady = false,
+  dialogOpen = false,
+  checking = false,
+  onScan,
 }: {
   voucher: Voucher | null
   member: Member | null
@@ -148,9 +165,19 @@ export function VoucherBlock({
   onOn: () => void
   onChoose: (title: string) => void
   onOpenEntry: (open: boolean) => void
+  // The voucher QR scan (spec 2026-12-02): the camera can read, the host's dialog flags.
+  scanReady?: boolean
+  dialogOpen?: boolean
+  checking?: boolean
+  onScan?: (open: boolean) => void
 }) {
   const { t } = usePreferences()
   const [draft, setDraft] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    // Only brought into view: the on-screen keyboard waits for a tap (owner 2026-12-03).
+    if (entryOpen && !disabled) input.current?.scrollIntoView({ block: 'nearest' })
+  }, [entryOpen, entryAllowed, disabled])
   // The same text, readable at once: two quick presses must not both see the old code.
   const typed = useRef('')
   function change(next: string) {
@@ -170,6 +197,9 @@ export function VoucherBlock({
     voucher?.error && !(member && voucher.error === 'voucher_needs_member')
       ? voucherErrorText(voucher.error)
       : ''
+  if (!voucher?.title && !voucher?.options.length && !voucher?.off && !entryAllowed && !error) {
+    return null
+  }
   return (
     <div className="voucher-block">
       {voucher && (
@@ -187,22 +217,26 @@ export function VoucherBlock({
         </p>
       )}
       {entryAllowed && (
-        <Button
-          type="button"
-          variant="outline"
-          className="voucher-open"
-          aria-expanded={entryOpen}
+        <CodeEntry
+          draft={draft}
           disabled={disabled}
-          onClick={() => {
-            change('')
-            onOpenEntry(!entryOpen)
-          }}
-        >
-          {t('Mã giảm giá')}
-        </Button>
+          onChange={change}
+          onApply={apply}
+          inputRef={input}
+          scanReady={scanReady}
+          onScan={onScan ? () => onScan(true) : undefined}
+        />
       )}
-      {entryOpen && (
-        <CodeEntry draft={draft} disabled={disabled} onChange={change} onApply={apply} />
+      {onScan && (
+        <VoucherScanDialog
+          open={dialogOpen}
+          checking={checking}
+          error={error ? t(error) : ''}
+          disabled={disabled}
+          hasMember={member !== null}
+          onCode={onCode}
+          onOpenChange={onScan}
+        />
       )}
     </div>
   )

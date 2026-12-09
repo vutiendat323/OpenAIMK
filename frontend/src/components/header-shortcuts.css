@@ -1,0 +1,17 @@
+.simple-kiosk .header-actions .header-shortcut[data-slot='button'] {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* The art fills about half of its picture: drawn larger so it is as big as the cart's cup. */
+.simple-kiosk .header-actions .header-shortcut img {
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+  max-width: none;
+  object-fit: contain;
+  /* The larger picture spills over its button: a tap belongs to the button under the finger. */
+  pointer-events: none;
+}

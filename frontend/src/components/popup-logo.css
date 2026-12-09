@@ -1,0 +1,13 @@
+.popup-logo {
+  display: block;
+  width: auto;
+  height: clamp(20px, 3.6dvh, 38px);
+  margin-inline: auto;
+}
+.qr-scan-dialog [data-slot='dialog-header'] {
+  gap: 4px;
+}
+/* The product popup has two columns: the logo spans both. */
+.product-dialog .popup-logo {
+  grid-column: 1 / -1;
+}

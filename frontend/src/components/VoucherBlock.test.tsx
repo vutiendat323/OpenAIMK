@@ -38,9 +38,9 @@ const handlers = () => ({
 describe('VoucherLine', () => {
   it('shows the voucher, its percent and the discount', () => {
     const html = renderToString(<VoucherLine voucher={vip} disabled={false} {...handlers()} />)
-    expect(html).toContain('Voucher VIP')
-    expect(html).toContain('−20 %')
-    expect(html).toContain('(−7.000 đ)')
+    expect(html).toContain('VIP')
+    expect(html).toContain('Giảm 20%')
+    expect(html).toContain('−7.000 đ')
   })
 
   it('sends voucher_off from the Bỏ button', () => {
@@ -54,7 +54,7 @@ describe('VoucherLine', () => {
   it('offers the other vouchers and sends the title of the one tapped', () => {
     const h = handlers()
     const tree = VoucherLine({ voucher: vip, disabled: false, ...h })
-    const options = find(tree, (el) => 'data-option' in (el.props as Props))
+    const options = find(tree, (el) => (el.props as Props)['data-option'] !== undefined)
     expect(options.map((el) => (el.props as Props)['data-option'])).toEqual(['Bạn mới'])
     ;(options[0].props as Props).onClick?.()
     expect(h.onChoose).toHaveBeenCalledWith('Bạn mới')
@@ -102,6 +102,28 @@ describe('CodeEntry', () => {
     expect(html).toContain('Áp dụng')
   })
 
+  it('shows the QR scan button only when the camera can read a voucher', () => {
+    const entry = (props: Partial<Parameters<typeof CodeEntry>[0]>) =>
+      renderToString(
+        <CodeEntry draft="" disabled={false} onChange={() => {}} onApply={() => {}} {...props} />,
+      )
+    expect(entry({})).not.toContain('data-action="voucher_scan"')
+    expect(entry({ scanReady: false, onScan: () => {} })).not.toContain('voucher_scan')
+    const html = entry({ scanReady: true, onScan: () => {} })
+    expect(html).toContain('data-action="voucher_scan"')
+    expect(html).toContain('aria-label="Quét mã QR voucher"')
+  })
+
+  it('opens the scan dialog from the scan button, never while disabled', () => {
+    const onScan = vi.fn()
+    const props = { draft: '', onChange: () => {}, onApply: () => {}, scanReady: true, onScan }
+    const [scan] = byAction(CodeEntry({ ...props, disabled: false }), 'voucher_scan')
+    ;(scan.props as Props).onClick?.()
+    expect(onScan).toHaveBeenCalledTimes(1)
+    const [off] = byAction(CodeEntry({ ...props, disabled: true }), 'voucher_scan')
+    expect((off.props as { disabled?: boolean }).disabled).toBe(true)
+  })
+
   it('applies the code from the button', () => {
     const onApply = vi.fn()
     const tree = CodeEntry({ draft: 'vip', disabled: false, onChange: () => {}, onApply })
@@ -117,6 +139,12 @@ describe('voucherErrorText', () => {
       'Mã này cần tài khoản Trend — bạn nhập số điện thoại trước nhé',
     )
     expect(voucherErrorText('voucher_not_found')).toBe('Không tìm thấy mã này')
+    expect(voucherErrorText('voucher_qr_invalid')).toBe(
+      'Mã QR này không phải voucher. Bạn thử phiếu khác nhé',
+    )
+    expect(voucherErrorText('voucher_scan_busy')).toBe(
+      'Bạn trả Xu cho đơn đang chờ trước, rồi quét voucher nhé',
+    )
     expect(voucherErrorText('voucher_not_applicable')).toBe('Mã này không dùng được cho đơn này')
     expect(voucherErrorText('voucher_type_unsupported')).toBe(
       'Kiosk chưa hỗ trợ loại voucher này, mời bạn ra quầy',
@@ -181,14 +209,21 @@ describe('VoucherBlock', () => {
       />,
     )
 
-  it('has a Mã giảm giá button that opens the entry, hidden when a code cannot be typed', () => {
+  it('offers the scan button with the code field when the camera can read', () => {
+    expect(block({ scanReady: true, onScan: () => {} })).toContain('voucher_scan')
+    expect(block({ scanReady: true, onScan: () => {}, entryAllowed: false })).not.toContain(
+      'voucher_scan',
+    )
+  })
+
+  it('shows a labelled code field directly when the host accepts codes', () => {
     expect(block()).toContain('Mã giảm giá')
     expect(block({ entryAllowed: false })).not.toContain('Mã giảm giá')
   })
 
-  it('shows the input only when the entry is open', () => {
-    expect(block()).not.toContain('<input')
-    expect(block({ entryOpen: true })).toContain('<input')
+  it('shows the input without an extra tap and hides it when codes are unavailable', () => {
+    expect(block()).toContain('<input')
+    expect(block({ entryAllowed: false })).not.toContain('<input')
   })
 
   it('shows the host error in Vietnamese', () => {

@@ -114,9 +114,10 @@ describe('MemberKeypad', () => {
     onForget: vi.fn(),
   }
 
-  it('offers Tích điểm while no member is known, with no digits on screen', () => {
+  it('offers the shirt shortcut while no member is known, with no digits on screen', () => {
     const html = render(<MemberKeypad {...props} member={null} />)
-    expect(html).toContain('Tích điểm')
+    expect(html).toContain('Tôi là thành viên')
+    expect(html).toContain('10_47_32 AM-4.png')
     expect(html).not.toContain('data-key')
   })
 
@@ -131,15 +132,16 @@ describe('MemberKeypad', () => {
     expect(open(false)).toBe(false)
   })
 
-  it('shows the label, the points and Không phải tôi for a member, never a phone', () => {
+  it('keeps the member balance off the cart until the account is opened', () => {
     const html = render(
-      <MemberKeypad {...props} member={{ label: 'Anh Minh', points: 120, usualItems: [] }} />,
+      <MemberKeypad {...props} member={{ label: 'Vu', points: 5229, xu: 50000, usualItems: [] }} />,
     )
-    expect(html).toContain('Anh Minh')
-    expect(html).toContain('120')
-    expect(html).toContain('Không phải tôi')
-    expect(html).not.toContain('Tích điểm')
-    expect(html).not.toContain('data-key')
+    expect(html).toContain('Tài khoản của tôi')
+    expect(html).toContain('10_47_32 AM-4.png')
+    expect(html).not.toContain('Vu')
+    expect(html).not.toContain('5.229')
+    expect(html).not.toContain('50.000')
+    expect(html).not.toContain('Không phải tôi')
   })
 
   it('disables the controls while the order is being placed', () => {
@@ -223,7 +225,7 @@ function mounted(initial: Parameters<typeof MemberKeypad>[0]) {
 
 const isDialog = (el: ReactElement) => 'onOpenChange' in (el.props as object)
 const isOpenButton = (el: ReactElement) =>
-  String((el.props as { className?: string }).className).includes('member-keypad-open')
+  String((el.props as { className?: string }).className).includes('member-account-shortcut')
 
 describe('MemberKeypad camera scan', () => {
   const base = {
@@ -380,5 +382,130 @@ describe('MemberKeypad camera scan', () => {
     expect(second).not.toHaveBeenCalled()
     view.unmount()
     expect(second.mock.calls).toEqual([[false]])
+  })
+})
+
+// Trend (Codex kiosk_scan) opens and closes the dialog through the host's memberDialog (2026-11-30).
+describe('MemberKeypad follows the host dialog', () => {
+  const base = {
+    disabled: false,
+    qrReady: true,
+    scanning: false,
+    onPhone: vi.fn(),
+    onForget: vi.fn(),
+    member: null,
+    dialogOpen: false,
+  }
+  const open = (view: ReturnType<typeof mounted>) =>
+    (find(view.tree, isDialog)[0].props as { open: boolean }).open
+
+  it('opens when the host opens the dialog', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan })
+    expect(open(view)).toBe(false)
+    view.update({ dialogOpen: true })
+    view.update({}) // the effect's state is drawn on the next render
+    expect(open(view)).toBe(true)
+    expect(onScan).not.toHaveBeenCalled() // the host knows: nothing echoed (final review I1)
+    view.unmount()
+  })
+
+  it('closes when the host closes it without a member', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan, dialogOpen: true })
+    view.update({})
+    expect(open(view)).toBe(true)
+    view.update({ dialogOpen: false })
+    view.update({})
+    expect(open(view)).toBe(false)
+    expect(onScan).not.toHaveBeenCalled() // the host closed it: nothing echoed (I1)
+    view.unmount()
+  })
+
+  it('keeps a member read on screen for READ_HOLD_MS when the host closes it', () => {
+    vi.useFakeTimers()
+    try {
+      const view = mounted({ ...base, onScan: vi.fn(), dialogOpen: true })
+      view.update({})
+      view.update({
+        dialogOpen: false,
+        member: { label: 'Anh Minh', points: 120, usualItems: [] },
+      })
+      view.update({})
+      expect(open(view)).toBe(true)
+      vi.advanceTimersByTime(600)
+      view.update({})
+      expect(open(view)).toBe(false)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a tap that closes it is not undone while the host flag is still set', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan, dialogOpen: true })
+    view.update({})
+    ;(find(view.tree, isDialog)[0].props as { onOpenChange: (o: boolean) => void }).onOpenChange(
+      false,
+    )
+    view.update({})
+    expect(open(view)).toBe(false)
+    expect(onScan.mock.calls).toEqual([[false]]) // only the guest's close (I1)
+    view.unmount()
+  })
+})
+
+// Final review I1: a change that came from the host is never sent back to it, or a tap that
+// opened and closed the dialog before the host's states arrived would echo forever.
+describe('MemberKeypad never echoes the host', () => {
+  const base = {
+    disabled: false,
+    qrReady: true,
+    scanning: false,
+    onPhone: vi.fn(),
+    onForget: vi.fn(),
+    member: null,
+    dialogOpen: false,
+  }
+  const dialogProps = (view: ReturnType<typeof mounted>) =>
+    find(view.tree, isDialog)[0].props as { open: boolean; onOpenChange: (o: boolean) => void }
+
+  it('sends only the guest taps when the host states arrive late', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan })
+    view.click(isOpenButton)
+    view.update({})
+    dialogProps(view).onOpenChange(false)
+    view.update({})
+    // The host's answers to the two taps arrive now: open, then closed.
+    view.update({ dialogOpen: true })
+    view.update({})
+    view.update({ dialogOpen: false })
+    view.update({})
+    expect(dialogProps(view).open).toBe(false)
+    expect(onScan.mock.calls).toEqual([[true], [false]])
+    view.unmount()
+  })
+
+  it('sends nothing for a dialog the host opened and closed', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan })
+    view.update({ dialogOpen: true })
+    view.update({})
+    view.update({ dialogOpen: false })
+    view.update({})
+    expect(onScan).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('sends the guest close of a dialog the host opened', () => {
+    const onScan = vi.fn()
+    const view = mounted({ ...base, onScan, dialogOpen: true })
+    view.update({})
+    dialogProps(view).onOpenChange(false)
+    view.update({})
+    expect(onScan.mock.calls).toEqual([[false]])
+    view.unmount()
   })
 })

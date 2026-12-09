@@ -33,6 +33,12 @@ describe('hiddenVoucherStatus', () => {
     expect(hiddenVoucherStatus(off, vi)).toContain('Đang tắt')
   })
 
+  it('says it is paused while a gift campaign runs', () => {
+    const paused: HiddenVoucherInfo = { ...applying, problem: 'gift_campaign' }
+    expect(hiddenVoucherStatus(paused, vi)).toBe('Tạm tắt khi có chương trình quà đang chạy.')
+    expect(hiddenVoucherStatus(paused, en)).toBe('Paused while a gift campaign is running.')
+  })
+
   it('has an English line for every case', () => {
     for (const text of [APPLYING, ...Object.values(HIDDEN_VOUCHER_PROBLEMS)])
       expect(translate('en', text), text).not.toBe(text)

@@ -14,6 +14,7 @@ export type HiddenVoucherProblem =
   | 'expired'
   | 'members_only'
   | 'unreadable'
+  | 'gift_campaign'
 
 export type HiddenVoucherInfo = {
   code: string
@@ -39,6 +40,8 @@ export const HIDDEN_VOUCHER_PROBLEMS: Record<HiddenVoucherProblem, string> = {
   expired: 'Mã đã hết hạn nên không đơn nào được giảm.',
   members_only: 'Mã cần xác minh danh tính nên chỉ giảm cho đơn của thành viên.',
   unreadable: 'POS trả về voucher không đọc được.',
+  // The receipt gift and the hidden voucher never apply to the same order.
+  gift_campaign: 'Tạm tắt khi có chương trình quà đang chạy.',
 }
 
 export const APPLYING = 'Đang áp dụng: giảm {percent} %, còn {remaining} lượt, đến {ends}.'

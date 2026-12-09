@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { characterChoices } from './characters'
 import { translate } from './translations'
 import { PreferencesContext } from './usePreferences'
 import type { Theme, Language, Character } from './usePreferences'
@@ -31,7 +32,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [character, setCharacter] = useState<Character>(() =>
     // The Pet by default (user decision 2026-11-14): the 3D avatar's service no longer starts
     // with the kiosk (scripts/kiosk.py OPT_IN).
-    stored('trendcoffee.character', ['avatar3d', 'pet'], 'pet'),
+    stored(
+      'trendcoffee.character',
+      characterChoices.map(({ value }) => value),
+      'pet',
+    ),
   )
   useLayoutEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)')

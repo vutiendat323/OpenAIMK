@@ -63,25 +63,31 @@ const base = {
 const dialog = (props: Partial<Parameters<typeof QrScanDialog>[0]> = {}) =>
   renderToString(<QrScanDialog open qrReady {...base} {...props} />)
 
+// Owner 2026-11-28: one page like KFC's ĐĂNG NHẬP — scan, HOẶC, phone, Bỏ qua | Xác nhận.
 describe('QrScanDialog', () => {
-  it('opens on Mã QR with the preview and instruction when the camera is ready', () => {
+  it('shows ĐĂNG NHẬP with the scan, HOẶC and the phone on one page', () => {
     const html = dialog()
-    expect(html).toContain('Quét QR để tìm thành viên')
-    expect(html).toContain('Quét mã QR định danh hoặc nhập số điện thoại để tích điểm')
-    expect(html).toContain('Mã QR')
-    expect(html).toContain('Số điện thoại')
+    expect(html).toContain('ĐĂNG NHẬP')
     expect(html).toContain('camera-preview')
-    expect(html).toContain('Mở app Trend → Mã QR của tôi, rồi đưa mã vào khung')
-    expect(html).not.toContain('data-key')
+    expect(html).toContain('Mở mã thành viên trong app Trend, đưa mã đến camera cách khoảng 20 cm.')
+    expect(html).toContain('HOẶC')
+    expect(html).toContain('Đăng nhập bằng số điện thoại')
+    expect(html).toContain('data-key="1"')
+    expect(html).toContain('Trở lại')
+    expect(html).toContain('Xác nhận')
+    expect(html).not.toContain('data-key="Xong"')
+    expect(html).not.toContain('qr-scan-tab')
     expect(html).not.toContain('Camera tại kiosk chưa sẵn sàng')
+    expect(html.indexOf('camera-preview')).toBeLessThan(html.indexOf('HOẶC'))
+    expect(html.indexOf('HOẶC')).toBeLessThan(html.indexOf('data-key="1"'))
   })
 
-  it('opens on Số điện thoại with the camera-not-ready text when it is not', () => {
+  it('keeps the phone and says the camera is not ready when it is not', () => {
     const html = dialog({ qrReady: false })
     expect(html).toContain('Camera tại kiosk chưa sẵn sàng. Bạn nhập số điện thoại nhé.')
-    expect(html).toContain('data-key="Xong"')
+    expect(html).toContain('data-key="1"')
     expect(html).not.toContain('camera-preview')
-    expect(html).not.toContain('Mở app Trend')
+    expect(html).not.toContain('HOẶC')
   })
 
   it('puts its content and overlay on their own classes, which sit above the cart sidebar', () => {
@@ -94,25 +100,45 @@ describe('QrScanDialog', () => {
     expect(dialog({ open: false })).toBe('')
   })
 
-  it('sending a number calls onPhone and closes', () => {
+  it('Xác nhận sends a full number and closes; it waits for ten digits', () => {
     const onPhone = vi.fn()
     const onOpenChange = vi.fn()
-    const slots: { value?: unknown; current?: unknown }[] = []
-    // The pad is a child element of the body: run the body's hooks with a tiny runtime.
     const react = hooks()
-    react.install(slots)
-    let tree = QrScanBody({ ...base, qrReady: false, onPhone, onOpenChange })
+    react.install([])
+    let tree = QrScanBody({ ...base, qrReady: true, onPhone, onOpenChange })
+    const redraw = () => {
+      react.reset()
+      tree = QrScanBody({ ...base, qrReady: true, onPhone, onOpenChange })
+    }
     const press = (key: string) => {
       const [pad] = find(tree, (el) => 'onKey' in (el.props as object))
       ;(pad.props as { onKey: (k: string) => void }).onKey(key)
-      react.reset()
-      tree = QrScanBody({ ...base, qrReady: false, onPhone, onOpenChange })
+      redraw()
     }
-    for (const digit of '0912345678') press(digit)
-    expect(onPhone).not.toHaveBeenCalled()
-    press('Xong')
+    const confirm = () =>
+      find(tree, hasClass('qr-scan-confirm'))[0].props as {
+        disabled: boolean
+        onClick: () => void
+      }
+    for (const digit of '091234567') press(digit)
+    expect(confirm().disabled).toBe(true)
+    press('8')
+    expect(confirm().disabled).toBe(false)
+    confirm().onClick()
     expect(onPhone.mock.calls).toEqual([['0912345678']])
     expect(onOpenChange.mock.calls).toEqual([[false]])
+    react.uninstall()
+  })
+
+  it('Bỏ qua closes without sending', () => {
+    const onPhone = vi.fn()
+    const onOpenChange = vi.fn()
+    const react = hooks()
+    react.install([])
+    const tree = QrScanBody({ ...base, qrReady: true, onPhone, onOpenChange })
+    ;(find(tree, hasClass('qr-scan-skip'))[0].props as { onClick: () => void }).onClick()
+    expect(onOpenChange.mock.calls).toEqual([[false]])
+    expect(onPhone).not.toHaveBeenCalled()
     react.uninstall()
   })
 })
@@ -142,29 +168,7 @@ function body() {
     done: react.uninstall,
   }
 }
-const activeTab = (tree: ReactNode) =>
-  (find(tree, hasClass('qr-scan-tabs'))[0].props as { value: string }).value
-
-describe('QrScanBody tab and scan window', () => {
-  it('chooses the tab once, when the dialog opens', () => {
-    const view = body()
-    expect(activeTab(view.draw({ qrReady: false }))).toBe('phone')
-    // The camera becomes ready while the guest is on the phone tab: they stay there.
-    expect(activeTab(view.draw({ qrReady: true }))).toBe('phone')
-    view.done()
-    const ready = body()
-    expect(activeTab(ready.draw({ qrReady: true }))).toBe('qr')
-    ready.done()
-  })
-
-  it('moves a guest off a QR tab that cannot work, and keeps them on the phone tab after', () => {
-    const view = body()
-    expect(activeTab(view.draw({ qrReady: true }))).toBe('qr')
-    expect(activeTab(view.draw({ qrReady: false }))).toBe('phone')
-    expect(activeTab(view.draw({ qrReady: true }))).toBe('phone')
-    view.done()
-  })
-
+describe('QrScanBody scan window', () => {
   it('shows the preview while the window is open or has not opened yet', () => {
     const view = body()
     for (const scanning of [false, true, true]) {
@@ -250,3 +254,12 @@ function hooks() {
     },
   }
 }
+
+// Owner, 2026-12-03: the Trend Coffee logo tops every popup.
+describe('the ĐĂNG NHẬP popup', () => {
+  it('has the Trend Coffee logo above its title', () => {
+    const html = renderToString(<QrScanDialog open {...base} qrReady />)
+    expect(html).toContain('class="popup-logo" src="/logo-trend.png" alt="Trend Coffee"')
+    expect(html.indexOf('popup-logo')).toBeLessThan(html.indexOf('ĐĂNG NHẬP'))
+  })
+})

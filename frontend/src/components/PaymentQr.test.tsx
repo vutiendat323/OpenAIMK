@@ -33,15 +33,21 @@ const render = (props: Partial<Parameters<typeof PaymentQr>[0]> = {}, payment = 
   )
 
 describe('PaymentQr payment method', () => {
+  it('identifies the QR payment method on pending orders', () => {
+    expect(render({ method: 'xu', onSwitchToVietQr: vi.fn() })).toContain('Quét mã QR Xu')
+    expect(render({ method: 'vietqr' })).toContain('Quét mã VietQR')
+    expect(render()).toContain('Quét QR thanh toán')
+  })
+
   it('tells a Xu payer to open Trend and offers VietQR instead', () => {
     const html = render({ method: 'xu', onSwitchToVietQr: vi.fn() })
-    expect(html).toContain('Mở web/app Trend → Quét QR trả bằng xu')
+    expect(html).toContain('Mở app Trend, chọn quét QR')
     expect(html).toContain('Đổi sang VietQR')
   })
 
   it('shows neither for VietQR', () => {
     for (const html of [render({ method: 'vietqr', onSwitchToVietQr: vi.fn() }), render()]) {
-      expect(html).not.toContain('Quét QR trả bằng xu')
+      expect(html).not.toContain('Mở app Trend, chọn quét QR')
       expect(html).not.toContain('Đổi sang VietQR')
     }
   })
@@ -49,7 +55,7 @@ describe('PaymentQr payment method', () => {
   it('offers no switch once the order is paid', () => {
     const html = render({ method: 'xu', onSwitchToVietQr: vi.fn() }, { status: 'paid' })
     expect(html).not.toContain('Đổi sang VietQR')
-    expect(html).not.toContain('Quét QR trả bằng xu')
+    expect(html).not.toContain('Mở app Trend, chọn quét QR')
   })
 })
 
@@ -62,7 +68,7 @@ describe('PaymentQr after a failed Xu QR', () => {
       review,
     )
     expect(html).toContain('Đổi sang VietQR')
-    expect(html).not.toContain('Quét QR trả bằng xu')
+    expect(html).not.toContain('Mở app Trend, chọn quét QR')
   })
 
   it('never offers it for a mismatch or a VietQR order', () => {
@@ -85,7 +91,7 @@ describe('PaymentQr Xu order waiting for the scan', () => {
   it('a Xu order waiting for the scan shows the amount and how to pay', () => {
     const html = render(xu, waiting)
     expect(html).toContain('Trả bằng Xu')
-    expect(html).toContain('Mở app Trend → Thanh toán bằng Xu, rồi đưa mã vào khung')
+    expect(html).toContain('Mở app Trend, chọn thanh toán Xu')
     expect(html).toContain('35.000đ')
     expect(html).toContain('Đổi sang VietQR')
     expect(html).not.toContain('merchant-qr')
@@ -101,20 +107,38 @@ describe('PaymentQr Xu order waiting for the scan', () => {
     expect(html).toContain('aria-label="Thẻ số 7"')
   })
 
+  it('shows the payment amount, transaction reference and fulfillment together', () => {
+    const html = render(
+      { ...xu, fulfillment: 'at_table', merchantOrderId: 'merchant123' },
+      waiting,
+    )
+    expect(html).toContain('35.000đ')
+    expect(html).toContain('#merchant123')
+    expect(html).toContain('Tại quán')
+  })
+
+  it('shows a dash for order information that is not available', () => {
+    const html = render(xu, waiting)
+    expect(html).toContain('Mã giao dịch')
+    expect(html).toContain('Hình thức nhận món')
+    expect(html.match(/>—<\/dd>/g)).toHaveLength(2)
+  })
+
   it('the Xu waiting panel shows the camera preview and the new text', () => {
     const html = render(xu, waiting)
     expect(html).toContain('camera-preview')
-    expect(html).toContain('Mở app Trend → Thanh toán bằng Xu, rồi đưa mã vào khung')
+    expect(html).toContain('Mở app Trend, chọn thanh toán Xu')
     expect(html).not.toContain('rồi đưa mã QR lại gần camera')
     // The amount, the pickup card and the way back stay.
-    expect(html).toContain('payment-xu-amount')
+    expect(html).toContain('qr-box-amount')
+    expect(html).not.toContain('payment-xu-amount')
     expect(html).toContain('Đổi sang VietQR')
   })
 
   it('offers the shop Xu QR as the fallback', () => {
-    expect(render(xu, waiting)).toContain('Không quét được? Hiện mã của quán')
+    expect(render(xu, waiting)).toContain('Mã Xu của quán')
     expect(render({ ...xu, onShowShopQr: undefined }, waiting)).not.toContain(
-      'Không quét được? Hiện mã của quán',
+      'Mã Xu của quán',
     )
   })
 
@@ -138,6 +162,6 @@ describe('PaymentQr Xu order waiting for the scan', () => {
 
   it('shows the panel once the order is no longer a pending VietQR or Xu QR', () => {
     expect(render(xu, { status: 'paid', amount_vnd: 35000 })).not.toContain('Mở app Trend')
-    expect(render(xu, pending)).not.toContain('Mở app Trend → Thanh toán bằng Xu')
+    expect(render(xu, pending)).not.toContain('Mở app Trend, chọn thanh toán Xu')
   })
 })

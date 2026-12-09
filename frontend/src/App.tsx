@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import {
   AlertCircle,
   ChevronUp,
-  ClipboardList,
+  Check,
+  ClipboardCheck,
   Menu,
   QrCode,
   Search,
@@ -13,8 +14,29 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { ProductImage } from './components/ProductImage'
 import { Cart } from './components/Cart'
+import { HeaderShortcuts } from './components/HeaderShortcuts'
 import { CheckoutProcessing } from './components/CheckoutProcessing'
-import { ProductPanel, CheckoutResult } from './components/OrderDialogs'
+import { ProductPanel } from './components/OrderDialogs'
+import { GiftReveal } from './components/GiftReveal'
+import { needsGiftFetch, pickGiftOrder } from './giftReveal'
+import { PayMethodStep } from './components/PayMethodStep'
+import { defaultSidebarWidth } from './sidebarWidth'
+import { MemberGreeting } from './components/MemberGreeting'
+import {
+  STEP_LABELS,
+  acceptsView,
+  markPaid,
+  reorderLines,
+  successView,
+  dockAction,
+  canSend,
+  hostStateArrived,
+  initialMethodTap,
+  isDoneOrder,
+  stepStatus,
+  selectMethod,
+} from './checkoutSteps'
+import type { MethodTap } from './checkoutSteps'
 import { ProgressPanel } from './components/ProgressPanel'
 import { PaymentQr } from './components/PaymentQr'
 import { AvatarAssistant } from './components/AvatarAssistant'
@@ -32,11 +54,20 @@ import { initialNavigation, navigationReducer } from './navigation'
 import type { NavigationAction } from './navigation'
 import { filterMenu } from './menuSearch'
 import { ApiError, api, money } from './api'
-import { initialState, reducer } from './state'
+import { initialState, leavesVoucherScan, memberDialogOpened, reducer, voucherTap } from './state'
 import type { Action, KioskState } from './state'
 import { useKioskVoice } from './useKioskVoice'
 import { publishPreview, publishRead, resetPreview } from './qrPreview'
-import type { Fulfillment, ImageMap, MenuCategory, MenuItem, Options, Order } from './types'
+import type {
+  Fulfillment,
+  Gift,
+  ImageMap,
+  MenuCategory,
+  MenuItem,
+  Options,
+  Order,
+  PaymentMethod,
+} from './types'
 import allCategory from '../Category/tat-ca-clean.png'
 import bestSellerCategory from '../Category/Rising flame and star icon-2.png'
 import smoothieCategory from '../Category/Fruit smoothie cup with apple-3.png'
@@ -63,8 +94,11 @@ const categoryIcons: Record<string, string> = {
 }
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'Chưa xử lý được yêu cầu.'
+// The voucher on the cart now, for the "why" of a changed total (final review I9).
+const appliedVoucher = (state: KioskState) =>
+  state.voucher?.title && !state.voucher.off ? state.voucher.title : null
 export default function App() {
-  const { t, language, character } = usePreferences()
+  const { t, character } = usePreferences()
   const [state, localDispatch] = useReducer(reducer, undefined, initialState)
   const stateRef = useRef(state)
   useLayoutEffect(() => {
@@ -96,7 +130,7 @@ export default function App() {
   const minSidebarWidth = Math.min(280, maxSidebarWidth)
   const sidebarWidth = Math.min(
     maxSidebarWidth,
-    customSidebarWidth ?? Math.max(360, Math.round(viewportWidth * 0.4)),
+    customSidebarWidth ?? defaultSidebarWidth(viewportWidth),
   )
   useEffect(() => {
     const updateViewportWidth = () => setViewportWidth(window.innerWidth)
@@ -165,6 +199,15 @@ export default function App() {
   useEffect(() => saveShown('keyboard', keyboardEnabled), [keyboardEnabled])
   const [submitting, setSubmitting] = useState(false)
   const [success, setSuccess] = useState<Order | null>(null)
+  // The gift pop-up after a paid order, and the orders it has been opened for (once each).
+  const [giftShown, setGiftShown] = useState<{ gift: Gift; orderId: string } | null>(null)
+  const revealed = useRef(new Set<string>())
+  // Thanh toán's method tap: placed only at the total shown (checkout steps, option 1b).
+  const [methodTap, setMethodTap] = useState<MethodTap>(initialMethodTap)
+  // An order of this guest was confirmed paid: the Hoàn tất step can be opened.
+  const [doneSeen, setDoneSeen] = useState(false)
+  // Thanh toán shows one thing at a time: the ways to pay, or an earlier unpaid order's QR.
+  const [showEarlierQr, setShowEarlierQr] = useState(false)
   const [error, setError] = useState('')
   const [voucherEntryOpen, setVoucherEntryOpen] = useState(false)
   const [showScrollTop, setShowScrollTop] = useState(false)
@@ -197,8 +240,11 @@ export default function App() {
             payableVnd: event.payableVnd ?? null,
             voucherEntry: event.voucherEntry === true,
             memberScan: event.memberScan === true,
+            memberDialog: event.memberDialog === true,
             qrCamera: event.qrCamera === true,
             memberQrReady: event.memberQrReady === true,
+            voucherDialog: event.voucherDialog === true,
+            voucherChecking: event.voucherChecking === true,
           },
           newGuest: true,
         })
@@ -209,6 +255,12 @@ export default function App() {
         setBootRevision((value) => value + 1)
       }
     } else if (event.type === 'state') {
+      // Trend opened the Tích điểm dialog (kiosk_scan): the cart holds it, so show the cart.
+      if (
+        memberDialogOpened(stateRef.current.memberDialog, event.memberDialog === true) &&
+        !submitLock.current
+      )
+        showView('cart')
       localDispatch({
         type: 'hydrate',
         state: {
@@ -225,8 +277,11 @@ export default function App() {
           payableVnd: event.payableVnd ?? null,
           voucherEntry: event.voucherEntry === true,
           memberScan: event.memberScan === true,
+          memberDialog: event.memberDialog === true,
           qrCamera: event.qrCamera === true,
           memberQrReady: event.memberQrReady === true,
+          voucherDialog: event.voucherDialog === true,
+          voucherChecking: event.voucherChecking === true,
         } as KioskState,
       })
     } else if (event.type === 'view') {
@@ -235,8 +290,23 @@ export default function App() {
         setQuery(event.query || '')
         setVoiceMenuIds(event.item_ids ?? null)
       }
-      if (['menu', 'cart', 'payment', 'progress'].includes(event.view || '')) {
+      const cartLines = stateRef.current.cart.reduce((sum, line) => sum + line.quantity, 0)
+      if (event.view === 'progress' && event.order_id) {
+        // The paid notice names its order: it is paid, and Hoàn tất can open, even when the
+        // guest stays on a new cart (final review I2, I3).
+        const paidId = event.order_id
+        setDoneSeen(true)
+        setSuccess((shown) => markPaid(shown, paidId))
+        void revealGift(paidId)
+      }
+      if (
+        ['menu', 'cart', 'payment', 'progress'].includes(event.view || '') &&
+        acceptsView(event.view || '', { orderId: event.order_id, cartCount: cartLines })
+      ) {
         showView(event.view as NavigationAction)
+        // The voucher scan dialog lives in the cart: leaving it closes the scan (review M3).
+        if (leavesVoucherScan(event.view || '', stateRef.current.voucherDialog))
+          void voice.action({ type: 'voucher_scan', value: false }).catch(() => {})
       }
     } else if (event.type === 'action' && event.name === 'voucher_entry') {
       // The host opened the code entry (the guest spoke of a voucher): show the cart with it.
@@ -294,6 +364,7 @@ export default function App() {
         'voucher_off',
         'voucher_on',
         'voucher_choose',
+        'voucher_scan',
       ].includes(action.type)
     ) {
       void voice
@@ -305,6 +376,22 @@ export default function App() {
         })
         .catch((error) => setError(errorText(error)))
     } else localDispatch(action)
+  }
+  // The topbar's two shortcuts (owner 2026-12-03). Their popups live in the cart.
+  function tapVoucher() {
+    const tap = voucherTap(state)
+    if (tap === 'scan') {
+      showView('cart')
+      dispatch({ type: 'voucher_scan', value: true })
+    } else if (tap === 'field') {
+      setVoucherEntryOpen(true)
+      showView('cart')
+    } else setError(new ApiError(tap).message)
+  }
+  function tapMember() {
+    // The host opens ĐĂNG NHẬP and the cart is shown with it; a member's account is in the cart.
+    if (state.member) showView('cart')
+    else dispatch({ type: 'member_scan', value: true })
   }
   async function selectFulfillment(value: Fulfillment) {
     if (submitLock.current) return
@@ -378,6 +465,11 @@ export default function App() {
     submitLock.current = false
     checkoutAttempt.current = null
     setSuccess(null)
+    setGiftShown(null)
+    revealed.current.clear()
+    setMethodTap(initialMethodTap)
+    setDoneSeen(false)
+    setShowEarlierQr(false)
     setError('')
     setVoucherEntryOpen(false)
     setQuery('')
@@ -387,6 +479,30 @@ export default function App() {
     menuScroll.current?.scrollTo({ top: 0, behavior: 'instant' })
     guestInteracted.current = false
     lastActivity.current = Date.now()
+  }
+  // A paid order with a gift opens the gift pop-up, once per order, and never over a new cart.
+  // The page's own copy of the order carries the gift; the host's list is read only when the page
+  // does not hold that order.
+  async function revealGift(orderId: string) {
+    if (revealed.current.has(orderId)) return
+    // Claimed at once: the paid notice and the payment screen both report the same payment, and an
+    // order paid over a new cart does not open the pop-up later, when the cart is empty again.
+    revealed.current.add(orderId)
+    if (stateRef.current.cart.length > 0) return
+    const captured = epoch.current
+    let gift = pickGiftOrder(orderId, success, [])
+    const asksHost = !gift && needsGiftFetch(orderId, success)
+    if (asksHost) {
+      try {
+        gift = pickGiftOrder(orderId, success, (await api.progress(token)).orders)
+      } catch {
+        // No gift is no pop-up: the order is paid and the guest is not held up.
+      }
+    }
+    // A new guest, or a new cart, since the question was asked: the pop-up is not theirs.
+    if (captured !== epoch.current || stateRef.current.cart.length > 0) return
+    if (gift) setGiftShown({ gift, orderId })
+    else if (asksHost) revealed.current.delete(orderId) // the read failed or came late: try again
   }
   function resetGuest() {
     if (submitLock.current) return
@@ -469,25 +585,36 @@ export default function App() {
     setError('')
     dispatch({ type: 'add', item, quantity, options })
   }
+  // No way to serve the drinks yet: say so and focus the control that is missing.
+  function fulfillmentMissing(snapshot = stateRef.current) {
+    if (snapshot.fulfillment && (snapshot.fulfillment !== 'at_table' || snapshot.tableLabel.trim()))
+      return false
+    setError(
+      snapshot.fulfillment === 'at_table'
+        ? 'Bạn nhập số bàn để phục vụ đúng chỗ nhé.'
+        : 'Bạn chọn dùng tại quán hoặc mang đi trước nhé.',
+    )
+    showView('cart')
+    requestAnimationFrame(() =>
+      document
+        .getElementById(snapshot.fulfillment === 'at_table' ? 'table-label' : 'fulfillment')
+        ?.focus(),
+    )
+    return true
+  }
+  // "Đặt lại đơn": the order's drinks still on the menu go back in the cart (owner 2026-11-28).
+  function reorder(order: Order) {
+    const { lines, missing } = reorderLines(order, items)
+    for (const line of lines) add(line.item, line.quantity, line.options)
+    showView('cart')
+    if (missing.length)
+      setError(
+        `${t('Món này không còn bán')}: ${missing.join(', ')}. ${t('Các món khác đã vào giỏ.')}`,
+      )
+  }
   async function checkout(snapshot = stateRef.current) {
     if (submitLock.current || !token || !snapshot.cart.length) return
-    if (
-      !snapshot.fulfillment ||
-      (snapshot.fulfillment === 'at_table' && !snapshot.tableLabel.trim())
-    ) {
-      setError(
-        snapshot.fulfillment === 'at_table'
-          ? 'Bạn nhập số bàn để phục vụ đúng chỗ nhé.'
-          : 'Bạn chọn dùng tại quán hoặc mang đi trước nhé.',
-      )
-      showView('cart')
-      requestAnimationFrame(() =>
-        document
-          .getElementById(snapshot.fulfillment === 'at_table' ? 'table-label' : 'fulfillment')
-          ?.focus(),
-      )
-      return
-    }
+    if (fulfillmentMissing(snapshot)) return
     submitLock.current = true
     setSubmitting(true)
     setSelected(null)
@@ -556,13 +683,43 @@ export default function App() {
       }
     }
   }
+  // Thanh toán (KFC style): selecting a way to pay sets it on the host; only Đặt đơn places.
+  function chooseMethod(method: PaymentMethod) {
+    const select = selectMethod(methodTap, {
+      method,
+      current: state.paymentMethod,
+      shownTotal: state.payableVnd ?? cartTotal,
+      voucherTitle: appliedVoucher(state),
+    })
+    if (select.effect === 'none') return
+    setMethodTap(select.next)
+    void voice.action({ type: 'pay_method', value: method }).catch((error) => {
+      setError(errorText(error))
+      setMethodTap(initialMethodTap)
+    })
+  }
   useEffect(() => {
-    if (success) {
-      navigate('payment')
-      const panel = document.getElementById('checkout-panel')
-      if (panel) panel.scrollTop = 0
-    }
-  }, [success])
+    const arrived = hostStateArrived(methodTap, {
+      paymentMethod: state.paymentMethod,
+      payableVnd: state.payableVnd,
+      voucherTitle: appliedVoucher(state),
+    })
+    if (arrived.next !== methodTap) setMethodTap(arrived.next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [methodTap, state.paymentMethod, state.payableVnd, state.voucher])
+  useEffect(() => {
+    // A new order: any method question is over. It shows itself (a local-queue order on Hoàn
+    // tất), never while the guest builds the next cart; a re-sent order stays where it is.
+    setMethodTap(initialMethodTap)
+    setShowEarlierQr(false)
+    if (!success) return
+    const view = successView(success, state.cart.length)
+    if (!view) return
+    navigate(view)
+    const panel = document.getElementById('checkout-panel')
+    if (panel) panel.scrollTop = 0
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [success?.id])
   const menuResults = voiceMenuIds
     ? items.filter((item) => voiceMenuIds.includes(item.id))
     : filterMenu(items, query)
@@ -658,8 +815,22 @@ export default function App() {
     (total, line) => total + line.quantity * line.item.price_vnd,
     0,
   )
-  const viewingResult = !cartCount && Boolean(success)
-  const showPayment = viewingResult && Boolean(success?.merchant)
+  const cartReady =
+    cartCount > 0 &&
+    Boolean(state.fulfillment) &&
+    (state.fulfillment !== 'at_table' || Boolean(state.tableLabel.trim()))
+  // An earlier order still waiting for payment while the guest builds the next cart.
+  const earlierUnpaid = success?.merchant && !isDoneOrder(success) ? success : null
+  const dock = dockAction({ voiceActive: voice.active, cartCount, cartReady, success })
+  const steps = stepStatus({
+    view: navigation.view,
+    // Without voice there is no method to choose: "Đến thanh toán" places VietQR at once.
+    cartReady: cartReady && voice.active,
+    // A placed order waits for payment, unless the guest is already building the next one.
+    awaitingPayment:
+      cartCount === 0 && success !== null && Boolean(success.merchant) && !isDoneOrder(success),
+    hasDone: doneSeen || (success !== null && isDoneOrder(success)),
+  })
   const assistantIdle = voice.enabled && voice.armed && !voice.active
   if ((loading || bootError) && !assistantIdle)
     return (
@@ -711,6 +882,15 @@ export default function App() {
                 voice.command({ type: 'face_id_forget' }).catch(() => {})
               }}
             />
+            {/* Member and voucher live on the kiosk host: only in a voice session. */}
+            {voice.active && (
+              <HeaderShortcuts
+                member={state.member !== null}
+                disabled={submitting}
+                onVoucher={tapVoucher}
+                onMember={tapMember}
+              />
+            )}
             <Button
               variant="ghost"
               className="navigation-toggle header-cart"
@@ -779,6 +959,7 @@ export default function App() {
           </nav>
           <main className="menu-main">
             <section aria-labelledby="menu-heading" className="menu-section">
+              <MemberGreeting member={state.member} />
               <div className="menu-toolbar">
                 <div>
                   <h2 id="menu-heading">
@@ -1008,24 +1189,27 @@ export default function App() {
               <nav className="sidebar-navigation" aria-label={t('Điều hướng kiosk')}>
                 {(
                   [
-                    ['cart', 'Giỏ hàng', ShoppingCart],
-                    ['payment', 'Thanh toán / QR', QrCode],
-                    ['progress', 'Đơn đã đặt', ClipboardList],
+                    ['cart', ShoppingCart],
+                    ['payment', QrCode],
+                    ['progress', ClipboardCheck],
                   ] as const
-                ).map(([view, label, Icon]) => (
+                ).map(([view, Icon]) => (
                   <Button
                     key={view}
                     variant="ghost"
-                    className="sidebar-step"
-                    aria-pressed={navigation.view === view}
+                    className={'sidebar-step' + (steps[view].done ? ' sidebar-step-done' : '')}
+                    aria-current={steps[view].current ? 'step' : undefined}
+                    disabled={!steps[view].enabled}
                     onClick={() => showView(view)}
                   >
                     <span className="sidebar-step-icon">
-                      <Icon aria-hidden="true" />
+                      {steps[view].done ? (
+                        <Check aria-hidden="true" />
+                      ) : (
+                        <Icon aria-hidden="true" />
+                      )}
                     </span>
-                    <span className="sidebar-step-label">
-                      {view === 'payment' && language === 'vi' ? 'Thanh toán' : t(label)}
-                    </span>
+                    <span className="sidebar-step-label">{t(STEP_LABELS[view])}</span>
                   </Button>
                 ))}
               </nav>
@@ -1047,17 +1231,93 @@ export default function App() {
               )}
               {navigation.view === 'cart' && cart}
               {navigation.view === 'payment' &&
-                (success ? (
-                  <CheckoutResult
-                    order={success}
+                (voice.active && cartCount > 0 ? (
+                  earlierUnpaid && showEarlierQr ? (
+                    <section className="pay-step-earlier" aria-labelledby="pay-step-earlier-title">
+                      <header className="pay-step-header">
+                        <h2 id="pay-step-earlier-title">
+                          {earlierUnpaid.vibrating_card
+                            ? `${t('Đơn số')} ${earlierUnpaid.vibrating_card}`
+                            : t('Đơn trước')}
+                        </h2>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="pay-step-back-cart"
+                          onClick={() => setShowEarlierQr(false)}
+                        >
+                          {t('Quay lại')}
+                        </Button>
+                      </header>
+                      <PaymentQr
+                        key={token + earlierUnpaid.id}
+                        token={token}
+                        orderId={earlierUnpaid.id}
+                        merchantOrderId={earlierUnpaid.merchant?.order_slug}
+                        initialPayment={earlierUnpaid.payment}
+                        card={earlierUnpaid.vibrating_card}
+                        fulfillment={earlierUnpaid.fulfillment}
+                        method={earlierUnpaid.payment_method}
+                        merchantError={earlierUnpaid.merchant?.error}
+                        onPaid={() => {
+                          setDoneSeen(true)
+                          setSuccess((shown) => markPaid(shown, earlierUnpaid.id))
+                          void revealGift(earlierUnpaid.id)
+                          setShowEarlierQr(false)
+                        }}
+                      />
+                    </section>
+                  ) : (
+                    <PayMethodStep
+                      totalVnd={state.payableVnd ?? cartTotal}
+                      pointsUsed={state.pointsUsed}
+                      method={methodTap.pending?.method ?? state.paymentMethod}
+                      member={state.member !== null}
+                      disabled={submitting}
+                      sendDisabled={!canSend(methodTap)}
+                      change={methodTap.change}
+                      onSelect={chooseMethod}
+                      onSend={() => {
+                        setMethodTap(initialMethodTap)
+                        void checkout()
+                      }}
+                      onBackToCart={() => showView('cart')}
+                      earlier={
+                        earlierUnpaid
+                          ? {
+                              card: earlierUnpaid.vibrating_card ?? null,
+                              totalVnd: earlierUnpaid.total_vnd,
+                            }
+                          : null
+                      }
+                      onShowEarlier={() => setShowEarlierQr(true)}
+                      onDropPoints={() => dispatch({ type: 'points', value: 0 })}
+                    />
+                  )
+                ) : success?.merchant ? (
+                  <PaymentQr
+                    key={token + success.id}
                     token={token}
-                    onProgress={() => showView('progress')}
+                    orderId={success.id}
+                    merchantOrderId={success.merchant.order_slug}
+                    initialPayment={success.payment}
+                    variant="checkout"
+                    card={success.vibrating_card}
+                    fulfillment={success.fulfillment}
+                    method={success.payment_method}
+                    merchantError={success.merchant.error}
                     onSwitchToVietQr={
                       voice.active
                         ? () => dispatch({ type: 'pay_method', value: 'vietqr' })
                         : undefined
                     }
                     onShowShopQr={voice.active ? () => dispatch({ type: 'xu_shop_qr' }) : undefined}
+                    onPaid={() => {
+                      setDoneSeen(true)
+                      setSuccess((shown) => markPaid(shown, success.id))
+                      void revealGift(success.id)
+                      showView('progress')
+                    }}
                   />
                 ) : (
                   token && <PaymentQr key={token} token={token} />
@@ -1067,6 +1327,8 @@ export default function App() {
                 open={progress}
                 token={token}
                 images={images}
+                items={items}
+                onReorder={reorder}
               />
             </>
           )}
@@ -1101,6 +1363,7 @@ export default function App() {
                       <span className="dock-product-image">
                         <ProductImage item={line.item} images={images} />
                       </span>
+                      <span className="dock-product-name">{line.item.name}</span>
                       <span className="dock-product-quantity" aria-hidden="true">
                         {line.quantity}
                       </span>
@@ -1141,21 +1404,20 @@ export default function App() {
             <Button
               type="button"
               className="checkout-dock-action"
-              aria-label={!viewingResult ? t('Thanh toán') : undefined}
+              aria-label={cartCount ? t('Thanh toán') : undefined}
               disabled={submitting || (!cartCount && !success)}
               onClick={() => {
-                if (viewingResult) {
-                  showView(showPayment ? 'payment' : 'progress')
-                } else {
-                  void checkout()
-                }
+                if (dock === 'need_fulfillment') fulfillmentMissing()
+                else if (dock === 'go_payment' || dock === 'show_payment') showView('payment')
+                else if (dock === 'show_progress') showView('progress')
+                else void checkout()
               }}
             >
-              {showPayment
-                ? t('Xem thanh toán')
-                : viewingResult
-                  ? t('Xem tiến độ yêu cầu')
-                  : t('Đến thanh toán')}
+              {cartCount
+                ? t('Đến thanh toán')
+                : dock === 'show_payment'
+                  ? t('Xem thanh toán')
+                  : t('Xem đơn')}
             </Button>
           </div>
         </nav>
@@ -1203,6 +1465,13 @@ export default function App() {
         }}
         onDecline={() => setFaceId((state) => ({ ...state, open: false, error: '' }))}
       />
+      {giftShown && (
+        <GiftReveal
+          key={giftShown.orderId}
+          gift={giftShown.gift}
+          onClose={() => setGiftShown(null)}
+        />
+      )}
       {keyboardEnabled && <VirtualKeyboard />}
     </div>
   )

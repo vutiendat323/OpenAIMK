@@ -27,10 +27,15 @@ export interface KioskState {
   voucherEntry: boolean
   // The C920 is reading member ID codes now (the keypad is open and no member is attached).
   memberScan: boolean
+  // The host's Tích điểm dialog is open: Trend (kiosk_scan) or the guest's tap opened it.
+  memberDialog: boolean
   // The C920 can read QR codes: a Xu order may be paid by showing the app's code to the camera.
   qrCamera: boolean
   // The C920 works and the staff is signed in: a member ID QR can be read and looked up.
   memberQrReady: boolean
+  // The host's "Quét mã QR voucher" dialog is open, and a scanned voucher is being checked.
+  voucherDialog: boolean
+  voucherChecking: boolean
 }
 export const initialState = (): KioskState => ({
   cart: [],
@@ -46,8 +51,11 @@ export const initialState = (): KioskState => ({
   payableVnd: null,
   voucherEntry: false,
   memberScan: false,
+  memberDialog: false,
   qrCamera: false,
   memberQrReady: false,
+  voucherDialog: false,
+  voucherChecking: false,
 })
 export type Action =
   | { type: 'hydrate'; state: KioskState; newGuest?: boolean }
@@ -69,6 +77,7 @@ export type Action =
   | { type: 'voucher_off' }
   | { type: 'voucher_on' }
   | { type: 'voucher_choose'; value: string }
+  | { type: 'voucher_scan'; value: boolean }
   | { type: 'clear' }
   | { type: 'reset' }
 
@@ -83,10 +92,36 @@ const HOST_ACTIONS: string[] = [
   'voucher_off',
   'voucher_on',
   'voucher_choose',
+  'voucher_scan',
 ]
 const validQuantity = (n: number) => Number.isInteger(n) && n >= 1 && n <= 100
 const signature = (id: string, options: Options, note = '') =>
   id + JSON.stringify([Object.entries(options).sort(), note.trim()])
+// The host's Tích điểm dialog has just opened: the cart, which holds it, is shown (2026-11-30).
+export function memberDialogOpened(before: boolean, after: boolean): boolean {
+  return after && !before
+}
+
+// The voucher QR scan (final review 2026-12-02 I3): the button only where a voucher can apply.
+export function voucherScanReady(state: KioskState): boolean {
+  return state.memberQrReady && state.cart.length > 0
+}
+
+// A tap on the topbar's voucher icon (owner 2026-12-03), as saying "use voucher": the scan popup
+// when the C920 can read, else the cart's code field; or the code of why neither can happen.
+export function voucherTap(
+  state: KioskState,
+): 'scan' | 'field' | 'voucher_needs_cart' | 'voucher_unavailable' {
+  if (!state.cart.length) return 'voucher_needs_cart'
+  if (!state.voucherEntry) return 'voucher_unavailable'
+  return voucherScanReady(state) ? 'scan' : 'field'
+}
+
+// M3: the dialog lives in the cart view; another view shown by the host closes it.
+export function leavesVoucherScan(view: string, voucherDialog: boolean): boolean {
+  return voucherDialog && view !== 'cart'
+}
+
 export function reducer(state: KioskState, action: Action): KioskState {
   if (action.type === 'hydrate')
     return action.newGuest || action.state.revision >= state.revision ? action.state : state

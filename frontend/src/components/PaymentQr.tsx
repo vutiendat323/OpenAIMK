@@ -1,8 +1,8 @@
 import { usePreferences } from '../usePreferences'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, money } from '../api'
 import { orderPlace } from '../orderPlace'
-import { keepsPolling } from '../paymentStatus'
+import { becamePaid, keepsPolling } from '../paymentStatus'
 import type { Fulfillment, Payment, PaymentMethod } from '../types'
 import { shownCard } from '../vibratingCard'
 import { Button } from './ui/button'
@@ -26,22 +26,52 @@ const labels: Record<string, string> = {
 export function XuWaitingPanel({
   amount,
   onShowShopQr,
+  onSwitchToVietQr,
 }: {
   amount?: number
   onShowShopQr?: () => void
+  onSwitchToVietQr?: () => void
 }) {
   const { t } = usePreferences()
   return (
     <div className="payment-xu-waiting">
-      <CameraPreview label={t('Camera quét mã QR')} />
-      <p className="payment-xu-hint">
-        {t('Mở app Trend → Thanh toán bằng Xu, rồi đưa mã vào khung')}
-      </p>
+      <div className="qr-scan-visuals">
+        <CameraPreview label={t('Camera quét mã QR')} />
+        <div className="payment-xu-guide">
+          <img src="/kiosk_qr_smooth.webp" alt="" className="qr-scan-demo" />
+          <p className="payment-xu-guide-text">
+            {t('Mở app Trend, chọn thanh toán Xu và đưa mã QR đến camera, cách khoảng 20 cm.')}
+          </p>
+        </div>
+      </div>
       {amount != null && <strong className="payment-xu-amount">{money(amount)}</strong>}
-      {onShowShopQr && (
-        <Button variant="outline" className="payment-xu-shop-qr" onClick={onShowShopQr}>
-          {t('Không quét được? Hiện mã của quán')}
-        </Button>
+      {(onShowShopQr || onSwitchToVietQr) && (
+        <>
+          <span className="payment-xu-or">{t('HOẶC')}</span>
+          <div className="payment-xu-options" aria-label={t('Các cách thanh toán khác')}>
+            {onShowShopQr && (
+              <Button
+                variant="outline"
+                className="payment-xu-shop-qr"
+                onClick={onShowShopQr}
+                aria-label={t('Mã Xu của quán')}
+              >
+                <img src="/coin.png" alt="" />
+                {t('Mã Xu')}
+              </Button>
+            )}
+            {onSwitchToVietQr && (
+              <Button
+                className="payment-switch-vietqr"
+                onClick={onSwitchToVietQr}
+                aria-label={t('Đổi sang VietQR')}
+              >
+                <img src="/vietQR.png" alt="" />
+                VietQR
+              </Button>
+            )}
+          </div>
+        </>
       )}
     </div>
   )
@@ -50,6 +80,7 @@ export function XuWaitingPanel({
 export function PaymentQr({
   token,
   orderId,
+  merchantOrderId: orderMerchantId,
   initialPayment,
   variant = 'default',
   card,
@@ -58,9 +89,11 @@ export function PaymentQr({
   merchantError,
   onSwitchToVietQr,
   onShowShopQr,
+  onPaid,
 }: {
   token: string
   orderId?: string
+  merchantOrderId?: string
   initialPayment?: Payment
   variant?: 'default' | 'checkout'
   card?: number
@@ -72,6 +105,8 @@ export function PaymentQr({
   onSwitchToVietQr?: () => void
   // The guest cannot scan: the host shows the shop's Xu QR for the order instead.
   onShowShopQr?: () => void
+  // The shop confirmed the payment: called once, when the shown status first becomes paid.
+  onPaid?: () => void
 }) {
   const { t } = usePreferences()
   const [payment, setPayment] = useState<Payment | null>(initialPayment || null)
@@ -126,12 +161,31 @@ export function PaymentQr({
     ? Math.max(0, Math.ceil(payment.expires_at - now / 1000))
     : null
   const status = payment?.status === 'pending' && remaining === 0 ? 'expired' : payment?.status
+  const lastStatus = useRef<string | undefined>(undefined)
+  const paidCallback = useRef(onPaid)
+  useEffect(() => {
+    paidCallback.current = onPaid
+  })
+  useEffect(() => {
+    if (becamePaid(lastStatus.current, status)) paidCallback.current?.()
+    lastStatus.current = status
+  }, [status])
   const cardFirst = variant === 'checkout' && status === 'pending'
   // The order waits for the guest's own Xu QR; the host says so with "awaiting_scan".
   const xuWaiting = status === 'awaiting_scan'
   const heading = (
     <h3>
-      {t(status === 'paid' ? 'Đã thanh toán' : xuWaiting ? 'Trả bằng Xu' : 'Quét QR thanh toán')}
+      {t(
+        status === 'paid'
+          ? 'Đã thanh toán'
+          : xuWaiting
+            ? 'Trả bằng Xu'
+            : status === 'pending' && method === 'xu'
+              ? 'Quét mã QR Xu'
+              : status === 'pending' && method === 'vietqr'
+                ? 'Quét mã VietQR'
+                : 'Quét QR thanh toán',
+      )}
     </h3>
   )
   const pickupCard = shownCard(card, payment, status ?? '')
@@ -158,8 +212,8 @@ export function PaymentQr({
       alt={t('Mã QR thanh toán do Trend Coffee cung cấp')}
     />
   ) : null
-  const amount = qrImage ? payment?.amount_vnd : undefined
-  const merchantOrderId = payment?.merchant_order_id
+  const amount = qrImage || xuWaiting ? payment?.amount_vnd : undefined
+  const merchantOrderId = payment?.merchant_order_id || initialPayment?.merchant_order_id || orderMerchantId
   const minutes = remaining === null ? null : String(Math.floor(remaining / 60)).padStart(2, '0')
   const seconds = remaining === null ? null : String(remaining % 60).padStart(2, '0')
   return (
@@ -190,9 +244,34 @@ export function PaymentQr({
         ))}
       {cardFirst && heading}
       {qr && (variant === 'checkout' ? <div className="merchant-qr-frame">{qr}</div> : qr)}
-      {xuWaiting && <XuWaitingPanel amount={payment?.amount_vnd} onShowShopQr={onShowShopQr} />}
+      {xuWaiting && (
+        <XuWaitingPanel
+          amount={variant === 'checkout' ? undefined : payment?.amount_vnd}
+          onShowShopQr={onShowShopQr}
+          onSwitchToVietQr={onSwitchToVietQr}
+        />
+      )}
       {payWithXu && (
-        <p className="payment-xu-hint">{t('Mở web/app Trend → Quét QR trả bằng xu')}</p>
+        <div className="payment-xu-guide payment-qr-shop-guide">
+          <img src="/SmartphoneQRCodeIcon.png" alt="" />
+          <p className="payment-xu-guide-text">
+            {t('Mở app Trend, chọn quét QR và hướng camera điện thoại vào mã trên màn hình.')}
+          </p>
+        </div>
+      )}
+      {!xuWaiting && canSwitch && onSwitchToVietQr && (
+        <div className="payment-qr-alternative">
+          {status === 'pending' && <span className="payment-xu-or">{t('HOẶC')}</span>}
+          <Button
+            variant="outline"
+            className="payment-switch-vietqr"
+            onClick={onSwitchToVietQr}
+            aria-label={t('Đổi sang VietQR')}
+          >
+            {status === 'pending' && <img src="/vietQR.png" alt="" />}
+            {status === 'pending' ? 'VietQR' : t('Đổi sang VietQR')}
+          </Button>
+        </div>
       )}
       {variant === 'checkout' ? (
         (amount != null || merchantOrderId || place || (qrImage && remaining !== null)) && (
@@ -206,18 +285,14 @@ export function PaymentQr({
                     <dd className="qr-box-amount">{money(amount)}</dd>
                   </div>
                 )}
-                {merchantOrderId && (
-                  <div>
-                    <dt>{t('Mã giao dịch')}</dt>
-                    <dd className="payment-order-id">#{merchantOrderId}</dd>
-                  </div>
-                )}
-                {place && (
-                  <div>
-                    <dt>{t('Hình thức nhận món')}</dt>
-                    <dd className="payment-order-place">{place}</dd>
-                  </div>
-                )}
+                <div>
+                  <dt>{t('Mã giao dịch')}</dt>
+                  <dd className="payment-order-id">{merchantOrderId ? `#${merchantOrderId}` : '—'}</dd>
+                </div>
+                <div>
+                  <dt>{t('Hình thức nhận món')}</dt>
+                  <dd className="payment-order-place">{place || '—'}</dd>
+                </div>
               </dl>
             )}
             {qrImage && minutes !== null && (
@@ -245,11 +320,6 @@ export function PaymentQr({
           )}
           {place && <small className="payment-order-place">{place}</small>}
         </>
-      )}
-      {canSwitch && onSwitchToVietQr && (
-        <Button variant="outline" className="payment-switch-vietqr" onClick={onSwitchToVietQr}>
-          {t('Đổi sang VietQR')}
-        </Button>
       )}
       {status !== 'pending' && !xuWaiting && (
         <p>{t(status ? labels[status] || 'Đang chờ thông tin từ quán.' : 'Đang lấy QR…')}</p>

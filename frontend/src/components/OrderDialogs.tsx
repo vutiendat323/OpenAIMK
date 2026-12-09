@@ -4,9 +4,9 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 import { ProductImage } from './ProductImage'
-import { PaymentQr } from './PaymentQr'
+import { PopupLogo } from './PopupLogo'
 import { money } from '../api'
-import type { ImageMap, MenuItem, Options, Order } from '../types'
+import type { ImageMap, MenuItem, Options } from '../types'
 
 export function ProductPanel({
   item,
@@ -56,6 +56,7 @@ export function ProductPanel({
             </Button>
           </DialogClose>
         </div>
+        <PopupLogo />
         <div className="product-large">
           <ProductImage item={item} images={images} eager />
         </div>
@@ -137,81 +138,5 @@ export function ProductPanel({
         </div>
       </DialogContent>
     </Dialog>
-  )
-}
-
-export function CheckoutResult({
-  order,
-  token,
-  onProgress,
-  onSwitchToVietQr,
-  onShowShopQr,
-}: {
-  order: Order | null
-  token: string
-  onProgress: () => void
-  onSwitchToVietQr?: () => void
-  onShowShopQr?: () => void
-}) {
-  const { t } = usePreferences()
-  if (!order) return null
-  return (
-    <section className="checkout-result" aria-labelledby="checkout-result-title">
-      <header>
-        <h2 id="checkout-result-title">THANK YOU!</h2>
-        {!order.merchant && <p>{t('Đã lưu yêu cầu của bạn!')}</p>}
-      </header>
-      {order.merchant && (
-        <PaymentQr
-          key={token + order.id}
-          token={token}
-          orderId={order.id}
-          initialPayment={order.payment}
-          variant="checkout"
-          card={order.vibrating_card}
-          fulfillment={order.fulfillment}
-          method={order.payment_method}
-          merchantError={order.merchant?.error}
-          onSwitchToVietQr={onSwitchToVietQr}
-          onShowShopQr={onShowShopQr}
-        />
-      )}
-      <section className="checkout-result-details" aria-labelledby="checkout-summary-title">
-        <h3 id="checkout-summary-title">{t('Tóm tắt đơn hàng:')}</h3>
-        <div className="checkout-lines">
-          {order.lines.map((line, index) => (
-            <div key={index}>
-              <span>
-                {line.quantity}x {line.name}
-                {line.note ? (
-                  <small className="checkout-line-note">
-                    {t('Ghi chú:')} {line.note}
-                  </small>
-                ) : null}
-              </span>
-              <strong>{money(line.subtotal_vnd)}</strong>
-            </div>
-          ))}
-        </div>
-        {order.order_note && (
-          <p className="checkout-order-note">
-            {t('Ghi chú cho đơn:')} {order.order_note}
-          </p>
-        )}
-        {!order.merchant && (
-          <div className="checkout-subtotal">
-            <span>{t('Tạm tính')}</span>
-            <strong>{money(order.total_vnd)}</strong>
-          </div>
-        )}
-      </section>
-      <Button
-        className="checkout-check"
-        aria-label={'CHECK · ' + t('Xem tiến độ yêu cầu')}
-        onClick={onProgress}
-      >
-        CHECK
-      </Button>
-    </section>
   )
 }

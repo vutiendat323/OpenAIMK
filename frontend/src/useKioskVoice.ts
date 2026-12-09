@@ -19,6 +19,8 @@ export interface KioskEvent extends Partial<KioskState> {
   status?: string
   message?: string
   view?: string
+  // A paid notice's `progress` view names its order (checkout steps, 2026-11-28).
+  order_id?: string
   query?: string
   item_ids?: string[]
   quote?: Quote | null
@@ -439,7 +441,10 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       void context.resume().catch(() => {})
       const audio = {
         channelCount: 1,
-        echoCancellation: true,
+        // One AEC (owner 2026-12-07): Easy Effects' canceller runs first on the raw mic. Chromium's
+        // AEC3 saw the signal after RNNoise and the +12 dB compressor, leaked Trend at guest level
+        // and muted guests who spoke over Trend.
+        echoCancellation: false,
         // Fusion handles speech filtering. Browser AGC can change the OS input
         // level and suppression can remove quiet Vietnamese word boundaries.
         noiseSuppression: false,

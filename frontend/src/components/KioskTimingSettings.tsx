@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from './ui/button'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { parseTimingInput, timingErrors, timingGroups } from '../kioskTiming'
 import type { KioskTimingInfo, TimingField, TimingValues } from '../kioskTiming'
 import { hiddenVoucherChanged } from '../hiddenVoucher'
@@ -13,12 +13,24 @@ type Drafts = Record<TimingField, string>
 const asDrafts = (values: TimingValues) =>
   Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])) as Drafts
 
-export function KioskTimingSettings() {
+export function KioskTimingSettings({
+  staffCode: givenCode,
+  initialInfo,
+  onForbidden,
+}: {
+  /** The dashboard has already checked the code: use it and show no code field. */
+  staffCode?: string
+  initialInfo?: KioskTimingInfo
+  onForbidden?: () => void
+} = {}) {
   const { t } = usePreferences()
-  const [info, setInfo] = useState<KioskTimingInfo | null>(null)
-  const [drafts, setDrafts] = useState<Drafts | null>(null)
+  const [info, setInfo] = useState<KioskTimingInfo | null>(initialInfo ?? null)
+  const [drafts, setDrafts] = useState<Drafts | null>(
+    initialInfo ? asDrafts(initialInfo.values) : null,
+  )
   // Kept only while this dialog is open; never stored in the browser.
-  const [staffCode, setStaffCode] = useState('')
+  const [typedCode, setStaffCode] = useState('')
+  const staffCode = givenCode ?? typedCode
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   // The hidden voucher, read for the staff code typed below (never stored in the browser).
@@ -47,14 +59,16 @@ export function KioskTimingSettings() {
           setVoucherDraft(info.code)
         })
         .catch((error: Error) => {
-          if (active) setVoucher({ staff, error: error.message })
+          if (!active) return
+          setVoucher({ staff, error: error.message })
+          if (error instanceof ApiError && error.code === 'staff_forbidden') onForbidden?.()
         })
     }, 400)
     return () => {
       active = false
       clearTimeout(timer)
     }
-  }, [staffCode])
+  }, [staffCode, onForbidden])
 
   useEffect(() => {
     let active = true
@@ -119,6 +133,7 @@ export function KioskTimingSettings() {
           })
         } catch (error) {
           setStatus({ kind: 'error', text: (error as Error).message })
+          if (error instanceof ApiError && error.code === 'staff_forbidden') onForbidden?.()
         }
       }
       if (voucherChanged) {
@@ -134,6 +149,7 @@ export function KioskTimingSettings() {
           })
         } catch (error) {
           setVoucherStatus({ kind: 'error', text: (error as Error).message })
+          if (error instanceof ApiError && error.code === 'staff_forbidden') onForbidden?.()
         }
       }
     } finally {
@@ -206,27 +222,29 @@ export function KioskTimingSettings() {
         }}
         status={voucherStatus}
       />
-      <div className="settings-row kiosk-timing-row">
-        <label htmlFor="kiosk-timing-staff">{t('Mã nhân viên')}</label>
-        <span className="kiosk-timing-input kiosk-timing-code">
-          <input
-            id="kiosk-timing-staff"
-            // A text field masked by CSS: a real password field makes the browser offer saved
-            // logins over the on-screen keyboard.
-            type="text"
-            name="kiosk-staff-code"
-            autoComplete="off"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            data-1p-ignore
-            data-lpignore="true"
-            data-form-type="other"
-            value={staffCode}
-            onChange={(event) => setStaffCode(event.target.value)}
-          />
-        </span>
-      </div>
+      {givenCode === undefined && (
+        <div className="settings-row kiosk-timing-row">
+          <label htmlFor="kiosk-timing-staff">{t('Mã nhân viên')}</label>
+          <span className="kiosk-timing-input kiosk-timing-code">
+            <input
+              id="kiosk-timing-staff"
+              // A text field masked by CSS: a real password field makes the browser offer saved
+              // logins over the on-screen keyboard.
+              type="text"
+              name="kiosk-staff-code"
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              data-1p-ignore
+              data-lpignore="true"
+              data-form-type="other"
+              value={staffCode}
+              onChange={(event) => setStaffCode(event.target.value)}
+            />
+          </span>
+        </div>
+      )}
       <p className="settings-hint">{t('Áp dụng từ khách tiếp theo.')}</p>
       {status && (
         <p

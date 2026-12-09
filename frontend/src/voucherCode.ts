@@ -39,6 +39,11 @@ export function voucherErrorText(code: string): string {
       return 'Bạn chọn món trước rồi nhập mã nhé'
     case 'voucher_not_listed':
       return 'Voucher này không có cho giỏ hàng này'
+    // The "Quét mã QR voucher" dialog (spec 2026-12-02).
+    case 'voucher_qr_invalid':
+      return 'Mã QR này không phải voucher. Bạn thử phiếu khác nhé'
+    case 'voucher_scan_busy':
+      return 'Bạn trả Xu cho đơn đang chờ trước, rồi quét voucher nhé'
     default:
       return 'Voucher không dùng được'
   }
@@ -46,6 +51,9 @@ export function voucherErrorText(code: string): string {
 
 // One press on "Áp dụng". The code leaves with the press and the field is emptied at once, so a
 // second press finds nothing typed and the code never stays on screen.
+// The longest code the POS takes (its own input's maxLength).
+export const CODE_LENGTH = 50
+
 export function codeStep(draft: string): { draft: string; send?: string } {
   const code = draft.trim()
   return code ? { draft: '', send: code } : { draft: '' }

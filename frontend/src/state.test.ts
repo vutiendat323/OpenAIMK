@@ -140,8 +140,15 @@ describe('loyalty and payment method', () => {
       { type: 'voucher_off' },
       { type: 'voucher_on' },
       { type: 'voucher_choose', value: 'VIP' },
+      { type: 'voucher_scan', value: true },
     ] as const)
       expect(reducer(state, action)).toBe(state)
+  })
+
+  it('start with the voucher scan dialog closed', () => {
+    const state = initialState()
+    expect(state.voucherDialog).toBe(false)
+    expect(state.voucherChecking).toBe(false)
   })
 
   it('hydrate the voucher, the payable total and the code entry flag', () => {
