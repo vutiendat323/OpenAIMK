@@ -3880,3 +3880,1194 @@ Specs: [camera QR](superpowers/specs/2026-11-27-kiosk-camera-qr-design.md),
   the guest then walked off (body 6-8 m) and the session ended 3.0 s after the face left
   (15:19:06.4 -> 15:19:09.4): leave 3 s seen live. The hold itself is not yet seen live (a
   phone that hides the face for over 3 s).
+
+## Trend opens the Tích điểm sign-in by voice (`kiosk_scan`) — 2026-11-30
+
+- Owner goal: Trend serves like counter staff; on "tôi là thành viên / tích điểm / đăng nhập" it
+  opens the ĐĂNG NHẬP dialog (camera QR + phone keypad) itself and guides points, voucher and
+  VietQR/Xu. Spec `docs/superpowers/specs/2026-11-30-kiosk-agent-member-scan-design.md`, plan
+  `docs/superpowers/plans/2026-11-30-kiosk-agent-member-scan.md` (part 1 of 3; kiosk-only skills
+  and offline-learned, filtered Codex memories follow, each after a probe).
+- New tool `kiosk_scan(open|close)`; the host owns `member_dialog` (snapshot `memberDialog`),
+  shared with the touch `member_scan`. Owner: open only when the guest mentions membership; the
+  dialog stays open until bỏ / tap close / member attached / order placed / guest gone (the 60 s
+  timeout is gone). No camera: it still opens for the keypad (`camera=false`). `already_member`
+  returns the snapshot (label, points). `kiosk_customer` now points to `kiosk_scan`.
+  Screen: the cart view is shown when the host opens it (the keypad lives in the cart) and the
+  loyalty block shows on an empty cart while the dialog is open or a member is attached; a host
+  change is never sent back (no echo loop). A member lookup that is down is retried only after
+  15 s (`VOUCHER_RETRY_SECONDS`), as the dialog no longer times out.
+- Tests: `tests/test_kiosk_scan.py` (13), `test_kiosk_qr.py` updated to the no-timeout rule;
+  frontend `MemberKeypad`/`Cart`/`memberDialog` tests. Root 1447 passed + the 4 known failures,
+  13 collection errors; frontend 258; ruff, typecheck, oxlint, prettier clean (touched files).
+- Gate `output/kiosk-scan-gate-2026-11-30/`: 69/69 of the 11-23 checks + 9/9 member checks, no
+  unasked `kiosk_scan`; median ordering turn 5.09 s vs 4.70 s same-day without the tool (+8 %).
+  Today's tree is slower than 11-23 (4.13 s) with or without it.
+- Fresh review: no Critical; I1 echo loop, I2 empty-cart read hold, I3 already_member text,
+  M2 outage lookups fixed test-first. Deferred minors and rulings in the git-ignored ledger
+  `.superpowers/sdd/2026-11-30-kiosk-agent-member-scan/progress.md`.
+- Deployed 15:5x: frontend built, API restarted (PID 328810); this restart also loaded another
+  session's uncommitted kiosk.py hunks (payment view switches). Not committed (shared tree;
+  `MemberOffers.tsx` is that session's untracked file). Reload the kiosk and Katana browsers.
+- Open: live check (dialog opens on voice, bỏ closes it, a member QR attaches); Trend is not told
+  when the QR it asked for is read (owner decision: a host turn would be a home-made layer).
+
+## Voice gate: ASD lag no longer cuts word starts; Xu and member words for the voice — 2026-11-30
+
+- User question: does the voice gate distort or drop the guest's voice, and why does Codex mishear?
+  Evidence: the gate decision logs of 69 utterances today (`.runtime/voice-gate/gate-*.jsonl`).
+  Kept audio is the raw microphone samples (no separation ran today; speech -17..-30 dBFS, no
+  clipping); everything else is digital silence. Loss: 22 utterances (31 %) lost 80-800 ms of
+  their start (median 160 ms), mostly `silenced_guest_silent`: the guest ASD lags the words
+  (median 0.41 at the first packet, 46 % <= asd_reject 0.3; 0.92 at 160 ms). Live 16:10:52:
+  "Thanh toán bằng Xu" reached Codex as "Toán bằng số". The ASD is matched to the packet's own
+  time span (`gate_session._face_signals`): the lag is in the score itself.
+- Not the gate: "thanh toán bằng Xu" heard as "bằng số" (5+ times, three sessions) had every
+  packet kept with a clean tail: the voice's word list lacked Xu and member words. "Là thành
+  viên" at 16:35:22 was kept whole (the native voice did not hand it to Codex). The 21 lost
+  packets at 16:32:46 had no speech behind them: the native input to Codex stopped draining
+  for over 2.56 s (`native_input_backlog`).
+- A (owner, cách 1): `voice_gate.ASD_LAG_PACKETS = 2`. In an onset and its word start, a silent
+  face that Trend did not play over is no veto while one of the next two packets shows moving
+  lips; an onset drops after `_VETO_PACKETS + ASD_LAG_PACKETS` vetoes. While Trend plays, each
+  packet keeps its own ASD (echo safety); released packets are still checked one by one.
+  Replay of today's logs (`output/voice-gate-asd-lag-2026-11-30/replay_logs.py`, 99.45 %
+  agreement with the live decisions at lag 0): clipped starts 22 -> 10, +28 loud packets kept,
+  0 packets lost, 0 fully silenced utterances opened (all 36 new packets extend utterances the
+  live gate already kept). Lag 1: 12 clipped; lag 3: 6 clipped but 4 kept packets lost.
+- B: `voice_context` adds "Xu, trả bằng Xu, VietQR, tích điểm, dùng điểm, thành viên, voucher,
+  mã QR, Trend" to the words guests say.
+- Tests: 6 new gate tests, 3 updated to the new rule (two-veto drop, word start over a silent
+  face, long unconfirmed utterance), the strict xfail stale-ASD test now keeps packets 1-5;
+  `test_voice_names` (+1). Root 1454 passed + the 4 known failures, 13 collection errors; ruff
+  clean. API (and its av_worker) restarted 17:15 (PID 388563).
+- Open: live check of word starts; the 16:10:52 case (ASD 0.56-0.67, under asd_accept 0.7, cut
+  when Trend's playback ended the held onset) is not changed.
+
+## Mic: compressor preset for quiet guests; a member may sign in beside an unpaid order — 2026-12-01
+
+- Mic (user approved): Easy Effects preset `Generalplus-Giam-nhac-Nen` = echo canceller -> RNNoise
+  -> LSP compressor (threshold -32 dBFS, ratio 4, makeup +12 dB) -> limiter (-2 dBFS), set as the
+  autoload fallback (`easyeffectsrc`, backup `easyeffectsrc.bak-2026-12-01`; not yet proven across
+  an Easy Effects restart). Measured with manual PipeWire taps: +12.0 dB below the threshold; loud
+  speech reached +2.2 dBFS after the compressor and the limiter held it at -2.00 dBFS. Live test
+  13:58-14:04 (staff speaking softly): 19/19 guest turns kept by the gate and transcribed, kept
+  speech at RMS max -15…-19 dBFS. Gotcha: `processAllInputs=true` moves every recording stream,
+  even `pw-record --target <mic>`, onto `easyeffects_source`; tap raw audio with
+  `node.autoconnect=false` and `pw-link`.
+- Sign-in beside an unpaid order (owner choice A, live 13:58: "Tôi đã thành viên" after a VietQR
+  order got `order_locked` twice, and Trend promised "the next order", which the lock also
+  refused): `kiosk_scan` open and `kiosk_customer` find (voice and keypad) no longer refuse while a
+  placed order waits for payment; their result carries `applies_from_next_order`. The placed order
+  keeps its owner, points and voucher. The C920 reads a member ID QR beside such an order, except
+  while an order waits for the guest's own Xu QR (`_waits_for_xu`; `kiosk_scan` then says
+  camera=false). Owner also chose: with drinks in a new cart, `kiosk_points` and the voucher
+  actions apply to that cart; with no cart they still answer `order_locked`.
+- Tests: `tests/test_member_after_order.py` (6, written failing first); old-rule assertions in
+  `test_kiosk_scan.py` (1) and `test_kiosk_loyalty.py` (3) now expect the sign-in. Root 1460
+  passed + the 4 known failures, 13 collection errors; ruff clean.
+- API restarted 14:33 through the launcher (PID 245320; only kiosk.py changed since 07:05).
+- Live 14:42-14:46 (staff replay): order 1 (VietQR, no member) placed; "Tôi là thành viên" ->
+  `kiosk_scan` opened with `applies_from_next_order`, Trend said the member counts from the next
+  order; member Vu attached; the new cart got VIP20% and the points offer. Order 1 kept no member.
+  The idle nudge fired at 14:44:34 (dialog open) and Trend repeated the QR sentence; the guest
+  asked to sign in again at 14:45:33. Order 2 was not placed (guest left 14:46:24).
+- Open: order 2 carrying the member, live;
+  what the screen shows when the dialog opens over an unpaid order's QR (the cart view may hide
+  the QR; `App.tsx`/`Cart.tsx` view hunks belong to another session). The 15 s idle nudge is
+  not held back while the dialog is open: beside an unpaid order it makes Codex call
+  `kiosk_payment`, whose payment view may pull the screen off the dialog (not decided).
+
+## Robot Noel (3D Santa robot character) removed — 2026-12-01/02
+
+- Built 12-01 from the user's Trend AI Santa mascot picture (Meshy free plan refused the API with
+  HTTP 402; Qwen-Image-Edit + Hunyuan3D-2.1 on free Hugging Face instead, rigged in the browser).
+  The user judged the AI mesh "very bad, ugly" (deformed glove, stretched wave, garbled chest
+  text) and on 12-02 asked to remove it entirely, not to replace it.
+- Removed: `components/santa/`, `SantaAssistant.tsx`, `public/santa/`, `static/santa/`, the
+  'santa' character and its Settings option, and `speakerLevels()` in `useKioskVoice`. A stored
+  'santa' choice falls back to the Pet default. The asset pipeline scripts and the Hunyuan outputs
+  are kept only in the git-ignored `output/meshy-trend-santa/`.
+- Checks: 259 frontend tests, typecheck, lint, Prettier; rebuilt (old assets kept for open pages;
+  the new bundle has no Santa code).
+
+## Merchant note ends "(AI ORDER)", without the kiosk order id — 2026-12-02
+
+- Owner (photo of a printed note "… Cảm Ơn Bạn! (AI ORDER - Kiosk 582c1f5f…)"): drop the id,
+  "(AI ORDER)" is enough. `merchant.order_description` now ends "(AI ORDER)"; `validate` still
+  accepts the old "(AI ORDER - Kiosk <id>)" paragraph (`kiosk_id=True`) for orders placed before.
+  The order slug check is unchanged; the description check for branch-less echoes no longer
+  carries the kiosk id.
+- Tests first (4 failed, then passed): `test_vibrating_card.py` (3 forms + the old form in the
+  earlier-wordings test), `test_merchant.py` (echo). Root 1460 passed + the 4 known failures,
+  13 collection errors; ruff clean. Needs an API restart to apply.
+
+## Voucher QR scan on the C920; vouchers for guests without a member — 2026-12-02
+
+- Owner decisions: the C920 reads the voucher QR, as the member ID QR (no hardware reader);
+  (B) a guest without a member may use a voucher with `isVerificationIdentity: false`, typed or
+  scanned (an identity voucher still asks for the phone); (1) the voucher the guest scanned or
+  typed always applies, even when the hidden voucher would give more.
+- Evidence (Task 0, live): the POS voucher QR holds the voucher slug (`ffc6043e7a` for
+  TestAI2611), not its code; `/voucher/specific/public?slug=` finds it. `/voucher/validate/public`
+  with `user: ""` validates without spending a use and refuses an identity voucher (143416); 8
+  live POS orders without a member carried a voucher discount.
+- Screen: a scan button (ScanLine) beside Áp dụng, shown while `memberQrReady`, opens "Quét mã
+  QR voucher" (camera preview, "Đang chờ quét mã QR…" / "Đang kiểm tra mã…", the reason in red,
+  Đóng). A guest without a member sees a "Ví voucher" block under the keypad.
+- Host (`kiosk.py`): action `voucher_scan`; snapshot `voucherDialog`, `voucherChecking`; QR
+  purpose `voucher` after Xu and member. A scan is looked up under the host lock and dropped
+  when the dialog closed or the session ended first; a refused QR is looked up once per opening;
+  the dialog closes on success, on an empty cart, on an awaited Xu QR (`voucher_scan_busy`) and
+  when code entry is off. `voucher_qr.py` takes the id from a bare slug or a `…/voucher/<id>` URL.
+  The QR text, slug and code stay out of Codex, events, the page and logs. The voucher tool says
+  "some codes need the guest's phone first" (`kiosk_agents.md` unchanged).
+- Tests first: `test_voucher_qr.py` (4), `test_merchant_vouchers.py` (+9),
+  `test_service_vouchers.py` (+11), `test_kiosk_vouchers.py` (+7), `test_kiosk_voucher_scan.py`
+  (11); frontend `VoucherScanDialog.test.tsx`, `VoucherBlock`, `MemberOffers`, `state`.
+- Final review (fresh reviewer), fixed test-first: a second scanned voucher closes the dialog
+  (no false "no longer applies"); a refused QR is remembered per guest and cart, so it is looked
+  up again after sign-in or a cart change; the Tích điểm dialog closes the voucher one; a voucher
+  check that is down pauses scanned lookups; the voucher's own code is masked in a refusal; the
+  button shows only with drinks in the cart, and a dialog that cannot open says why; another
+  view shown by the host closes the dialog. Deferred: Đóng pressed while a check already runs
+  still applies the voucher found (Bỏ removes it); "Đang kiểm tra mã…" may stay after an
+  unexpected error until the next state.
+- Root 1507 passed, the 4 known failures, 13 collection errors; frontend 284 passed; ruff,
+  typecheck, lint clean.
+- Owner (same day, after the restart): the dialog is laid out like ĐĂNG NHẬP — "QUÉT MÃ QR
+  VOUCHER", the camera with the 20 cm guide picture, HOẶC, a code field, "Một số mã cần đăng nhập
+  trước khi dùng" for a guest without a member, Trở lại / Xác nhận. Xác nhận sends the typed code
+  and closes the dialog; a refusal shows in the voucher block. Frontend 289 passed; rebuilt (no API
+  change). Live voucher for the check: "Voucher 2%" (no identity check, 8 uses).
+- Owner follow-ups: the scan button is the icon only (no ring); no "Đang chờ quét mã QR…" line;
+  the code field boxed like the phone field; the code part takes the keypad's place so the dialog
+  is as large as ĐĂNG NHẬP. On-screen keyboard: a key touched no longer closes the dialog
+  (`onInteractOutside`, as SettingsDialog). While the field has focus the dialog moves to the top
+  and keeps the whole layout, camera included (owner: the QR scan part is never hidden; a first
+  try that hid it was rejected), dropping only the spare room around the field so it fits above
+  the keyboard; the buttons keep the field focused on touch
+  so the layout does not move under the finger. Frontend tests green; rebuilt.
+- Rebuilt `trendcoffee/static`. API restart needed; not deployed. Until the restart a reloaded
+  kiosk page shows the scan button, but the running API refuses `voucher_scan`.
+
+## Voucher popup: opened by voice, no auto keyboard, layout checked in a browser — 2026-12-03
+
+- Owner: saying "Mình muốn sử dụng voucher" opens the "Quét mã QR voucher" popup. `kiosk_voucher`
+  `enter` now opens it when the C920 can read (it closes the member popup), and still emits
+  `voucher_entry` so the page shows the cart; without the camera only the cart's field shows. The
+  tool text asks the guest to show the QR or tap the field, never to say or read a code
+  (`kiosk_agents.md` unchanged). Needs an API restart.
+- The popup opened with the keyboard because Radix focused the code field: it now focuses the
+  popup (and returns no focus on close); the voice path scrolls the cart's field into view
+  without focusing it. The keyboard comes only on a tap.
+- Layout: the empty 260 px band is gone, the camera and the guide picture are larger, the popup is
+  about as tall as ĐĂNG NHẬP, the sign-in note is bold. While typing, the keyboard goes to the screen's edge,
+  the popup to the top and the camera beside the guide (nothing hidden). No divider above
+  "Ví voucher" in the cart; no beige circle behind the close X of any popup or sheet.
+- Checked in Chromium on a temporary harness (removed): with touch at 908x645, 908x700,
+  1280x720, 1280x930 and 1280x1024 (the kiosk display) no keyboard on open, typing fits above it
+  and Xác nhận sends the code; with the mouse Trở lại / X / a host close remove popup and
+  keyboard. Under 760 px tall the typing layout is tighter (908x645 first hid Xác nhận). The earlier CSS-only rounds were not looked at.
+- Root 1511 passed, the 4 known failures, 13 collection errors; frontend 301 passed; rebuilt.
+
+## Guest "Ví voucher" shortcut; frosted guide card in the voucher popup — 2026-12-03
+
+- Owner: a guest who has not signed in sees "Ví voucher" beside "Tôi là thành viên" (never "Tích
+  điểm"). It shows when the guest wallet shows (code entry allowed, or a voucher / its error); it
+  is a picture heading, not a tab, so a tap does nothing (the wallet is already open below).
+- The voucher popup's guide follows the owner's reference picture: a larger drawing with a
+  frosted white card over its right half, "20 cm" in red (no grey panel: owner removed it). Only `.voucher-scan-dialog`;
+  ĐĂNG NHẬP and the payment QR guides are unchanged.
+- Checked in Chromium on a temporary harness (removed): guest row, popup open and typing, touch at
+  908x645, 908x700, 1280x720, 1280x930, 1280x1024 (fits above the keyboard).
+- Frontend only: rebuilt, no API restart.
+
+## Trend Coffee logo on the guest popups — 2026-12-03
+
+- Owner: `/logo-trend.png` tops the popups (as the KFC kiosk's mark): ĐĂNG NHẬP, Quét mã QR
+  voucher and the drink popup (`PopupLogo`). The member card already had it. Not added: Settings
+  and the staff code box (staff), the paused Face-ID consent.
+- Short windows (under 760 / 680 px tall) shrink the pictures, keys and login title so no popup
+  scrolls; ĐĂNG NHẬP scrolled 5 px at 908x645 before this change.
+- Checked in Chromium on a temporary harness (removed): three popups at 908x645, 908x700,
+  1280x720, 1280x930, 1280x1024 (no inner scroll, logo clear of the X, voucher typing above the
+  keyboard). Frontend only: rebuilt, no API restart.
+
+## Topbar shortcuts "Ví voucher" and "Tôi là thành viên" — 2026-12-03
+
+- Owner: both as icons only in the topbar, left of the cart cup (`HeaderShortcuts`); the cart's
+  own row stays. Shown only in a voice session (member and voucher live on the kiosk host).
+- Voucher tap (`voucherTap`): scan popup when the C920 can read, else the cart's code field; a
+  message with an empty cart or while no code can be typed. Member tap: opens ĐĂNG NHẬP (guest)
+  or shows the cart, where the account icon is (member).
+- Checked in Chromium on a temporary topbar harness (removed) at 1280, 908 (also with the staff
+  button) and 390 px; the taps are covered by unit tests only, not tried on the live kiosk.
+- Frontend only: rebuilt, no API restart.
+
+## Codex guest reasoning back to low — 2026-12-03
+
+- Owner decision: `model_reasoning_effort` `low` (was `medium` since 2026-11-12), in `thread/start`
+  and in the `config` rules placement. Model, tools and rules unchanged. Needs an API restart.
+- No new A/B was run. The 2026-11-10 probe found no measurable speed-up (9.9 s vs 9.8 s) and that
+  low guessed takeaway and placed the order 2 of 2 times for "Cho mình một latte". The rules now say
+  "Never guess the fulfillment" and to order only after a yes; low is not measured against them.
+
+## The voice went deaf after a touch checkout: screen commands left the socket's receive loop — 2026-12-03
+
+- Live 15:45 (session `gate-154255-156`): after a touch order (Ép Cam, 15:45:49) the guest spoke until
+  15:46:55 and nothing reached Codex; `guest_asd` was None for 267 of 267 speech packets with the
+  face visible in 266, so the gate silenced every word.
+- Cause: `api.py` awaited `kiosk_host.command` inside the socket's receive loop, so the checkout's
+  3.3 s at the merchant held the microphone packets (gate log gap 15:45:48.78 -> 15:45:52.40) and
+  they came in one burst. `VisionAudioBridge.offer` restarted and anchored its sample clock on the
+  burst, about 171 ms ahead of real time (healthy sessions: within 20 ms). That is under its 0.25 s
+  limit, so it never corrected, and Visual found no crop for the newest audio. The voice checkout at
+  15:45:21 (4.8 s) caused no gap: a Codex tool call is not in that loop. Reproduced with the real
+  bridge and `AVBuffer`: 1 of 11 reconnect timings gave 189 ms ahead and 0 lip windows.
+- Fix: screen commands run one by one on a worker task per socket; `playback`, `activity` and the
+  stats are answered at once (`PROMPT_COMMANDS`). Commands sent before the browser leaves still
+  finish before the detach (a cancelled checkout would leave an unknown merchant order). Needs an
+  API restart. Not yet checked live.
+- Not changed: the bridge can still anchor on a burst from elsewhere. Three sessions (10:20:38,
+  10:20:54, 10:37:37) ended about 230 ms ahead; their cause was not looked into.
+- Same session, not fixed: the voice order 15:45:21 (Yaourt Xoài + Latte) timed out at the merchant
+  (create 4.43 s, limit 4 s) and is `uncertain`, so the POS may hold it; on `points_offer` Codex
+  (effort low) spent all 2,747 points without asking the guest.
+
+## A member's points are used by default and said, never asked about; effort back to medium — 2026-12-03
+
+- Owner, after the 15:45 session: Trend no longer asks whether to use points. A found member's points
+  all apply (1,000 đ stays to pay). Replaces `points_offer` (2026-11-27) and the design of 2026-11-28
+  ("the switch starts off").
+- Voice: a spoken pay is held with `points_applied` until Trend's own finished words said the points
+  (`POINTS_SAID`, "đã dùng … điểm") or one stop was made; the Codex turn that got the stop cannot
+  place (`_points_turn`), as at 15:45 stop, `kiosk_points` and order ran in one turn with Trend silent.
+  After the stop the next turn places: the host cannot check that Trend really said it. Screen: Thanh toán shows "Đã dùng N điểm" and "Bỏ đổi điểm"; the
+  pay button is never held.
+- A refusal or an amount the guest names stays for that member in the session (also when found
+  again). After an order with a QR the points left apply to the next one; after one without a QR
+  (merchant unreachable) none do, as the merchant may hold them.
+- Consequence: an unpaid member order now reserves points at the merchant until it is deleted.
+- Codex effort is `medium` again (owner; low was live 15:22 to the restart below).
+- Tests: `tests/test_kiosk_points_offer.py` rewritten; the voucher tests' member has no points unless
+  asked.
+
+## Tool results carry the next sentence (`say`); shorter replies; an agent eval — 2026-12-03
+
+- Owner approved `docs/superpowers/specs/2026-12-03-kiosk-agent-say-design.md`. In the tree; live only
+  after an API restart.
+- `scripts/kiosk_agent_eval.py`: 21 cases, real Codex text turns on the real host tools, a copy of the
+  database, a fake merchant, scratch Codex homes. Arms run interleaved from folders holding
+  `trendcoffee/`.
+- `trendcoffee/next_say.py`: the sentences (the owner's table). Held carts, `points_applied`,
+  `total_changed`, `voucher_dropped`, the voucher popup and the member sign-in carry `say`; the stops
+  also `next`. A voucher and points are in `say` once, again when they change; only Trend's finished
+  words count as told (`_trend_said`, which now also takes "dùng N điểm, còn …"). The note question is
+  asked once, and only together with the fulfillment question: a guest who said "mang đi" first is
+  asked how to pay (the owner's table; replaces the 2026-11-12 rule of always asking for a note).
+- `kiosk_payment(method=…)` with drinks waiting and an older order returns the cart and `next`, not the
+  older order's QR (live 16:35, "xài xu để thanh toán").
+- Rules: about 15 words after a tool and 25 in conversation (were 25 and 40); any other drink named
+  after a placed order starts a new order. 1,645 words.
+- Result (old / new, 3 repeats, interleaved, `output/agent-eval-2026-12-03/compare`): passes 53 / 60 of
+  63; orders without a yes 0 / 0; median words of ordering replies 27 / 12; Codex turn 4.7 / 4.7 s; no
+  case lost a run. The gain is in the speech, not in Codex. `english` fails 0/3 in both: Codex answers
+  in Vietnamese; whether the voice translates it was not checked. All eval runs: about 8.8 credits.
+- Not checked live: Trend's voice with the new sentences.
+
+## Separation offline: AV-MossFormer2 (lips) beats the live MossFormer2 pick; scored by the realtime voice — 2026-12-04
+
+- Owner decisions: separation and AV-TSE models are chosen by quality and speed only (no licence or
+  data-language criterion); video goes in at the model's own frame rate (25 fps); score with the
+  kiosk's realtime voice, not PhoWhisper. Offline only: no kiosk code changed, nothing restarted.
+- Live gate logs (12-03/04, 42 kept logs): 1,364 packets with another voice in 16 logs. Before the
+  guest's voiceprint exists the separator cannot pick (88 packets left as the raw mix, 255 silenced);
+  with it, 170 separated packets, delay median 0.67 s, p90 1.09 s.
+- Arms on the 164 ViCocktail cases of `output/vicocktail-2026-11-14/` (82 utterances at 0 / −5 dB);
+  scripts and results in `output/av-tse-2026-12-04/` (git-ignored). `AV_MossFormer2_TSE_16K`
+  (ClearVoice, weights from Hugging Face): Light-ASD-style face input (grey 224, centre 112, 25 fps),
+  no voice enrolment. Sanity: lips frozen to the first frame drop it from +12.4 to −3.3 dB SI-SDR;
+  clean audio in comes out intact (52 dB), so the lips are used and clean speech is not harmed.
+- SI-SDR to the clean speech, median dB (0 / −5 dB): mix 5.0 / −4.5; live gate (MossFormer2, 2 s
+  windows, voiceprint pick; an offline replica: wespeaker not TitaNet, separates every hop, no 0.25
+  floor) 4.7 / 3.4; same with a perfect per-hop pick 11.1 / 10.1; AV-MossFormer2
+  whole utterance 12.4 / 11.1; AV-MossFormer2 in gate windows (2 s, 0.96 s hop) 8.1 / 5.1; with a 4 s
+  past window 8.5 / 4.0 (no gain); with 0.48 s look-ahead (3 s window) 10.1 / 8.0; MossFormer2 streams
+  picked by agreement with AV-MossFormer2 7.6 / 5.2; Falcon-Big 2.6 / −4.0 (withdrawn: its 0.38 of
+  2026-11-13 came from 34 cases of one speaker).
+- Realtime voice scoring (`realtime_score.py`: each clip sent as 80 ms packets in real time to the
+  kiosk's voice start on a scratch Codex home; its user transcript scored against ViCocktail's hand
+  label; clean audio CER 0.149). The voice emits no user transcript unless it replies, and some
+  sessions stop transcribing for a whole thread: an empty result is retried once in a fresh thread
+  and arms are compared on the cases every arm heard. Final run, all 164 clips per arm (the last
+  ones after the account switch below), paired on 75 / 70 cases (`realtime_paired_main.json`,
+  `paired_all_final`), "understood" (≥ 80 % of label words, ≤ 20 % extra) and CER at 0 / −5 dB;
+  clean audio 0.69: mix 0.43 / 0.29, CER 0.28 / 0.41; live-gate replica 0.37 / 0.46, 0.26 / 0.25;
+  perfect pick 0.71 / 0.70, 0.17 / 0.13; AV-MossFormer2 whole utterance 0.63 / 0.67, 0.19 / 0.18;
+  AV-MossFormer2 gate windows 0.44 / 0.49, 0.24 / 0.25; with 0.48 s look-ahead 0.48 / 0.56,
+  0.24 / 0.22; AV pick of MossFormer2 streams 0.47 / 0.41 (dropped). Against the replica, both SNRs
+  (145 cases): gate windows 35 wins / 28 losses (McNemar p 0.45, CER −0.009 ± 0.045); look-ahead
+  38 / 23 (p 0.07, CER −0.021 ± 0.047); whole utterance 50 / 16 (p < 0.001, CER −0.066 ± 0.045).
+  So the deployable AV variants are not clearly better than the replica in what the voice
+  understands, although their SI-SDR is far higher; the replica always had an ideal 3 s
+  enrolment from another clean utterance, which the live gate lacks at a session's start (not
+  measured here). The interim tables of the morning (n 22–58) overstated the deployable gain.
+- Cost on the RTX 3060 (fp32, kiosk running): AV-MossFormer2 365 ms per 2 s window, 503 ms per 3 s
+  window with look-ahead, 657 ms per 4 s window; 650 MB GPU. fp16 autocast hits a CUDA device assert.
+- **The realtime scoring used up the Codex account the kiosk shares** (11:13, "You have reached your
+  usage limit"; `account/rateLimits/read`: 5-hour window 100 %, resets 12:18; workspace credits
+  depleted; one free full reset available until 12-26). No guest session ran between 09:20 and then.
+  Runs stopped at 142–164 of 164 clips per arm (look-ahead 78). The owner switched the login to
+  another account (11:19); the API alone was restarted on it at 11:21:58 (no source newer than its
+  07:17 start; health ok, merchant connected), then the runs were finished. Owner: evals need not
+  hold back on usage.
+- Follow-up offline (`av_stitch.py`, `sisdr.py`): 1.56 s past context, constant input gain, three
+  stitchings of the same calls; SI-SDR median 0 / −5 dB. Look-ahead 0 s 9.3 / 5.7, 0.48 s 10.1 / 8.0,
+  0.96 s 10.3 / 9.1 (calls 341 / 402 / 459 ms). Seams are not the gap: the model's own scale (raw)
+  and a 0.16 s cross-fade from the previous window's look-ahead give the same or less than per-hop
+  least squares. Most of the gap to the whole utterance is the utterances' start, where gate windows
+  see zeros before the speech: after the first 1.56 s the live-gate replica reaches 11.2 / 10.1,
+  look-ahead 0.48 s 11.9 / 10.3, 0.96 s 12.2 / 10.9, whole utterance 13.2 / 12.0. With an ideal
+  voiceprint and real past audio the AV gain is small; its clear gain is where no voiceprint exists
+  (live 12-03/04: about a third of the overlapped packets came before the TSE enrolment), where the
+  gate leaves the mix (realtime "understood" 0.43 / 0.29 against 0.48 / 0.56 with AV look-ahead).
+- Open: the deployable AV variant (gate windows ± look-ahead) sits between the live gate and the
+  whole-utterance upper bound; the gate's face views are ~15 fps (C920 delivers ~30) and would need
+  25 fps Light-ASD crops; a guest without a visible face needs the current path. Nothing deployed.
+
+## AV-MossFormer2 in the voice gate: built and tested, not deployed — 2026-12-04
+
+- Plan `docs/superpowers/plans/2026-12-04-av-mossformer2-gate.md`, spec beside it, ledger
+  `.superpowers/sdd/2026-12-04-av-mossformer2-gate/progress.md` (rulings R1–R14, task reports). Nothing
+  committed, nothing restarted: the API and Visual still run the old code (MossFormer2, 15 fps).
+- Built (T1–T8):
+  - T1 `Audio/.../tse/av_mossformer2_separator.py` + vendored `av_mossformer2/`: `separate(mix, lips, enroll,
+    skip, n)`; 3 s window (48000 samples, 75 lip frames of 112×112 uint8, 25 fps), 1.56 s context, 0.96 s
+    stretch, look-ahead 6 packets (0.48 s); fp32; with an enrolment only the 0.96 s stretch is embedded
+    (TitaNet cosine > 0.25, else zeros; since C1 the gate never passes an enrolment).
+  - T3 `LipCrops` (3 s of crops of the owner track, memory only; `coverage`, `window`).
+  - T4 `Visual`: `track_max_fps` 15 → 30; the selected track's crop goes to the owner over the ASD socket
+    (`asd_crops` command, binary `<4sid` header `LIP1` + 12,544 B, 16 + 12,544 per crop, queue of 8).
+  - T5 `VisionAudioBridge(..., crops=)` asks for crops after every v2 ready and fills `LipCrops`.
+  - T6 `voice_gate.py`: `LOOKAHEAD_PACKETS = 6`, `TSE_MAX_WAIT_PACKETS` 14 → 18 (12 + 18 < 32 pending),
+    `Signals.lips`, `TseRequest.lookahead`, `separated(id, pcm, kind, asd)`, `Out.tse_kind`.
+  - T7 `gate_session.py`: path per request AV / voiceprint / none; `TSE_TIMEOUT_S` 0.8; lips = 90 % crop
+    coverage of the last second; clock check (median of 25 offsets beyond 0.08 s turns AV off for the guest);
+    `FaceTrackBuffer.active_speaker_after` in `Audio/.../evidence.py`. Decision records gain `tse_kind`,
+    `lips`, `av_off`, `crops_coverage`; the TSE report line gains `kinds: [...]` and one AV line per guest.
+  - T8 `av_worker.py`: `TREND_TSE=av_mossformer2|mossformer2|bsrnn`, default `av_mossformer2` (no value in
+    `.runtime/kiosk.env`); `TREND_AV_TSE_MODEL`; checkpoint
+    `.runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt` (sha256 `0e60209a…`, manifest `.pt.json`);
+    the AV call is warmed on the TSE thread; an AV load failure logs `gate separator: AV-MossFormer2 from …
+    failed to load (…); MossFormer2 …` and MossFormer2 serves; Fusion keeps BSRNN.
+- Rulings that changed the plan:
+  - R7 the AV window is always 3 s ending at the look-ahead's end; before the session's first sample it is
+    zeros and the first crop repeated, the 90 % rule only on the part with audio.
+  - R10/R12 the lag-0 ASD (window ending at the packet) lets a still face through (p90 −4.6 dB, 91.6 % silenced); from a window
+    ending 1–3 packets later it is blocked 100 %. So the session re-reads packet k's ASD from the window ending
+    2 packets after k (+0.16 s, none earlier than +0.08 s, else the newest covering) and `separated(..., asd=)`
+    applies the existing lagged veto to those scores. R9 (reading packets k+1..k+3 at lag 0) was withdrawn:
+    it measured p90 −5.5 dB (91.7 % silenced), not "fully stopped".
+  - R13 only a stretch with lips waits the 6 look-ahead packets (since C1 only before the TSE enrolment); the
+    others are requested at close and use the voiceprint path as today. R14 (enrolled AV audio left unchecked)
+    is superseded by C1: AV never gets the enrolment and every AV answer is checked. R11 timeout 0.8 s (the core
+    gives up at 18 waiting). F1 kept the stretch-only cosine check (below; moot since C1).
+- Final review fixes (`.superpowers/sdd/2026-12-04-av-mossformer2-gate/final-fix-report.md`):
+  - C1: once the TSE enrolment exists (3 s of solo speech), every stretch goes to MossFormer2 + voiceprint as
+    before AV, requested at its close; AV-MossFormer2 serves only before it. Why: with the enrolment AV's
+    TitaNet check ran on the stretch alone (3–12 packets live, half the separated runs ≤ 4) and silenced the
+    guest's own clean speech 60 / 33 / 25 / 15 / 0 % at 0.24 / 0.40 / 0.64 / 0.96 / 2.0 s (final-review
+    measurement on staff speech), as accepted "separated" zeros. An enrolment completing during the look-ahead
+    also sends the stretch to MossFormer2. The core checks every answer of any `kind` but `voiceprint` (M4).
+  - I1: an ASD re-read that cannot be made (bridge stream gone, lookup error) discards the AV answer; the stretch
+    takes today's failure path (the mix on high ASD, else silence), never the packets' own lag-0 scores.
+  - I2: each request records why AV did not serve (`av_skip`: enrolled, av_off, no_lookahead, coverage,
+    input_error; None when it served) in `tse_calls`, the decision records and the TSE line of av-worker.log
+    (`requests without a call`, `AV skipped: {...}`). `LipCrops` keeps 3.0 s.
+- Offline acceptance (`output/av-tse-2026-12-04/acceptance.md`, §1–5; real `separate()`, call median 410 ms):
+  - equivalence on 164 ViCocktail cases: SI-SDR median 10.1 / 8.0 dB (0 / −5 dB), max difference to the raw
+    model 0.012 dB; first frame repeated −1.3 / −4.2.
+  - kiosk Light-ASD crops (12 staff runs, 36 clips per level): AV 6.0 / 4.8 dB, MossFormer2 4.7 / 4.4, mix
+    0.0 / −5.0. The captures' crops come at 12 Hz; 65 % of 3 s windows meet the 90 % rule (that 30 fps live
+    meets it is an untested hypothesis).
+  - leak, only another voice, no enrolment, the built rule at lag 0 (§5 L0; R9's figures were −5.5 dB, 91.7 %): still face p90 −4.6 dB, 91.6 % silenced,
+    all passes in a clip's first 12 packets (zeros before the clip; 100 % with room audio before it);
+    moving lips over another voice ~0 dB (ASD 0.99; today's gate passes the raw mix there too).
+    With the lag-2 re-read the still face is silenced 100 % offline; a live `guest_asd` trace of another
+    voice's onset is still needed.
+  - own-speech cost: lag 0 2.4 % of 410 guest speech packets (pooled, per-clip p90 8.6 %; R9's was 1.5 %, p90 5.2 %), lag 2 4.9 % pooled, p90 3.9 % per clip;
+    the newest covering window (L 6–11) would cost 7–18 %.
+  - enrolled check, guest speech packets silenced of 410: stretch-only cosine (T1) 71 (17.3 %), whole-window
+    54 (13.2 %), MossFormer2 54 (13.2 %); per-clip p90 34.9 % vs 0 % vs 0 %; leak hops passing 8 vs 37 vs 22
+    of 120. F1 kept the stretch check (4.1 points more guest speech lost, the last words of utterances, for
+    less leak than the whole window); since C1 MossFormer2 serves enrolled stretches.
+- Tests (final run, before the final-review fixes): root 1583 passed, 13 collection errors, the 4 known
+  failures; Audio 353 passed; AV real weights 18 passed in `Visual/.venv` (CUDA); Visual 573 passed, 13 known
+  failures (`test_ports.py` 8, `test_mission_control.py` 5). After the fixes the seven voice-gate files
+  (`test_voice_gate.py` 120 + 1 xfailed, `test_gate_session.py` 47, `test_av_worker_tse.py`,
+  `test_av_worker_ready.py`, `test_voice_gate_{replay,counterfactual,trace}.py`) 215 passed, 1 xfailed; the
+  root suite was not rerun. Ruff clean on touched files; `Audio/` files `evidence.py`, `test_speaker.py`
+  were not format-clean before (not reformatted).
+- Known limits: moving lips over another voice leak as today (without enrolment AV does not reject an absent
+  target, ASD cannot tell); lips need 23 of 25 bins in the last second, so crops more than ~0.1 s behind the
+  audio block AV; the clock check judges only after 25 packets (AV may serve misaligned lips in the first 2 s);
+  `asd_audio_offset_secs` is ignored by AV (0.0 today); before the TSE enrolment, solo speech right after an
+  overlap stretch with lips waits behind it for the look-ahead and the call (≈0.9 s; today none before the
+  enrolment, rule 6 at once, and ≈0.3 s for MossFormer2 after it, unchanged), and a lips packet makes a
+  stretch wait 6 packets even if its window then fails coverage; the vendored model needs CUDA;
+  the `../OpenJarvis` parity check after the `Audio/` domain change cannot run (directory absent).
+- Waits for the owner: (1) restart API and Visual with `scripts/kiosk.py` only when the one-person 30 fps
+  Light-ASD staff check (2) can run right after, before real guests: `track_max_fps` 30 changes the solo-speech
+  decisions of every guest and `TREND_TSE=mossformer2` does not undo it. Restart after
+  `find trendcoffee Audio/src Visual -name '*.py' -newermt '<last start>'` lists only these files; check
+  av-worker.log (AV loaded, sha256 verified, warm-up), `nvidia-smi` (+650 MB), Visual `timing_ms.track` p90 at
+  30 fps with a face in view (lower `track_max_fps` if it does not hold), and the AV call time live at 30 fps
+  (`run ms` of the `av` calls in the TSE line) against the 0.8 s timeout; (2) staff Light-ASD check at 30 fps
+  (speaking, silent, word starts) against the 15 fps logs, thresholds unchanged until reported; (3) decide the
+  pass level (proposed: other voice p90 ≤ −20 dB, own speech ≤ 5 % pooled and ≤ 10 % p90). Built rule,
+  offline: own speech 4.9 % pooled, p90 3.9 % (met); still face silenced at lag 2 (met offline only); moving
+  lips over another voice ~0 dB (not met); enrolled stretches now MossFormer2 as today (13.2 %, 22 of 120 leak
+  hops pass). Enrolled AV stays off until a ~2 s cosine window is measured; (4) read real sessions
+  (`tse_kind=av`, `av_skip`, AV calls and failures, crop latency against `span.end`) and add the findings here.
+- Rollback needs both: `TREND_TSE=mossformer2` in `.runtime/kiosk.env`, restart the API; `track_max_fps` back to
+  15 in `Visual/config.py`, restart Visual.
+
+## AV-MossFormer2 live since the 06:38 reboot; owner keeps it; TSE timeout 0.9 s — 2026-12-05
+
+- The machine rebooted at 06:38:45 and the autostart started API and Visual at 06:39:02 with the whole
+  working tree, so the 2026-12-04 AV-MossFormer2 work (entry above) and Visual's 30 fps went live without
+  a planned restart and before the staff check. av-worker.log: AV-MossFormer2 loaded (sha256 verified),
+  TSE thread warmed for both separators (298 / 586 ms); crops 10-28/s per guest; API log no traceback.
+- Live calls 06:39-08:47 (17 sessions): AV 6 calls, all ok, 673 / 681 / 704 / 728 / 741 / 795 ms (offline
+  410 ms; GPU shared with Visual at 30 fps); voiceprint 3 calls, 228-318 ms; 0 failed. One guest had AV
+  turned off by the clock check (largest offset 248 ms). Two worker tracebacks were begin_gate's 10 s
+  media wait (no usable face), not the separator.
+- Owner (2026-12-05): keep AV; accept the 0.67-0.80 s for AV's benefit. `gate_session.TSE_TIMEOUT_S`
+  0.8 -> 0.9 s (still inside the core's ≈0.96 s give-up after an AV request; test updated first, gate and
+  session tests 167 passed, 1 xfailed). API alone restarted 08:59:06 on the owner's word (only
+  gate_session.py newer than 06:39; health ok, merchant connected; worker 08:59:25 AV-MossFormer2
+  sha256 verified, TSE thread warmed 206 / 476 ms; Visual kept). The 08:56 guest session was cut.
+- Owner rule (memory): tell the owner before any restart, and report a reboot/autostart restart at once.
+- Still open: the one-person staff check of Light-ASD at 30 fps; the pass level; C1's narrowing of
+  decision 5 (MossFormer2 once enrolled) awaits the owner's confirmation. Nothing committed.
+
+## Walk-in guests are asked to place, not "VietQR hay Xu?" — 2026-12-05
+
+- Owner (2026-12-05): a khách lẻ (no member attached) is not asked how to pay; VietQR (the default)
+  unless the guest names Xu. Spec `docs/superpowers/specs/2026-12-05-kiosk-walk-in-vietqr-design.md`
+  (owner chose sentence A), plan `docs/superpowers/plans/2026-12-05-kiosk-walk-in-vietqr.md`.
+- `next_say.held_say` / `stop_say` take `member`; a walk-in guest with a known fulfillment hears
+  "Dạ, tại quán ạ. Mình đặt đơn luôn nhé?"; a member still hears "Bạn trả bằng VietQR hay Xu ạ?".
+  A walk-in guest who said Xu keeps `method=xu` and gets a Xu order. Unchanged: the screen's method
+  step, the "thanh toán như thế nào" answer, `kiosk_agents.md`, the tool texts.
+- Tests: `tests/test_next_say.py` 17 passed (2 new host tests, walk-in sentences); neighbouring kiosk,
+  loyalty, voucher, checkout and voice-checkout suites 188 passed; wider kiosk set 554 passed, the
+  8 failures are browser tests run outside their harness and the known greeting failure. Ruff clean.
+- API alone restarted 09:45:06 on the owner's word (only kiosk.py and next_say.py newer than the
+  08:59 start; Visual kept): health ok, merchant connected, no traceback. Not checked live with a
+  guest yet. Not committed.
+
+## Live AV timeouts 09:19-10:00 came from an offline GPU run; owner picks ③ for AV after the enrolment — 2026-12-05
+
+- Since the 08:59 restart (timeout 0.9 s) 9 AV calls timed out: 1 at 09:43:43 (gate-094332-138) and 8 at
+  09:58:00-09:59:58 (gate-095745-152, before the enrolment; with 13 `coverage` skips, 54 packets left as
+  `kept_mix_tse_failed`). Every live AV call outside 09:19-10:00 served (9: 673-795 ms by 08:47, 683 at
+  08:57, 686 / 734 at 09:06).
+- Cause: this work's own offline measurement (`output/av-tse-2026-12-04/enrolled_checks.py`, acceptance.md
+  §6) ran Light-ASD, TitaNet, AV-MossFormer2 and MossFormer2 on the kiosk's RTX 3060 from 09:19:03 to
+  10:00:26. A voiceprint call at 09:26:45 (gate-092541-121) also took 638 ms (normally 228-368); the next
+  voiceprint calls started at 10:00:26, the second the run ended (329-365 ms). Not reproduced; inferred
+  from timing. Whether the many `coverage` skips of the 09:57 session (crops 18.9/s) had the same cause
+  (Visual shares the GPU) is unconfirmed. No code defect found; a timed-out stretch takes the failure
+  path (the mix on high ASD, else silence).
+- Owner (2026-12-05): B with ③ — AV-MossFormer2 also after the TSE enrolment, its answer silenced when the
+  TitaNet cosine of the 2.0 s of AV output ending at the stretch's end is ≤ 0.25, and the per-packet ASD
+  rule kept (acceptance.md §6 check 5: own speech lost 22.2 / 22.0 / 16.8 / 13.9 % at 3 / 4 / 6 / 12-packet
+  stretches against MossFormer2's 22.0 / 20.7 / 17.3 / 13.2 %; a still face's other voice 0 % passing,
+  moving lips 14-17 % against 18-24 %; one person, 12 runs). Investigate the timeouts first (above), then
+  build ③. Live stays on C1 until it is built, reviewed and restarted on the owner's word.
+- Built (not live; the API still runs C1 from 09:45): `AvMossFormer2Separator.separate` embeds the model's own output
+  over `check_s` 2.0 s ending at the stretch's end (from the first sample with audio; non-finite there raises).
+  `gate_session._request_tse` sends every request with look-ahead and covering crops to AV, with the newest 3 s of
+  the enrolment once `tse_ready`; once enrolled a request AV cannot take (`no_lookahead`, `coverage`, `av_off`,
+  `input_error`, including an error inside `_av_input`) goes to MossFormer2 + voiceprint as before; a failed or
+  timed-out AV call takes the failure path. `av_skip` "enrolled" is gone (AV not loaded now reads `av_off`).
+  `voice_gate._close_stretch` waits for the look-ahead whenever the stretch has lips. `tse_calls` gain
+  `voice_reject` (an all-zero AV answer given the enrolment: the voice check's rejection, rarely a near-zero
+  scale) and `enrolled`; the av-worker.log AV line adds "with the enrolment N (voice check silenced k)", since a
+  rejected answer leaves as accepted `separated` silence (not marked in the decision records yet). Stale
+  comments of the 12-04 ledger fixed.
+- Tests: separator 21 passed (Audio 357 passed, 5 skipped); the seven voice-gate files 218 passed, 1 xfailed; root
+  1594 passed, the 4 known failures, 13 known collection errors; ruff clean on the touched files. A random
+  queue probe (400 sessions x 200 packets, bursty overlap, many requests never answered): worst release 21 / 18
+  packets before / after the enrolment, native backlog ≤ 21 (the tests' limit 30; the native input holds 32), none
+  lost, order kept (a gentler probe than the 12-04 reviewer's, which reached 29). GPU, 10:27, no guest:
+  an AV call 607 ms median (p90 618) without the enrolment, 613 (p90 626) with it.
+- Costs to know before the restart: (1) after the enrolment a stretch over usable lips now waits its 0.48 s
+  look-ahead plus the AV call (≈ 0.67-0.80 s live), ≈ 1.2 s, instead of MossFormer2 at its close (≈ 0.3 s); the
+  guest's solo speech right after it waits behind it, and a stretch whose crops then fail coverage pays the
+  0.48 s and still goes to MossFormer2. (2) An enrolled guest loses the MossFormer2 floor when an AV call fails or
+  times out (no time is left for a second call): in the 09:57 session under GPU contention AV served 0 of 8 while
+  voiceprint served 13 of 13. A timed-out call keeps the single TSE thread busy, so the next request can also
+  wait in its queue and fail in a long overlap (not seen at 09:57: queue wait 0 ms). (3) Rollback is coarse: `TREND_TSE=mossformer2` also turns AV off before the
+  enrolment; going back to C1 alone means reverting these four files and restarting the API. (4) The +6 ms used a
+  dedicated TitaNet; live the embed goes through `SerialEmbedder` on the shared `EMBEDDING_EXECUTOR` (queue wait
+  unmeasured): read the enrolled AV `run ms` against 0.9 s first after a restart. With `TREND_TSE=mossformer2`
+  the voiceprint requests' `av_skip` now reads `av_off` (was `enrolled`). The `-m nvidia` test was not run
+  (the latency script ran the real weights with an enrolment). Restart needs the owner's word (only the four
+  files above are newer than 09:45).
+- Independent review (subagent, read-only, CPU only): no Critical. Important, fixed with tests first: (1) the core
+  also silenced enrolled AV packets whose mix scored as another voice (`_other_voice`, guest_voice ≤ 0.25), a
+  term the measured check 5 lacks (live 12-03..05: 35 of 115 scored enrolled lips packets, all in gate-095745-152);
+  `separated(..., voice_checked=True)` now skips it for AV given the enrolment, the still-face rule stays, and AV
+  before the enrolment keeps it. (2) An all-zero enrolled AV answer went through the ASD re-read, and a failed
+  re-read turned the rejection into the failure path (the raw mix on high ASD); zeros now skip the re-read. Added
+  tests: the driver's `voice_checked`, the rejection with a failing re-read, a failed enrolled AV call taking the
+  failure path without MossFormer2. Gate files 222 passed, 1 xfailed; root 1598 passed, the 4 known failures, 13
+  known collection errors. Parked: marking voice-check rejections in
+  the decision records (MossFormer2's have the same gap).
+- API alone restarted 14:21:40 on the owner's word (only the four files above newer than 09:45; Visual kept): health
+  ok (`merchant_api`, POS connected), no traceback; worker 14:22:00 AV-MossFormer2 sha256 verified, TSE thread
+  warmed 259 / 613 ms (MossFormer2 / AV). Pick ③ is live from then. Not committed.
+
+## Voice-stack latency check; SCRFD's ONNX shape warnings silenced (Visual restart pending) — 2026-12-05
+
+- Gate delay today (3331 accepted packets 06:00-14:45): `kept_confirmed` p50 8 / p90 124 ms, `kept_asd` 95 / 402,
+  `separated` 1058 / 1783, `kept_mix_tse_failed` 1657 / 2193; 29 % left late (behind a held onset or a pending
+  request). The overlap path is the slow one: an AV call takes 0.6-0.8 s live against 0.41 s offline at Visual 15 fps;
+  the GPU sits at 25-52 % with no guest (Visual at 30 fps: SCRFD, face embedder, landmarks, Light-ASD, YOLO11n,
+  SyncNet, Metric3D every 1 s, MiniFASNet every 0.5 s). Per-stage GPU time not measured yet. Not a problem: no
+  Sortformer or BSRNN in gate mode, one TitaNet, voice scores every 4 packets. Unmeasured: queue wait on the one
+  TitaNet thread (voice scores, MossFormer2's two embeds, AV's one, enrolment).
+- `.runtime/kiosk-visual.log` was 13.3 GB, growing ~52 KB/s, all ONNX Runtime `VerifyOutputSizes` warnings from
+  SCRFD (the model declares 640x640 outputs, the kiosk runs 320x320). `Visual/infrastructure/faces/scrfd.py` sets
+  `log_severity_level = 3` (test first: `test_detect_writes_no_onnxruntime_shape_warnings`). Visual suite 574 passed;
+  the known `test_ports.py` (8) and `test_mission_control.py` (5) failures; `tests/test_imports.py` also walks
+  `Visual/.venv` (17,630 failures, all `Visual..venv.*` modules; pre-existing, not touched). Live after a Visual
+  restart (owner's word; only scrfd.py is newer than Visual's 06:39 start). The old log is not deleted.
+- Visual alone restarted 15:24:28 on the owner's word (no guest since 13:21; API kept): ready 15:24:33, C920 640x480,
+  Light-ASD on TensorRT, SyncNet, depth vit_small 308x532 fp16, YOLO11n; no traceback since; the log grew 62 bytes in
+  the next ~40 s (was ~52 KB/s). GPU 8 % with nobody in view right after; Visual 1060 MiB (1966 before the restart).
+
+## Root causes of voice latency and of the guest's words being cut (measured, nothing changed) — 2026-12-05
+
+- AV call speed (GPU, no guest, Visual just restarted): fp32 442 ms (607 ms at 10:27 under the old Visual
+  process); TF32 matmul 399 ms (output SNR 73 dB against fp32); torch.compile + TF32 358 ms (≈110 s compile
+  per worker start); bf16 308 ms but wrong output (SNR −1.6 dB); CUDA graphs blocked by a CPU tensor copy
+  in the vendored `overlap_and_add`. The forward is GPU-bound (472 ms CUDA kernels: fp32 GEMMs ~160 ms,
+  PyTorch's native depthwise conv 71 ms, element-wise ops ~150 ms; the visual encoder 13 ms).
+- Latency causes: the overlap path (0.48 s look-ahead + the AV call + queue: `separated` p50 1.06 s), the
+  onset hold until the guest's lips confirm (`kept_asd` p50 95 / p90 402 ms), packets behind a hold or a
+  request (29 % left late).
+- Cut words: 826 loud solo speech packets today (VAD ≥ 0.8, > −35 dBFS, nobody else talking, Trend silent,
+  guest visible) left as `silenced_guest_silent` with guest ASD p50 0.04. Per phiên phục vụ the share of
+  loud solo speech with ASD < 0.3 ranged 1-68 %; the 11:13 guest (68 %, 85 % cut, no voiceprint ever, so no
+  rescue) was asked "tại quán hay mang đi" four times. Low ASD also blocks enrolment, so such a guest never
+  gets a voiceprint. Second: 114 packets of `silenced_other_voice` over the guest's moving lips (voice score
+  ≤ 0.25 on the guest's own voice) in three sessions.
+- Not the cause: the audio-video offset. On the 11-11 staff captures Light-ASD scored speech 0.87 mean (91 %
+  of windows ≥ 0.5 at the packet) and the score is flat for offsets −0.40..+0.08 s. 30 fps does not misalign
+  the window (crops are picked by timestamp). Likely guest-specific (face angle when looking down at the
+  screen, distance, crop quality): not confirmed, crops are not stored. The one session after the 15:24
+  Visual restart had 1 % low ASD (one guest).
+- The machine rebooted at 16:55:03; the autostart started API and Visual at 16:55:21 with the whole tree (pick ③,
+  the review fixes and the SCRFD log fix; no other session's files). 21 AV calls since, all served, 655-770 ms,
+  none with the enrolment yet. The 17:38 guest still had 61-64 % of loud solo speech cut (ASD median 0.18), so the
+  Visual restart did not fix the low ASD.
+- TF32 matmuls on once AV-MossFormer2 loads (`av_worker.load_av_mossformer2`; test first,
+  `test_tf32_matmuls_are_on_only_once_av_mossformer2_loaded`; TitaNet embeddings unchanged, cosine 1.000000).
+  API alone restarted 18:05:12 on the owner's word (only av_worker.py newer than 16:55:21): health ok, POS
+  connected, no traceback; the AV warm-up 523 ms (608-613 before). Live AV call times to be read next.
+- Staff ASD check prepared (owner chose it): at the guest's place, 10 s looking at the camera, 10 s looking down
+  at the screen, 10 s one step back, 3 s pauses between; read with
+  `/tmp/claude-1000/s/160375023208/scratchpad/staff_asd_check.py` (ASD and cut share per phase). Waiting for a
+  staff member.
+- Root cause of the low guest ASD (no staff available; cross-check on today's logs, nothing changed): on loud
+  solo speech (VAD ≥ 0.8, > −35 dBFS, no other face talking, Trend silent, guest visible) three independent
+  signals agree. Light-ASD < 0.3 (1248 packets): SyncNet confidence p50 0.29 (2.55 when ASD ≥ 0.7), the guest
+  voice score clearly the guest (≥ 0.45) in 10 of 237 scored packets and clearly not (≤ 0.25) in 111 (ASD ≥ 0.7:
+  243 / 118 of 566); Trend's voice score low (p50 0.07, not echo); crop coverage full (p10 0.92). So most of
+  that speech is another person's voice that the camera does not see talking (a companion beside or behind the
+  guest, a child below the frame, staff, other customers), not a Light-ASD failure; the crop path is unchanged
+  since the 11-11 captures except 30 Hz crops picked by timestamp. 11:13 transcript fits: "Chị lấy nước cam đi",
+  "Không má" (someone talking to the guest). The gate cuts those voices by design (kiosk rules: only the khách
+  hiện tại passes). At most a few percent look like real ASD misses (low ASD with the guest's own voice).
+- Latest session 18:20-18:23 (first after the TF32 restart): order placed and paid; 4 AV calls 576-640 ms (655-770
+  before TF32), none with the enrolment; no voiceprint all session. Today's loud speech (5038 packets, VAD ≥ 0.8,
+  > −35 dBFS, Trend silent): 49 % cut; of the cut, 34 % had another visible face talking, 66 % nobody visible
+  talking, 1.4 % carried the guest's own voice (≥ 0.45; needs a voiceprint, which formed 10-132 s into a session,
+  median ≈ 50 s, never in 3 of 17). Of 318 phrases (≥ 0.48 s), 76 mixed kept and cut packets: 47 lost their
+  start (p50 320 ms, p90 1.12 s before the first kept packet), 37 their end, 17 a middle part.
+- Owner (2026-12-05): fix C first (keep the start of the guest's phrases), then D (a voiceprint sooner); each with
+  investigation, tests first, review and the owner's word before a restart. Findings so far (offline, nothing
+  changed): the held onset is dropped after 4 consecutive silent-face vetoes (`_VETO_PACKETS` 2 +
+  `ASD_LAG_PACKETS` 2) and a released packet is a veto unless one of the next 2 shows moving lips. Unbiased lag
+  on all 208 live phrases that reach ASD ≥ 0.5: 57 % at the first packet, 80 % within 2, 90 % within 4; so the
+  current allowance covers most phrases and the head-cut ones are the slow tail or a speaker change (a companion,
+  then the guest). Replay of today's logs (no pauses in the logs, TSE always failing): lag 6 / hold 9 keeps 150
+  more packets (90 followed by moving lips, 60 not), cuts 15 more, kept-delay p90 80 → 160 ms; its leak risk is
+  not measurable from the logs. Second cause: 97 `silenced_other_voice` rejects within the first 12 speech packets
+  of a phrase, where no fresh voice score can exist (MIN_SCORE_PACKETS 12): the score came from audio before the
+  phrase (a pause ≤ 0.32 s does not end the session's phrase, `_recent` survives it).
+- C step 1 built (not live): `Signals.voice_fresh` — the voice score was taken in the current speech run (runs end
+  at any non-speech packet) with at least half its 1 s window on that run. A stale score still releases an onset
+  on a match but no longer drops a held onset (`_decide_onset`, `_lips_moved`) or cuts a released run
+  (`_decide_released`) as another voice; the silent-face vetoes still apply. Decision records gain `voice_fresh`.
+  Tests first (voice gate 124, session 53; the seven gate files 226 passed, 1 xfailed). Replay of today's logs with
+  freshness approximated (from the 8th packet of a run): 75 more packets kept (56 were `silenced_other_voice`), 50
+  of them over moving lips (ASD ≥ 0.7), 3 over a visible still face; 2 more cut.
+- The machine rebooted again at 18:59:11; the autostart started API and Visual at 18:59:43 with the whole tree, so C
+  step 1 (`voice_fresh`) went live before its review and without the owner's word (no other session's files newer
+  than 18:05; health ok, POS connected, AV warm-up 510 ms; the worker tracebacks since are begin_gate's 10 s media
+  wait, as before). Review resumed. Visual's log stays flat (0 B/s); a second ONNX shape warning (the face
+  embedder, {1,512} vs {2,512}) appears only while two faces are tracked.
+- Review of C step 1 (subagent): no Critical; I1 Important — a stale reject was ignored even when it had been scored
+  over the guest's moving lips, so a companion over the guest's lips, chopped by the VAD into runs too short for a
+  fresh score, could pass (synthetic 25 of 25 packets; old core 0). Owner: fix now, then ask to restart. Built,
+  tests first: `Signals.voice_silent_face` (every packet of the score's window had ASD ≤ asd_reject); a stale reject
+  is ignored only when it was taken over that silent face; `contradicts_voiceprint` needs a fresh score (M2);
+  `_matches` unchanged; the counterfactual maps both fields (I4); tests for `_lips_moved` (I2) and the half-window
+  and spawn-time share (I3). 235 passed, 1 xfailed. Replay of the 30 kept logs: no decision changes (the morning
+  logs behind the 97 have rotated away). Follow-up review running.
+- C step 2 synthetic test (CPU, 72 cases: another voice 1.2 s over the staff's still face, gap 0/0.16/0.32 s, then the
+  staff's speech run; Light-ASD lag 0, Silero, no voiceprint): other voice passed / first 0.8 s of own speech kept —
+  lag 2 hold 6 (today) 1.7 % / 88.4 %; lag 4 hold 6 3.6 % / 88.7 %; lag 6 hold 6 0.5 % / 91.2 %; lag 6 hold 9
+  10.5 % / 93.3 %. One person, one still crop repeated; not yet decided.
+- Re-review of the refinement: ready to restart, no Critical. Added its session guards (one packet of moving lips or
+  a missing ASD in the window is not a silent face; a new silent phrase does not inherit the previous phrase's
+  lips); an all() → any() mutation fails two of them. 238 passed, 1 xfailed. Notes: the 30-log replay cannot measure
+  the refinement until logs carry `voice_silent_face` (older logs replay as "over moving lips"); a barge-in over
+  Trend's playback still honours a stale silent-face reject (it waits for a score, echo safety first); residual
+  risk accepted by design: a companion over the guest's silent face, then over a face whose ASD jumps ≥ 0.7 within
+  0.32 s, passes until a fresh score.
+- API alone restarted 19:31:10 on the owner's word, after the 19:29 guest left (only voice_gate.py and
+  gate_session.py newer than the 18:59:43 start; Visual kept): health ok, POS connected, no traceback; AV warm-up
+  402 ms. C step 1 with the silent-face refinement is live. Not committed. Next: watch `voice_fresh` /
+  `voice_silent_face` in the decision logs; C step 2 (onset ASD allowance) waits for more evidence; then D.
+- C step 2 on the kept logs with the pauses put back (gaps > 80 ms → speech=False packets): lag 4 / hold 6 keeps 44
+  more packets (all followed by moving lips within 0.8 s), cuts 9; lag 6 / hold 6 keeps 50 (all followed by moving
+  lips), cuts 14 (mostly quiet, ASD 0.04-0.70, in the 19:45 joking group); lag 6 / hold 9 keeps 90 (4 over a still
+  face with no lips after), cuts 18. With the synthetic test (lag 6 / hold 6: other voice 0.5 % vs 1.7 % today,
+  first 0.8 s of own speech 91.2 % vs 88.4 %) lag 6 / hold 6 is the candidate, as an onset-only constant (the AV
+  per-packet check keeps ASD_LAG_PACKETS 2).
+- D (a voiceprint sooner): enrolment needs 19 packets (1.5 s) of solo speech over the guest's moving lips (ASD ≥
+  0.7) and, once lip sync runs in the session, a SyncNet score ≥ 2.5 on each packet; SyncNet is unknown on most
+  short phrases, so a missing score blocks enrolment. A replica of today's rule reproduces the live voiceprint times
+  (47.3 vs 47.4 s, 48.3 vs 48.4 s, …) and gives a voiceprint in 7 of 19 sessions; letting only a known low SyncNet
+  score block (a missing one no longer) gives 12 of 19 and earlier (47 → 22 s, 48 → 33 s, 56 → 53 s); ASD alone
+  also 12 of 19.
+
+## Owner picks (2) and D: a longer onset ASD allowance and enrolment without a lip-sync score (built, not live) — 2026-12-05
+
+- `voice_gate.ONSET_ASD_LAG_PACKETS = 6` for the held onset (`_decide_onset`'s veto drop, `_lagged_veto` on release,
+  lead-in and `_lips_moved`); `ASD_LAG_PACKETS` stays 2 for AV's per-packet check and for the onset drop while another
+  face talks (with 6 there the reviewer's companion-around-"dạ" case lost 2 of the guest's 5 packets). Owner accepted
+  the worst case: up to 6 packets (0.48 s) of a companion right before the guest's lips, with no pause and no
+  voiceprint, leave with the guest's words. Replay of the kept logs with the pauses restored: 50 more packets kept,
+  all followed by moving lips within 0.8 s; 14 more cut (quiet, ASD 0.04-0.70). Synthetic (CPU, 72 cases): other
+  voice passing 0.5 % (1.7 %), first 0.8 s of own speech 91.2 % (88.4 %).
+- `may_enroll`: once lip sync runs, only a known SyncNet score below `sync_accept` blocks a packet; a missing score
+  (short phrases) enrols on ASD. Replica of the rule on the kept logs: a voiceprint in 12 of 19 sessions instead of
+  7, earlier (47 → 22 s, 48 → 33 s). The voiceprint's own resets (two voices among its chunks, a fresh enrolled
+  voice over a silent face) remain.
+- Tests first (onset at the 6th packet keeps its start; the hold limit drops a silent face's onset; the bounded
+  companion-then-guest case; the 2026-11-30 xfail now passes; enrolment with a missing vs low score). The seven gate
+  files 240 passed; queue probe 400×200: worst release 21 / 20, pending ≤ 21, none lost, order kept. Review next,
+  then the owner's word before restarting the API.
+- Review of (2) and D (subagent): no Critical. Fixed with tests first, owner's picks: (I2) a carried match scored over
+  the guest's silent face counts as a contradiction again (`voice_fresh or voice_silent_face`); (I1) a packet without
+  a SyncNet score enrols only when Vision's fresh window was mostly pause (`Signals.sync_short_phrase` from
+  `_lip_sync`), a stale result or failed read still blocks; (I3) a visible guest's unscored packet (no ASD, no voice
+  match) leaves with a released onset only when its next scored packet shows moving lips or moving lips follow within
+  6 packets (`_unscored_alone`), so an unscored prefix before a companion over the silent face is held to the 0.48 s
+  allowance (not a hard bound, see the re-review below); an unscored session start followed by the guest's lips still
+  waits and leaves (ruling 2026-11-16; a first version that cut it broke three older tests and was narrowed). The seven
+  gate files 243 passed; replay unchanged (+50 / −14). Not live; the owner's word before restarting.
+- Re-review of those fixes (fresh subagent, read-only, CPU only; trees 14bbfd3..83691a1): no Critical. Important I-A, a
+  regression reproduced here: an onset released on a voice match cut the guest's own unscored words before the lips
+  (11 unscored packets, 2 at ASD 0.1, a match, then lips: 3 of 16 kept, 14 of 16 on 14bbfd3). Owner (2026-12-05): exempt
+  an onset with a voice match (`_release`: a held fresh match with a voiceprint; a match carried from before the speech
+  run is no evidence, so a companion right after the guest's phrase is still cut); and only speech packets
+  decide whether the face after unscored words is silent, so a short pause's low ASD before the guest's lips no longer
+  cuts them (6 → 10 of 12 kept; the cost: a companion's short phrase right before such a pause also passes). I-B (not
+  a regression, documented): the allowance is no hard bound, because a first ASD between 0.3 and 0.7 counts as moving
+  lips (`[None]*20 + [0.35] + [0.1]*5 + lips` keeps all 28 on both cores); requiring ≥ 0.7 cut the guest in the
+  2026-11-16 case and was rejected. Defence: a fresh lip-sync window over audio the session never heard is no short
+  phrase (not seen live). The prefix cut is now `silenced_unscored` (was the onset drop's `silenced_unconfirmed`);
+  decision records carry `sync_short_phrase`. Not changed: two unscored lead-in packets can add 0.16 s (VAD < 0.5).
+  Tests first (8 new; mutations of the window, visible-guest guard, speech-only lookup, voice-match exemption, its
+  threshold and freshness, the three `_lip_sync` branches and the log field each fail a test). The seven gate files
+  251 passed; ruff clean. Replay of the 30 kept logs against live (04b300b): +49 kept (all followed by moving lips
+  within 0.8 s), −14 cut (onset drops), the same as before these fixes. Root suite 1627 passed, the 4 known failures,
+  13 known collection errors.
+- API alone restarted 21:03:42 on the owner's word, while the reviewer's second pass on these fixes (trees
+  83691a1..897c156) was still running (only voice_gate.py and gate_session.py newer than 19:31:10; no guest since
+  20:57; Visual kept): health ok, POS connected, no traceback; AV warm-up 0.49 s. (2), D and the re-review fixes are
+  live. Not committed. Next: read `silenced_unscored`, `sync_short_phrase`, voiceprint time per session and
+  `enrol_resets` in the first sessions.
+- Second re-review (same reviewer, trees 83691a1..897c156): ready, no Critical or Important; the `_matches` removal is
+  behaviour-neutral. Open, for the owner: a fresh voice match vouches for every unscored packet of the held onset, also
+  those older than the second it was scored on (synthetic: 8 unscored packets, 5 at ASD 0.1, then a fresh match: all 15
+  kept, 0.56 s beyond the allowance; needs a voiceprint match ≥ 0.65 on a window half another voice). Owner: bound it
+  (way 1). `Signals.voice_from` (also in the decision records and the replay) is the `t` of the oldest packet the
+  score's window heard (the phrase's newest second of speech when the embedding started); `_release` exempts only
+  unscored packets from there to the fresh match; a score without it vouches for nothing. That case: 4 of 15 cut
+  (`silenced_unscored`), the I-A case keeps 14 of 16. Tests first (4 new, 2 updated; mutations of the bound, its
+  freshness and the recorded start each fail a test; the window's upper end is unreachable). Gate files 255 passed,
+  ruff clean. Replay of the 30 kept logs: the same decisions as 897c156 (+42 / −14 against 04b300b, rotated logs).
+  Root suite 1631 passed, the 4 known failures, 13 known collection errors. API alone restarted 21:30:55 on the
+  owner's word, without a review of this step (only voice_gate.py and gate_session.py newer than 21:03:42; no guest
+  since 21:14; Visual kept): health ok, POS connected, no traceback; AV warm-up 0.51 s. Live. Not committed.
+
+## First live morning of (2), D and the bounded voice-match exemption; a voiceprint kept across owners cuts a new guest — 2026-12-06
+
+- The machine shut down at 21:50:06 on 12-05 and booted at 06:41 and 07:01 on 12-06; the autostart started API and
+  Visual at 07:02 with the tree of the 21:30:55 restart (no `.py` newer than it). Read on 22 gate logs 07:09-11:07.
+- D works: a voiceprint in 11 of the 15 sessions with ≥ 100 speech packets, median 11 s after the start (2-26 s;
+  12-05: 7 of 19, median ≈ 50 s); `enrol_resets` 0 everywhere. `silenced_unscored` 7 packets (one session).
+  Loud solo speech cut 41 % (1136 / 2788; 12-05: 49 %). Kept delay: `kept_confirmed` p50 7 / p90 37 ms, `kept_asd`
+  92 / 488, `separated` 1523 / 1935. TSE calls 26, none failed; AV 23 calls, p50 701 / p90 721 ms (20 with the
+  enrolment, voice check silenced 2). Worker tracebacks: begin_gate's 10 s media wait only.
+- Finding (not changed): `GateSession.set_owner` keeps the enrolment when the guest's track changes ("enrolment
+  stays"). In the 11:00 session (gate-110018-249, a group) the owner moved 249 → 250 → 251 → 252; the voiceprint
+  learnt from 249 at 6 s (ASD ≈ 1, SyncNet 5-7: a correct enrolment) then cut 250's own words: 99 packets
+  `silenced_other_voice` over 250's moving lips with SyncNet ≥ 2.5 (voice score p50 0.19), 68-100 s, the transcript
+  fragmented. No other session today shows it. With D the voiceprint forms early, so a later owner change meets it
+  more often. Owner to decide (e.g. reset the enrolment when the new owner's voice is rejected over in-sync lips, or
+  on an owner change that is not a resumed track).
+
+## GPU stack measured: AV-MossFormer2 compiled in fp16, Visual's face models on TensorRT fp16 (nothing changed) — 2026-12-06
+
+- Owner (2026-12-06): pick the stack that fits accuracy and latency and uses the GPU. Inventory: every model runs on
+  the RTX 3060; only Light-ASD (TensorRT fp32), Metric3D (fp16) and MossFormer2 (fp16 autocast) use the fast paths.
+  SCRFD-10g, the ArcFace R50 embedder (every face, every frame) and the landmark model run on the ONNX Runtime CUDA EP
+  in fp32; AV-MossFormer2 in TF32. The separated path is 74 % of today's kept-packet delay (separated p50 1.52 s:
+  overlap run + 2 joined packets, 0.48 s look-ahead, the AV call), for 12 % of kept packets.
+- AV-MossFormer2 per call, through the live separator code, 24 ViCocktail cases (scripts and results:
+  `output/gpu-stack-2026-12-06/`, git-ignored): fp32 475 ms, TF32 (live) 417 ms; CUDA graph 528 ms (no gain: the
+  forward is compute-bound); fp16 autocast fails with a device-side assert: the vendored `overlap_and_add` builds its
+  frame indices with `signal.new_tensor` (fp16 cannot hold integers above 2048), and with that fixed the FLASH
+  attention (`relu(q.k)^2` and sums over the 6000-frame sequence) overflows to NaN. fp16 with `cal_attention` in fp32
+  and the index fix: 422 ms (no gain alone). torch.compile + that fp16: paired with TF32 in one process, 355 vs 552 ms
+  (−36 %), output 64 dB SNR against fp32, SI-SDR per case unchanged (24 of 24). Compile takes 125-134 s per worker
+  start with a cold cache (`/tmp/torchinductor_metek`, lost on reboot).
+- Under a stand-in for Visual with two faces at 30 fps (CUDA EP fp32, own process): AV TF32 732 ms (live today
+  701 ms), compiled fp16 486 ms. Visual's face models on TensorRT fp16 (SCRFD 2.85 → 0.93 ms, ArcFace x2 5.26 →
+  1.38 ms, landmarks 1.76 → 1.04 ms; 57 / 41 / 47 dB against fp32; engine builds 36-66 s once): frame work p50
+  15.4 → 7.4 ms, and AV TF32 519 ms, compiled fp16 340 ms (−54 % against live).
+- Window shape (TF32, paired per case against the live 1.56 s past + 0.48 s look-ahead): look-ahead 0.24 s −0.20 dB
+  mean SI-SDR (6 better, 13 worse of 24), 0.24 s less wait; past 0.76 s −1.49 dB (rejected); both −1.55 dB.
+  MossFormer2 (fallback, 14 of 76 calls since 12-05 18:05) 186 ms per network call.
+- Proposed to the owner, not built: compiled fp16 AV (fallback to TF32 while compiling; the inductor cache under
+  `.runtime/`), Visual's SCRFD / ArcFace / landmarks on TensorRT fp16 with the engine cache under `.runtime/`;
+  optionally look-ahead 0.24 s. Expected separated delay ≈ 1.2 s (≈ 1.0 s with the shorter look-ahead) from 1.5 s.
+- Owner (2026-12-06): build both GPU changes; keep MossFormer2 (goal: separation accuracy and low latency without
+  cutting the guest's words). Built tests-first, not live:
+  - AV: `overlap_and_add` indices int64 on the signal's device; FLASH `cal_attention` in fp32 under autocast (a no-op
+    in fp32); `CompiledModel` in `av_mossformer2_separator.py`: TF32 serves at once, a deep copy is compiled in fp16
+    on its own thread and swaps in only when finite and ≥ 30 dB from TF32 on a fixed window (measured 68 dB); a
+    failed build or call leaves TF32 for good. `TREND_AV_COMPILE=0` keeps TF32; the inductor cache is
+    `.runtime/torchinductor` (39 s warm), 4 compile processes. Real-weights test on a ViCocktail window: agrees
+    (> 30 dB) and is faster, paired.
+  - Visual: `infrastructure/trt_session.py`; SCRFD, the embedder (batches of at most 8) and the landmark model on
+    TensorRT fp16 with engines under `.runtime/models/face_trt16/<model>/` (built once, 178 s, already built), the
+    CUDA EP when TensorRT cannot; `TREND_FACE_TENSORRT=0` keeps the CUDA EP. On 500 LFW images against fp32:
+    every face found by both, box IoU ≥ 0.983, landmarks ≤ 1.73 px, embedding cosine median 0.99989 (min 0.971),
+    0 of 300 pair decisions flipped at the resume threshold 0.45, lip opening diff median 0.004.
+  - Tests: Audio infrastructure 80 passed (CPU), Audio suite 366 passed (1 known: test_speaker_console needs
+    pytest-asyncio); gate and worker files 257 passed; Visual 535 passed (13 known: test_ports, test_mission_control).
+    Independent review next, then the owner's word to restart the API and Visual.
+- Review (subagent, read-only, CPU): no Critical; Visual on TensorRT ready as is. AV: (1) TF32 is set after the
+  separator starts its build thread, and dynamo restores the matmul precision when its trace ends (TF32 may end up
+  off); (2) the build holds the GIL, so TF32 calls during it may pass the 0.9 s timeout. Measured on the GPU (no
+  guest) for (2): not slow but a deadlock. With eager AV calls on one thread and the compiled build on another, both
+  hung for 3 min (`output/gpu-stack-2026-12-06/gil_during_build_hang.log`): the build thread inside dynamo's fake
+  tensor tracing, the caller in `autocast.__exit__` -> `clear_autocast_cache()` (a lock taken in the opposite order
+  to the GIL). MossFormer2 (fp16 autocast) and TitaNet (NeMo's preprocessor) also enter and leave autocast on other
+  threads, so a background build in the worker can freeze it. Not deployable as built; options to the owner.
+- Owner (2026-12-06): Visual on TensorRT, and AV compiled while the worker loads. Rebuilt tests-first: the separator
+  builds its compiled copy right after its warm-up, inside the worker's load (no other thread uses torch yet; about
+  40 s more before the voice is ready with the warm cache); at run time `torch.compiler.set_stance("fail_on_recompile")`
+  wraps every compiled call, so another shape or state raises and TF32 serves for good (GPU test: a 2 s window is
+  answered by TF32, state failed); a non-finite compiled answer is replaced by TF32's, three in a row end it. Review
+  fixes: TF32 is set before the separator is built (and reset when AV fails); AV is refused without CUDA (MossFormer2
+  serves); vendored changes recorded in `av_mossformer2/SOURCE.md`; non-square SCRFD profile and embedder warning
+  tests. 60 s with the live thread layout (AV then MossFormer2 on one thread, an autocast-off STFT loop on another):
+  no hang, no error, 127 AV+MossFormer2 pairs against 98 on TF32 (`output/gpu-stack-2026-12-06/runtime_threads.py`).
+  Re-review: ready, no Critical or Important; `fail_on_recompile` confirmed for shape, TF32, autocast cache, threads
+  and grad mode. The two-thread error is `rotary_embedding_torch`'s shared `autocast` object (AV and MossFormer2 stay
+  on the one TSE thread). With the real TitaNet on the second thread: 60 s, no hang, no error (104 pairs, 914 embeds).
+  Counter-reset test added.
+- Visual restarted 16:23:30 and the API 16:23:34 on the owner's word, no guest present (the API restart also loaded
+  another session's kiosk.py, service.py, mcp_server.py and menu_matching.py changes, which the owner accepted).
+  Visual: SCRFD and the landmark model on TensorRT, no embedder warning, Light-ASD TensorRT. Worker: "AV-MossFormer2
+  compiled fp16 serves (built in 39 s, 68 dB from TF32)", the TSE warm-up AV call 256 ms (483-582 ms TF32 before),
+  health ok, POS connected. Live. Not committed. Next: AV run ms and separated delay in the first sessions.
+
+## Voice gate: a reject heard before the guest's lips waits, 5 ms fades, the monitor on headphones only (built, not live) — 2026-12-07
+
+- Context: Visual captures at 864x480 MJPG 30 fps (fx=fy=500, cx=432), live since the 12-06 20:39 Visual restart.
+  ASD capture is on since 10:05 (`VISION_ASD_CAPTURE_DIR=.runtime/asd-capture` in `.runtime/kiosk.env`, ~50 MB per
+  minute of session, guests' faces and voices): remove the line, restart Visual and delete the npz after the tests.
+- Owner test alone: the target-audio monitor sounded cut and unclear. `TargetAudioMonitor` played on the default sink,
+  the kiosk speaker (`TREND_TARGET_AUDIO_SINK` unset): the guest heard their own voice 0.1-0.9 s late while talking.
+  Mission Control's "Listen to target audio" uses the same `pacat`; muting the kiosk tab muted only Trend.
+- Captures (face sheets, audio) showed two gate defects. (1) Onset cut: a voice score's 1 s window heard mostly the
+  sound before the guest's lips moved (10:08:54: voice 0.24, window over a still face; 10:11:53: voice 0.195, 2 of 13
+  packets with moving lips); its reject dropped 0.3-0.4 s of the guest at ASD 0.86-0.999 (4 of 70 utterances).
+  (2) Hard switches: in the 10:07 session 10 of 16 accept/silence switches happened while loud, 9 where the gate
+  opened. The audio silenced over a still face was 15 dB quieter, voice 0.22 against 0.58 (not checked by ear).
+- Built tests-first, not live:
+  - `voice_gate.py`: `Signals.voice_lips`, the share of the score's window heard over moving lips (ASD above
+    `asd_reject`). `_reject_off_lips`: a reject with `voice_lips` under 0.5 (`VOICE_LIPS_MIN`) on a packet whose lips
+    move, Trend silent, nobody else talking, the guest visible, neither drops the onset nor lets ASD release it; the
+    onset waits for the next score, up to 5 packets past the hold limit (`OFF_LIPS_WAIT_PACKETS`); still unanswered,
+    the reject counts and the onset is dropped. A released packet whose lips move is not cut by such a reject. A reject
+    heard over moving lips still drops (the companion over the guest's lips, 12-05). Releasing at the hold limit
+    instead leaked 0.8 s in a synthetic case (a companion talking on while the guest's lips begin to move: every score
+    a reject, its share over moving lips growing); waiting leaks nothing there and recovers the same packets.
+  - `gate_session.py`: computes `voice_lips` over the score's window (the 13 packets `voice_silent_face` uses) and
+    logs it in the decision records.
+  - `gate_fade.py` (new, pure Python): `EdgeFader` fades a kept packet in over 5 ms after silence or a gap, and lets
+    the real audio fade out over the first 5 ms of a silence packet right after kept audio; packets stay 2560 bytes.
+    `GateSession._forward` hands the same bytes to the native voice and to the monitor.
+  - `gate_console.py`: `TargetAudioMonitor` refuses to play without `TREND_TARGET_AUDIO_SINK` (`NO_HEADPHONES`);
+    Mission Control shows that note (EN/VI). The console JS was checked for syntax only: its node test points to old
+    paths and jsdom is not installed.
+- Replay of 17 logs (all of 12-07 and 12-06 `gate-190851-23`), old core against new, `voice_lips` rebuilt from the
+  logged rows: 14 packets kept in four onsets (10:08:54, 10:11:53, 09:44:46, 09:00:08), none newly cut. 4 still-face
+  packets (10:11:53.39-.63, 0.32 s) now leave with the onset under the onset ASD lag rule. 09:43:47 (a barge-in over
+  Trend) stays cut by rule 1. Variants compared: release at the hold limit 14 kept / 0.8 s synthetic leak; strict
+  (no wait) 11 / 0; wait 5 packets (built) 14 / 0.
+- Tests: core 148, session 65, console 10, fade 8 passed; root suite 1691 passed with the known 4 failures and 13
+  collection errors. Five session tests that compared forwarded bytes now expect the 5 ms fade-in (two of them are
+  another session's uncommitted tests).
+- Next: the owner's word to restart the API (the av_worker loads the code and the env on spawn). The monitor plays
+  only once `TREND_TARGET_AUDIO_SINK` names the Bluetooth earphone. Not committed.
+
+## Voice gate afternoon: an RDP laptop replaying the mic, one AEC, barge-in words begun over Trend wait for their score (AEC live, gate built, not live) — 2026-12-07
+
+- Method: the speaker's sink monitor (`alsa_output…analog-stereo.monitor`, what Trend really played) was recorded with
+  wall-clock stamps during owner tests and compared with the gate logs, the ASD captures and the API log. Words in
+  doubtful stretches were checked by feeding the captured mic, and the gate's output, to the realtime voice through an
+  isolated Codex home (owner: no offline ASR). Scratch scripts only; nothing in the repo.
+- RDP: the owner watched the kiosk over GNOME Remote Desktop (port 3390) from a laptop beside it with its sound on.
+  GRD's `AUDIO_PLAYBACK` streams read `easyeffects_source`, so the room may have heard the kiosk mic again 1.5-2.8 s
+  late. A time-shifted null made the envelope evidence not significant, so it is unproven; the owner muted it.
+  Check `ss -tnp | grep 3390` before voice tests.
+- `trend_voice` is useless as built: Trend's voiceprint is learnt from 3 s of clean TTS, the mic hears Trend after two
+  AECs, RNNoise and +12 dB: echo scored 0.03 (median) against it, against `trend_match` 0.70, so `_trend()` never fires.
+- Silero (0.5) rejects some fast syllables even at -16 dBFS ("sáu bảy tám chín", 14:17:57, VAD 0.03-0.48); such packets
+  are cut and never logged (`_decided` logs speech packets only). The playing flag stays ~0.75-0.85 s after Trend's last
+  sound (STOP_AFTER 0.4 + SPEAKER_STOP_DELAY 0.15 + PLAYBACK_TAIL 0.3) and is set ~0.1-0.17 s before it is heard.
+- One AEC (owner's pick "hai lớp AEC → just one", live 14:46 after a frontend build and an F5 on the kiosk tab):
+  Chromium `echoCancellation: false` (`frontend/src/useKioskVoice.ts`; browser test expects false). Easy Effects'
+  canceller stays first in the chain (raw mic, reference = the analog sink monitor), RNNoise, compressor and limiter
+  unchanged. Chromium's AEC3 had the signal after the compressor and muted the mic while Trend spoke (median
+  -83 dBFS). First session (14:47): the gate kept 88 % of speech while Trend was silent (46 % at 14:32 with two AECs;
+  the owner's test speech differed), the realtime heard "1, 2, …, 9" and a long barge-in whole; echo leak with lips
+  still about the same (p90 -19.5 against -20.8 dBFS). To revert: `true`, rebuild, F5.
+- Gate, first try (live 15:01-now, replaced below): a held onset with words begun over Trend waited for its voice score
+  instead of an ASD release. Live 15:04:22 still lost "thêm đi": the hold limit released it 3 packets before the score.
+- Gate, owner's four layers (Easy Effects cleans; the gate only answers "is it the current guest?" from the camera, opens
+  fast and keeps the turn whole, no per-syllable trimming, no ~1 s wait on a barge-in; ChatGPT Realtime runs the VAD,
+  the barge-in and the words; Codex the cart). Built tests-first, not live: while Trend plays rule 1 is the camera
+  alone, with or without a voiceprint: high guest ASD passes, Trend's own voice (`_trend`) and a still face do not,
+  a voice reject no longer cuts and no score is waited for (`_echo` is Trend's voice only, `_awaiting_score` and its
+  pause exemption are gone). An utterance the camera opened goes on over Trend while the lips are not still
+  (`_open_lips`: ASD >= 0.5, VAD >= 0.5, not more like Trend). A playing packet dropped unconfirmed is still logged
+  `silenced_echo`. The first try was removed (its tests too).
+- Replay of 30 logs (old core against this one, silent gaps refilled): 16.5 s newly kept, 1.1 s newly cut (single
+  80 ms packets, ASD 0.5-0.65 at an onset). TitaNet on the captures: 2.5 s the guest, 7.0 s closer to the session's
+  echo than to the guest, 7.0 s unclear. All echo-like stretches are from sessions before 14:30 (RDP still replaying):
+  14:17:22-26 (3.1 s, 0.63-0.69 to echo), 12:28:31 (1.2 s), 10:13:22, 10:15:22, 10:46:46, 12:31:27, 12:42:03. In the
+  clean sessions (14:32, 14:47, 15:03) every newly kept stretch is a guest barge-in: 14:33:19, 14:34:12, 14:50:38
+  ("Alo, 1"), 15:04:22 ("thêm đi"). Risk: echo with high ASD (Light-ASD hears the audio) now reaches the realtime
+  voice, which may cut Trend; watch "A guest turn cut Trend off" with no guest words.
+- Tests: core 151 (12 old barge-in tests rewritten to the owner's rule, 3 new); root suite 1702 passed with the known
+  4 failures and 13 collection errors (one earlier run had a fifth, uncaptured failure); session 65; frontend 313.
+- Live since the API restart at 15:23 (owner's go-ahead). Owner test 15:26-15:30: barge-ins over Trend heard whole
+  ("cho mình một trà đào nhãn", "cho mình ép dưa hấu", "Dừng lại" stopped a 40 s story at once); the 4 "A guest turn
+  cut Trend off" were all the guest's; no self-interruption during the 40 s story; 16.3 s kept over Trend, 0.2 s with
+  moving lips cut. Still cut while Trend was silent: a second "1, 2, 3" said with small lips (15:28:11, voice 0.588,
+  ASD 0.00). The other long cuts (15:27:30, 15:28:36-51) held no words the realtime voice could hear.
+- Next: small lips while Trend is silent (a fresh voice score near the guest's with ASD near 0), and keeping a released
+  turn open through short VAD dips. ASD capture still on (several GB, guests' faces and voices). Not committed.
+
+## Staff dashboard at /dashboard: built tests-first, live — 2026-12-08
+
+- Spec `docs/superpowers/specs/2026-12-04-kiosk-dashboard-design.md`, plan `…/plans/2026-12-04-kiosk-dashboard.md`.
+  `trendcoffee/dashboard.py` (read-only totals), two staff routes, `/dashboard` as a second Vite entry
+  (`frontend/src/dashboard/`). `Service.new_session` now copies paid orders into `sales_history` before the
+  30-day purge; a session whose order cannot be copied is kept. A paid payment keeps the shop's `shop_method`.
+- Tests: `tests/test_dashboard.py` 33 passed in a scratch copy with the page built (in the checkout the one
+  page test fails until the build); root suite 1744 passed with the 4 known failures and 13 collection errors;
+  frontend 330 passed. On a copy of the live database the backfill added the 11 purged paid orders (0 on a
+  second run) and three days' totals matched a plain SQL sum. Headless Chromium: gate, three tabs, a save,
+  360 px, `/` and its Settings → Kiosk popup as before.
+- Live (owner's choice): dashboard-only build (`vite build` with the `dashboard` input alone into a scratch dir,
+  then `dashboard.html` and its JS/CSS copied into `trendcoffee/static/`; `/` and its bundle untouched), pid 9545
+  stopped, API restarted with the old process's environment (pid 113078). The next full `npm run build` also
+  ships the guest page's new chunking. Backfill on the live database: 11 added, 0 on a second run. Totals then:
+  170 paid orders, 9,386,906 VND (bank 139, Xu 31), first on 2026-11-04. The 12-04 backup is kept. Not committed.
+- Go-live: every process that can call `new_session` on the live database must run the new code, not only the
+  API — a developer's `trendcoffee mcp --db .runtime/trendcoffee.db` (running 10:23 today, from `codex resume`)
+  purges without copying. It belongs to a managed Codex daemon (terminal pts/3), which may outlive
+  that window: check the process is gone. Close or restart it, and run the backfill once more just before the 12-04 backup is
+  deleted (owner's yes needed). Paid orders newer than that backup start expiring 2027-01-03 17:58 (+07).
+
+## /dashboard rebuilt on the shadcn `dashboard-01` layout, live — 2026-12-08
+
+- Owner: the first GUI was bad and must follow a template. Spec
+  `docs/superpowers/specs/2026-12-08-kiosk-dashboard-redesign-design.md`, plan of the same date.
+- Sidebar and header frame, section cards, area chart, figures only for hours/days that sold, orders table of
+  six columns with a side panel. Template components are copied into `frontend/src/dashboard/ui/`; no new npm
+  package. `dashboard.css` is the page's Tailwind entry and undoes the kiosk's 48 px touch rules with
+  `revert-layer`; `index.css`, `package.json` and `src/components/` are unchanged.
+- Checked in Chromium with made-up orders at 1280 and 390 px, light and dark: no console errors, no sideways
+  scroll, idle lock with the panel and the phone menu open, kiosk settings save.
+- The next full `npm run build` also adds the dashboard's unused utility classes to the guest CSS.
+- Independent review: no critical fault; fixed large amounts clipped in cards and tables hiding status/revenue
+  on tablets (checked 360–1280 px with up to 1.2 billion).
+- Live since about 16:10 after the owner's yes: `dashboard.html` replaced and two `dashboard-*` assets added;
+  no other static file changed, no API restart. Previous page: `.runtime/dashboard-rollback-2026-12-08/`
+  (copy it back to `trendcoffee/static/dashboard.html`). Live gate loads without console errors; the owner
+  has not yet tried it with the staff code. Not committed. The host had rebooted at 15:28.
+
+
+## Voice gate: a turn's last syllable is kept while the mouth closes (`kept_tail`); open lips before the voiceprint; debt silence logged (live 14:46) — 2026-12-08
+
+- Owner on the target-audio monitor (12:50 session, then live 13:29:34 "Dạ nho xanh trà lê"): the last
+  syllable is cut. Not the monitor: `TargetAudioMonitor`/`pacat` played every packet, also the last before a
+  gap (null-sink test). The gate cut it: on a word's held last vowel Light-ASD falls under `asd_reject`
+  while the word is loud (13:29:31.76-32.00 ASD 0.16/0.045/0.06, VAD 1.00, -21..-32 dBFS) and
+  `_decide_released` silenced it as `silenced_guest_silent`; the guest repeated "trà lê" at 13:29:41. Since
+  10:24: 4 such cuts with Trend silent; 3 of 4 barge-in ends before the voiceprint cut at ASD 0.53-0.69
+  (13:02:05, 13:06:49) because every playing packet ended the turn before `_open_lips` was checked.
+- `voice_gate.py` (owner's go-ahead, built tests-first): `TAIL_PACKETS` 4: a silent-face packet of a released
+  turn still leaves (`kept_tail`) right after kept audio while VAD >= 0.5, nobody else talks and there is no
+  voice reject; four still end the turn as before, a pause stops the tail. Before the voiceprint a barge-in the
+  camera opened goes on over Trend while `_open_lips` (the 2026-12-07 rule, as with a voiceprint). On-time
+  silence not sent while the native input still plays a late onset (`_debt`) now comes back with
+  `forward=False`, so it is logged (it was invisible to logs and replays); `gate_session._forward` still counts
+  it in `dropped`.
+- Risk: up to 0.32 s of a companion who starts right after the guest stops; a still face over Trend stays echo
+  (the 12:51:17 barge-in, ASD 0.24-0.03, is unchanged).
+- Replay of the logs since 10:24 (live core against this one): 52 packets newly kept (47 `kept_tail`, 5
+  `kept_barge_in`), none newly cut; a lower bound, the old logs lack the debt-dropped packets. Tests: core 164,
+  gate/worker suite 305 passed; ruff check clean (format left as it was: older unformatted lines).
+- Live since the API restart at 14:46 (owner's go-ahead). Not committed (shared tree). Patch and worktree:
+  `.claude/worktrees/gate-tail-grace/gate-tail-grace.patch`.
+- Mic: Generalplus gain back at 0.90 (ALSA step 28/30) and saved by WirePlumber; the owner was asked about
+  50 %. Generalplus is now the system default source.
+
+## Voice gate: a barge-in before the voiceprint keeps its 160 ms ASD ramp (live 16:00) — 2026-12-08
+
+- Owner after the 15:28 reboot test: the first word is still cut. Of 60 turn starts since the reboot, 15 lost
+  80-480 ms of loud speech before the first kept packet. Two causes: (1) Trend silent: the onset hold
+  (`HOLD_MAX_PACKETS` 6) ends one packet before Light-ASD's slow rise reaches 0.7 (15:34:41 ASD 0.10 ->
+  0.56, then 0.91), so the first word is dropped `silenced_unconfirmed`; (2) a barge-in before the voiceprint:
+  every playing packet needed high ASD at once, so the ramp was echo (15:39:38 "cho", ASD 0.36/0.62).
+- Owner picked (2) only. `voice_gate.py`: before the voiceprint, up to `ASD_LAG_PACKETS` (2, 160 ms) playing
+  packets with VAD >= 0.5 wait (`_ramp`) and leave as `kept_barge_in` with the next high-ASD packet over Trend,
+  otherwise as `silenced_echo` (as `_barge_in_passes` with a voiceprint): no ramp over a pause, none before a
+  reply once Trend is silent (15:37:23 stays cut), an owner change silences it. Still-face echo is now decided
+  160 ms later (two older tests changed accordingly).
+- Tests: 5 new (3 red then green, 2 guards), core 169, gate/worker suite 310 passed, ruff clean. Replay of the
+  logs since 10:24: 15 packets newly kept (1.2 s), none newly cut. Risk: up to 160 ms of Trend's echo right
+  before the guest's first word, as already accepted with a voiceprint.
+- (1) is not built (owner did not pick it). Live since the API restart at 16:00 (owner's go-ahead). Not
+  committed; patch `.claude/worktrees/gate-tail-grace/gate-asd-ramp.patch`.
+- Mic: the owner lowered the Generalplus gain to 0.73 (ALSA step 24/30) at 15:33.
+
+## /dashboard: Vietnamese / English switch, live — 2026-12-08
+
+- Owner asked for an en/vi mode. Switch on the staff-code screen and at the foot of the menu
+  (`dashboard/LanguageSwitch.tsx`, `dashboard/language.tsx`). The choice is kept under
+  `trendcoffee.dashboard.language`, apart from the guest kiosk's; with none chosen the page follows the kiosk.
+- English wording for staff: "Orders", "Payment", "Order at …", singular "1 order"; menu and close-button names
+  translated. Product names, options and notes stay as the shop writes them.
+- Frontend 347 tests, typecheck pass; Chromium at 1280/768/390/360 px with made-up orders: no Vietnamese
+  interface text left in English (including a wrong code, a cleared or impossible date range and saving the
+  Kiosk form), choice survives a reload, kiosk key not written; earlier layout checks pass.
+- Live since 16:49 after the owner's yes: `dashboard.html` replaced, two `dashboard-*` assets added, no other
+  static file changed, no restart. The page before it: `.runtime/dashboard-rollback-2026-12-08-redesign/`.
+  Live login screen switches to English without console errors. Not committed.
+
+## Gift on the receipt ("100% trúng quà trên bill"): built in the lab, not live — 2026-12-09
+
+- Spec `docs/superpowers/specs/2026-12-09-kiosk-receipt-gift-design.md`, plan of the same date. Built tests-first, in
+  five tasks with a review each. `trendcoffee/receipt_gift.py` picks the gift by `total_vnd` (≥ 200,000 đ a cup,
+  ≥ 100,000 đ a keychain, else the sentence `Quà Trend AI 1 voucher 15% cho đơn.`); `MerchantClient.gift_items` reads
+  the staff menu (3 s per httpx phase, not a total; cached 60 s); `create` adds a 0 đ line or the sentence and `validate` accepts the order with or
+  without the line; `Service` chooses and saves `order["gift"]` before the POST, falls back to the sentence on a
+  missing item, a failed menu read or a refused create (one resend), and turns the hidden voucher off while the
+  campaign is on. Codex does not see `gift` (stripped in `kiosk.py` `codex_result`); the guest page shows it after
+  payment in a pop-up (`GiftReveal`, `giftReveal.ts`, `gift-reveal.css`, WebP art in `frontend/public/gift/`).
+  Off unless `TREND_GIFTS=1`; "unchanged when off" rests on reading the code plus the existing payload pins
+  (`test_merchant.py` orderItems and the description literal, `test_receipt_gift.py` campaign-off test), not on a
+  live comparison.
+- Live check 2026-12-09 11:54 (owner's yes): two staff-route POS orders (1 × Khúc Bạch + a gift item, "TEST AI KIOSK -
+  XOA NGAY"), read back and deleted unpaid, both then "Order not found". The POS accepts a 0 đ gift line as its own
+  `orderItems` line (cup: subtotal 7,000 unchanged) and still honours the hidden voucher with it (keychain: 6,300 of
+  7,000; the voucher's uses back at 928 after the delete). Details: spec, "Verification".
+- Tests: `tests/test_receipt_gift.py` 43 new; full suite 1807 passed, 9 skipped, 4 failed, 13 errors (the four are the
+  known ones: expired public bundle in `test_api.py` / `test_runtime.py`, outdated greeting in
+  `test_kiosk_runtime.py` / `test_speaker.py`; the errors are the avatar/ditto collection errors). Frontend 13 new
+  tests, 363 passed; lint only its known `VoucherScanDialog.tsx` warning. `ruff check` clean; `ruff format --check`
+  lists `kiosk.py` (two older spots), `voice_gate.py`, `tests/test_voice_gate.py`, not this feature's lines.
+  `format:check` and `typecheck` fail only in other sessions' files.
+- Not live, not committed. To ship the pop-up: a full `npm run build`, which replaces the guest page (ask first). The
+  three source PNGs in `frontend/public/` (`Festive Red and White Gift Box.png`, `Open Gift Box Celebration.png`,
+  `ChatGPT Image Dec 9, 2026, 11_39_34 AM.png`) are copied into `trendcoffee/static` by the next build unless moved or
+  deleted first. Look once at the ticket text on the real kiosk (tight at the right edge for "Móc khóa TrendAI"; no
+  browser was available).
+- **Owner gates before `TREND_GIFTS=1` in `.runtime/kiosk.env` and an API restart (ask first); setting the flag alone
+  is not enough:**
+  - (a) The paid path of a POS order with a gift line was never run live (the 11:54 check created and deleted unpaid
+    orders). Take one real gift order of 100,000 đ or more through VietQR payment (and Xu if offered); check that the
+    printed invoice shows the gift line at 0 đ and how it appears on the chef ticket. At minimum initiate a QR on a gift
+    order and delete it unpaid. If `/payment/initiate` refuses after the create there is no fallback: the POS order
+    exists, `service.py` gives `review_required` and no QR.
+  - (b) The shop's 15 % voucher must exist BEFORE the first card is handed out with it: percent type, NO cap (the kiosk's
+    `payable` accepts only the exact percentage, so a capped voucher gives `merchant_order_mismatch` / `review_required`,
+    no QR and a use consumed; spec part 2 is not built), every drink variant listed, both payment methods, uses and
+    dates set.
+  - (c) One timed read-only `gift_items()` on the live POS (answer size, pagination, latency); the kiosk logs the step in
+    the "Merchant checkout … took" line as "gift menu X.XX", and the gift kind as "gift cup|keychain|voucher" (with
+    "(create_refused)" after a resend), so an always-voucher fallback is visible.
+  - (d) Tell staff that the hidden voucher is suspended while the campaign is on (Settings → Kiosk still shows it as in
+    use).
+  - (e) The best-seller badge can be taken by the gift products if they enter the branch's weekly top 5
+    (`_rank_best_sellers` ranks all POS products). Owner decision; not changed.
+- Deferred: the capped 15 % voucher (spec part 2, after the shop creates it and its record is read);
+  `campaign_on()` read twice per order (only differs at midnight of a dated campaign); a failed menu read is not
+  cached (up to 3 s per order if the POS is slow); `mcp_server.py` still returns `gift` to MCP clients.
+
+Superseded by the campaigns entry below: the gift is now chosen from a campaign, `TREND_GIFTS*` is retired.
+
+## Reward / Marketing campaigns on the dashboard: built in the lab, not live (one side effect in the live database) — 2026-12-09
+
+- **Nothing is committed** (no commit, nothing staged; shared dirty tree on `feat/kiosk-loyalty-qr`) and the feature is
+  not live: no restart, no build, no live POS call. **One side effect did reach the live database** (final review I-1):
+  the hourly `trendcoffee-menu-sync` timer runs `python -m trendcoffee sync-public`, which builds `Service()`, whose
+  `__init__` calls `Campaigns.seed()`. So the 3 campaign tables (`campaigns`, `campaign_stock`, `campaign_log`), the
+  one-live index and one seeded DRAFT ("ORDER TREND AI – 100% TRÚNG QUÀ", campaign `f05edead3303`, log line `seeded`)
+  exist in the live database since 2026-12-09 15:00 shop time, with no owner yes. Harmless (a draft only; nothing runs
+  until Chạy, and the old code ignores the tables); the live draft was left alone. The timers `trendcoffee-menu-sync`
+  and `trendcoffee-menu-knowledge` run whatever code is on disk, so any uncommitted schema or seed change reaches the live
+  database within the hour. `seed()` now also skips when `campaign_log` holds a `seeded` line, so a deleted seed draft
+  does not come back. Spec `docs/superpowers/specs/2026-12-09-kiosk-reward-campaigns-design.md`
+  (approved and played back by the owner 2026-12-09), built tests-first in seven tasks with a review each and fix
+  rounds for Tasks 4, 5 and 7; this entry is Task 8. Workflow and rules: `docs/workflows/merchant-checkout.md`
+  "Reward campaigns (receipt gift)".
+- **What was built.** Managers create, edit, run, pause, end and copy campaigns in `/dashboard` → Reward / Marketing
+  (`RewardView.tsx`, `CampaignSheet.tsx`, `CampaignForm.tsx`, `CampaignHistory.tsx`, `campaigns.ts`: list, right-side
+  sheet with Cài đặt / Báo cáo / Nhật ký, confirm dialog with the go-live gates before Chạy). One campaign at a time
+  (a partial unique index in SQLite). Tiers by order total reward a 0 đ POS gift item or a voucher X %, with stock per
+  gift item counted when the order is paid, and a fallback voucher. `trendcoffee/campaigns.py` (pure rules),
+  `campaign_store.py` (`Campaigns`; tables `campaigns`, `campaign_stock`, `campaign_log` added to `store.py`, no
+  existing table changed), `Service._choose_gift` (replaces `campaign_on`/`choose_gift`; `receipt_gift.py` keeps only
+  `gift_menu`, `voucher_sentence`, `gift_note`), `MerchantClient.gift_menu_items`, `dashboard.campaign_report` and
+  `sales_record` keeping `gift`, nine staff routes in `api.py`, the hidden voucher off exactly when the saved order has
+  a gift (`gift_campaign` in Settings → Kiosk), and the guest pop-up reading `item | voucher` + percent
+  (`giftReveal.ts`). The saved gift is self-contained, so an edit never changes a placed order. `TREND_GIFTS`,
+  `TREND_GIFTS_FROM/UNTIL`, `TREND_GIFT_*_PRODUCT` are retired (one warning logged at start if set); the owner's master
+  switch is `TREND_CAMPAIGNS=1` (exactly `1`): without it Chạy is refused (`campaigns_disabled`) and nothing is given.
+  The first `Service()` on an empty database (live: the menu-sync timer, 2026-12-09 15:00) seeds one draft (voucher
+  15 % / Móc khóa 100,000 đ / Ly 200,000 đ, fallback 15 %), once: a `seeded` log line stops it returning after a
+  delete; nothing runs until Chạy.
+- **Tests (2026-12-09, Task 8 run).** Backend full run: **1908 passed, 9 skipped, 7 failed, 13 errors** (146 s). All 7
+  failures and the 13 errors are outside this feature (each re-run once, same result): the four in CLAUDE.md
+  (`test_api::test_real_faq_routing_…`, `test_runtime::test_actual_public_bundle_import`,
+  `test_kiosk_runtime::test_greeting_waits_…`, `test_speaker::test_webrtc_speaker_…`), three av-worker/TSE model-load
+  tests of another session (`test_av_worker_ready` ×2, `test_av_worker_tse::test_an_av_load_failure_keeps_mossformer2`:
+  an extra "CAM++ … failed to load" warning from the local models), and the 13 avatar/ditto collection errors. None of
+  them mentions campaign, gift, receipt or dashboard. Feature files: `test_campaigns.py` 23, `test_campaign_store.py`
+  15, `test_campaign_api.py` 34, `test_receipt_gift.py` 61 (rewritten for campaigns), plus `test_dashboard.py` 33 and
+  `test_hidden_voucher_setting.py` 30; those six files together 196 passed. `ruff check trendcoffee tests` clean;
+  `ruff format --check` lists `kiosk.py`, `voice_gate.py`, `tests/test_voice_gate.py` (other sessions' spots, as
+  before), nothing of this feature. Frontend: **60 files, 407 passed** (was 363 before the campaigns); lint only the
+  known `VoucherScanDialog.tsx` warning; `typecheck` 12 errors and `format:check` 5 files, all in other sessions'
+  files (node types in five `*.test.ts(x)`, `member-loyalty.css`, `PaymentQr*`, `QrScanDialog.tsx`,
+  `voiceCapture.test.ts`), none in `dashboard/`, `giftReveal*`, `hiddenVoucher*`, `api.ts` or `translations.ts` lines of
+  this work.
+- **Rulings made during the build** (ledger `.superpowers/sdd/2026-12-09-kiosk-reward-campaigns/progress.md`):
+  - No commits; in place, snapshot diffs per task (same as the receipt-gift run); cost if wrong: the owner commits by hand.
+  - Models: Tasks 1, 3, 5, 6, 7 sonnet; Tasks 2, 4 opus (database state machine, order/payment path); reviewers sonnet,
+    opus for Tasks 2, 4, 7.
+  - Pre-flight: Task 3 must not break the service before Task 4, so it ADDED `MerchantClient.gift_menu_items()`
+    (product-keyed, None when unreadable) and left the old names; Task 4 switched to it and deleted them. The final name
+    is `gift_menu_items` (the plan text says `gift_items`).
+  - Pre-flight: import cycle: `campaigns.py` / `campaign_store.py` import `.service` at module level; `service.py`
+    imports them lazily, like it does `merchant`.
+  - Pre-flight: Task 4's file list also includes `hidden_voucher.py` and the `api.py` wiring of `campaign_running`;
+    Task 5 adds the routes.
+  - Task 1 carry: callers pass an aware `now`; stored data may be corrupt, so `Campaigns.running()` and `_choose_gift`
+    treat an error from `in_schedule`/`pick_tier`/`choose` as "no campaign" and log once.
+  - Task 4 review: a campaign order whose gift line the POS refused, with no fallback voucher, is resent with no gift and
+    no hidden voucher (option b; the spec says so in two places). Reason: the resend must not change a discount or
+    points already saved on the order, and applying the hidden voucher mid-flow re-runs the points clamp on the live
+    path for a rare case. Cost if wrong: that guest pays list price, not a silent 10 % off. A test pins it.
+  - Task 4 departure kept: `refund_pending` → `paid` is not counted again (`_first_paid` is the one rule for both
+    writers, `_save_order` and `staff_update`).
+- **Parked minors worth knowing.**
+  - Stock: `set_stock` with a huge integer gives an `OverflowError` 500 (cap it, return 400 `campaign_reward`); `start`'s
+    UPDATE does not also match `updated_at`, so a save during the POS read could activate an unchecked item; the
+    `IntegrityError` → `campaign_conflict` mapping and a raising `gift_items` have no test; delete writes no log line
+    (the seeded draft no longer returns after a delete: fixed in the final wave, tests added).
+  - Stock editor: a saved overshoot (negative) shown as "-2" sends -1 when only the box is toggled (a rare spurious
+    refusal); the log reuses button words in English ("Run", "Resume") instead of past tense; a dead `label` field in
+    `actionsFor`.
+  - `GET /api/staff/campaigns` scans all orders once per campaign for `given` (fine for a handful); a kept
+    `sales_history` row with a malformed shape other than `created_at` (for example no `total_vnd`) could still fail
+    aggregation (hand-damaged rows only); a gift item missing from a readable POS menu has no marker in the editor; a
+    null POS name makes the slug the reward name; half-typed date/time inputs mean no end / all day; the hint "Trừ khi
+    đơn đã trả." reads oddly; a stale notice stays; the `active` fallback badge when `shown_state` raises.
+  - Every `Service()` (CLI subcommands, the timers, eval scripts that open a copy of the database) creates the tables
+    and seeds once into an empty database, taking a write lock (the live database got this on 2026-12-09 15:00); `list_orders` rows carry `gift` null or absent; `mcp_server.py` still returns `gift` to MCP clients.
+  - The old `Voucher 15%` translation key is dead; no component test for the percent/English ticket path; the spec still
+    names `MerchantClient.gift_items` in its "Choosing the gift" bullet (the code has `gift_menu_items`).
+- **Not done; the owner must decide or do** (nothing here happens by itself):
+  0. The live database already holds the 3 tables, the index and the seeded draft (see the first bullet); nothing to
+     do, nothing to undo (a draft only).
+  1. `TREND_CAMPAIGNS=1` in `.runtime/kiosk.env` and an API restart (ask first, tell the owner before restarting;
+     `find trendcoffee Audio/src Visual -name '*.py' -newermt '<last start>'` must list only your files: this work
+     touches `service.py`, `merchant.py`, `api.py`, `store.py`, `dashboard.py`, `hidden_voucher.py` which other sessions
+     also edit). Until then the live kiosk gives no gift (`.runtime/kiosk.env` sets none of `TREND_GIFTS*` /
+     `TREND_CAMPAIGNS`) and the page shows the switch-off sentence.
+  2. Ship the dashboard with the dashboard-only build (CLAUDE.md dashboard bullet: `build.mjs` to a scratch folder, then
+     after the owner's yes back up the live `dashboard.html` to `.runtime/dashboard-rollback-<name>/`, `cp -n` the
+     assets, `cp` the page). Keep the 12-04 sales backup.
+  3. The full `npm run build` for the guest pop-up AND the Settings → Kiosk line (it replaces the guest page; owner's
+     yes). The shipped bundle (built from HEAD) has no text for the problem `gift_campaign`, so until then staff see a
+     blank status line in Settings → Kiosk while a campaign runs, and guests see no on-screen reveal (the gift still
+     prints on the POS ticket). Tell staff verbally, or ship the full build before the first Chạy: the owner's call. The three source PNGs in
+     `frontend/public/` are copied into `trendcoffee/static` by the next build unless moved or deleted first.
+  4. A browser check of the Sheet, Dialog, Select and Tabs portals: only `renderToString` of the pure parts and the form
+     was tested; no dev server or build was run, so the whole page has not been seen in a browser (and the ticket text
+     is still unseen on the real kiosk).
+  5. The receipt-gift go-live gates, now before the first Chạy (the confirm dialog lists (a) and (b)): (a) one real paid
+     gift order through VietQR (and Xu), invoice and chef ticket checked; (b) the voucher(s) the shop must create first
+     (percent type, NO cap, every drink variant, both payment methods, uses and dates: the 15 % one for the seeded
+     draft, and any other percent a manager types); (c) one timed read-only `gift_menu_items()` on the live POS (it
+     times ONE read: time it on the live POS before the first Chạy, see the staff-menu note below); (d)
+     tell staff the hidden voucher is suspended while a campaign runs (the Settings line needs the full build, item 3); (e) the best-seller badge decision
+     (`_rank_best_sellers` ranks gift products too).
+  6. The capped-voucher part 2 (spec of the receipt gift), still not built: `payable` accepts only an exact percentage.
+  7. Whether an expired `active` campaign should be archived automatically (today it holds the one slot until a manager
+     presses Kết thúc; the dashboard now labels it "Hết hạn" and the conflict message names it).
+  8. Go-live notes (full text in `docs/workflows/merchant-checkout.md` "Reward campaigns"):
+     (a) rolling back with gift orders in flight is unsafe: old code's `validate` requires the exact expected description,
+     so after a restart on old code an unpaid or not-yet-printed gift order fails with `merchant_order_mismatch`; first
+     press Tạm dừng/Kết thúc (or remove `TREND_CAMPAIGNS` and restart), wait until no unpaid gift order and no waiting
+     print job remain, then roll back (old code reading the new tables is safe).
+     (b) Ship order: the dashboard build before the API restart only shows an error; the API restart before the dashboard
+     build leaves managers unable to press Chạy (safe); the pop-up and the Settings line need the full guest build.
+     (c) An expired `active` campaign keeps the one-live slot until a manager presses Kết thúc.
+     (d) A refunded gift order keeps its stock count but leaves the report and `given` (the report counts
+     `payment_status == "paid"`), so "còn N" can fall one more than "đã tặng" explains.
+     (e) Each item-tier checkout adds one staff-menu read (cached 60 s; failures not cached): while the staff menu is
+     slow but `POST /orders` works, a checkout of 100,000 đ or more can wait up to 3 s (`GIFT_MENU_TIMEOUT`) before the
+     fallback voucher; gate (c) times one read only.

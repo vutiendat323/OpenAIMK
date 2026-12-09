@@ -56,7 +56,7 @@ Khách có tài khoản Trend, được kiosk nhận ra bằng số điện tho�
 _Tránh_: Khách quen, khách đã nhận diện khuôn mặt
 
 **Điểm tích lũy**:
-Điểm của thành viên, cộng 5 % giá trị đơn khi đơn được thanh toán; 1 điểm trừ 1 đ khi khách chọn dùng điểm trước khi có mã QR.
+Điểm của thành viên, cộng 5 % giá trị đơn khi đơn được thanh toán; 1 điểm trừ 1 đ. Kiosk mặc định dùng hết điểm cho đơn và báo trước khi đặt, không hỏi; khách có thể từ chối trước khi có mã QR.
 _Tránh_: Xu, voucher
 
 **Xu**:
@@ -71,8 +71,12 @@ _Tránh_: Mã QR thanh toán, thẻ thành viên
 Mã QR trong app Trend (màn "Thanh toán bằng Xu") mà khách đưa trước camera để kiosk trừ Xu cho đơn của chính thành viên đó; khác với Mã QR thanh toán do quán tạo.
 _Tránh_: Mã QR thanh toán, mã QR xu của quán
 
+**Mã QR voucher**:
+Mã QR in trên phiếu giảm giá hoặc trên màn hình, chứa mã định danh của một voucher; kiosk chỉ đọc nó khi khách mở hộp "Quét mã QR voucher".
+_Tránh_: Mã QR thanh toán, Mã QR định danh
+
 **Voucher**:
-Mã giảm giá do quán tạo trên POS, giảm một phần trăm giá trị đơn; một đơn có một voucher; voucher yêu cầu xác minh chỉ dùng cho đơn của thành viên.
+Mã giảm giá do quán tạo trên POS, giảm một phần trăm giá trị đơn; một đơn có một voucher; voucher yêu cầu xác minh chỉ dùng cho đơn của thành viên; voucher không yêu cầu xác minh dùng được cho mọi khách.
 _Tránh_: Điểm tích lũy, Xu
 
 ## Nhân viên ảo

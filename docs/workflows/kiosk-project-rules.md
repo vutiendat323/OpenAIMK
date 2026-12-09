@@ -29,7 +29,7 @@ and test counts describe their recorded runs, not current runtime state.
   (user decision) the kiosk uses the Pet only: it is the default character, and the 3D avatar's
   service (port 8010, ~3.8 GB GPU) no longer starts with `scripts/kiosk.py start` (autostart,
   Kiosk Manager "all"); it starts only by name (`--service avatar`).
-  Pet uses browser Three.js, bypasses AvatarPlayer and `/api/avatar`, and keeps native voice/Fusion.
+  Pet uses browser Wobnimo (WebGL2), bypasses AvatarPlayer and `/api/avatar`, and keeps native voice/Fusion.
   It does not restore the cancelled 2D model path.
 
 ## Behavior to preserve
@@ -63,7 +63,7 @@ and test counts describe their recorded runs, not current runtime state.
   guest apply to the next guest. Maple defaults only when no browser preference exists.
 - Voice assets: `frontend/public/voice/` → build → `trendcoffee/static/voice/`.
   Read the consistency evaluation before preparing clips; context recovery needs no render.
-- Baseline: `gpt-6-luna`, medium reasoning (user decision 2026-11-12; upgraded from low), Fast/priority disabled (user decision 2026-11-03). The user authorized model/
+- Baseline: `gpt-6-luna`, medium reasoning (user decision 2026-11-12; low tried on 2026-12-03), Fast/priority disabled (user decision 2026-11-03). The user authorized model/
   configuration trials for latency on 2026-10-24; see `docs/evals/native-input-latency.md`.
   Preserve AV Fusion speaker ownership and validate a replacement before deploying it.
 - Greeting requires a fresh microphone packet, visual worker readiness and a ready
@@ -138,10 +138,20 @@ and test counts describe their recorded runs, not current runtime state.
   `scripts/kiosk.py stop --service api` and `start --service api`. Never restart while `session_active` is true
   (`curl -s http://127.0.0.1:8080/api/kiosk/status`). `TREND_VOICE_GATE_CAPTURE` stays off while real guests are served.
   Separator recovery (gate mode): if `av-worker.log` shows `gate separator: MossFormer2 ... failed to load` or the
-  separator misbehaves, set `TREND_TSE=bsrnn` in `.runtime/kiosk.env`, then restart the API as above.
+  separator misbehaves, set `TREND_TSE=bsrnn` in `.runtime/kiosk.env`, then restart the API as above. If it shows
+  `gate separator: AV-MossFormer2 from ... failed to load`, MossFormer2 already serves without lips; to leave AV off set
+  `TREND_TSE=mossformer2` (2026-12-04, live after restart).
   Light-ASD runs on TensorRT fp32 (2026-11-21, 3.5 ms against 8.6 ms per window; engine cache
   `.runtime/models/light_asd_trt/`). A TensorRT load failure falls back to the CUDA EP by itself; to force
   the CUDA EP, set `TREND_ASD_TENSORRT=0` in `.runtime/kiosk.env`, then stop and start `--service visual`.
+  SCRFD, the face embedder and the landmark model run on TensorRT fp16 (2026-12-06, engines
+  `.runtime/models/face_trt16/`); `TREND_FACE_TENSORRT=0` keeps the CUDA EP (restart `--service visual`). After
+  replacing one of those ONNX files under the same name, delete its engine directory (the cache is not keyed by weights).
+  AV-MossFormer2 is compiled in fp16 while the worker loads (2026-12-06; ~40 s more before the voice is ready, ~2 min
+  with a cold `.runtime/torchinductor`), never in the background (it deadlocked) and never again at run time;
+  `TREND_AV_COMPILE=0` keeps TF32 (restart the API). AV and MossFormer2 must stay on the one TSE thread: `rotary_embedding_torch`
+  shares one `autocast(enabled=False)` object between threads, so two at once leak autocast state into each other
+  (2026-12-06: "Float but found Half", then a cuDNN error); dynamo's stance is process-wide too.
 - User decisions (2026-11-11): never make the guest repeat on overlap; keep Visual/ASD/TitaNet, no Sortformer, no
   AV-SepFormer for now. Rule 2 (every utterance held until confirmed) stays, with a shorter hold (below).
 - Tests: `.venv/bin/python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --ignore-glob='tests/*_browser.py'`;
@@ -158,14 +168,42 @@ and test counts describe their recorded runs, not current runtime state.
   lip-sync veto and ASD distrust; gone reasons: `silenced_lip_sync`, `silenced_preroll_limit`, `silenced_uncertain`.
 - SyncNet leaves the per-packet decisions: short windows failed (0.6 s ±4 rejects 16 % of moving-lip negatives, 0.8 s 49 %;
   `output/voice-gate-sync-2026-11-11/result-window-2026-11-16.txt`). It is scored only for enrolment (`may_enroll`: 1.52 s,
-  ≥ 2.5); the decision log's `guest_sync` is that enrolment score. Off: `TREND_LIP_SYNC=0`. SyncNet still runs in Visual
+  ≥ 2.5; since 2026-12-05 a packet without a score because Vision's fresh window was mostly pause, `sync_short_phrase`,
+  enrols on ASD; a low score, a stale or failed read, or a window over audio the session never heard blocks); the decision log's
+  `guest_sync` is that enrolment score. Off: `TREND_LIP_SYNC=0`. SyncNet still runs in Visual
   for enrolment with weights `.runtime/models/syncnet_v2.model` (licence of the weights unstated, accepted by the user
   2026-11-11); the voice reject threshold `voice_reject` stays 0.25.
+- Onset ASD lag (owner decisions 2026-11-30, 2026-12-05): in a held onset a silent guest face is no veto while one of
+  the next 6 packets (`ONSET_ASD_LAG_PACKETS`) shows moving lips, and silent-face vetoes drop the onset after 2 + 6 (2 + 2
+  while another face talks; the hold limit often comes first). Accepted worst case: up to 0.48 s of a companion right
+  before the guest's lips, with no pause, leaves with the guest's words (0.16 s before). AV's per-packet check keeps 2.
+  A voice reject scored before the speech run over the guest's silent face (`voice_silent_face`) neither drops nor cuts
+  the guest's run; one scored over moving lips still does. Since 2026-12-07 (owner's go-ahead, built, not live until the
+  API restart) a reject whose window heard moving lips on under half its packets (`voice_lips` < 0.5) neither drops nor
+  cuts a packet whose lips move while Trend is silent and nobody else talks: the onset waits for the next score, up to 5
+  packets past the hold limit, then the reject counts (replay of 17 logs: 14 packets of four onsets kept, none newly cut;
+  a companion talking on as the guest's lips begin to move does not leak). The forwarded audio fades over
+  5 ms where the gate opens or closes (`gate_fade.EdgeFader`). A carried voice match scored over the guest's silent face
+  counts against the voiceprint. A visible guest's packet without ASD leaves with an onset, unless a fresh voice
+  match's 1 s window heard it (`voice_from`), only when moving lips follow within 6 or its next scored speech packet
+  shows them (else `silenced_unscored`); a pause's score does not count. Not a hard bound: a first ASD between 0.3 and
+  0.7 counts as moving lips.
 - Lead-in (user decision 2026-11-16, 5ace7a8) stays, with a silent-face check. A held packet Trend played over leaves with a
   released onset only if it passes rule 1 (else `silenced_echo`). Hidden guest before the voiceprint after a release is
   `silenced_hidden_unknown`.
-- Overlap: MossFormer2 (ClearVoice 0.1.2 model, vendored, Apache-2.0) is the gate separator (`TREND_TSE=mossformer2|bsrnn`,
-  default mossformer2; `TREND_TSE_MODEL` overrides the checkpoint `.runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt`);
+- Overlap (2026-12-04, live after restart): AV-MossFormer2 (ClearVoice 0.1.2, vendored; checkpoint
+  `.runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt`, `TREND_AV_TSE_MODEL` overrides) separates a stretch from the guest's
+  lips (3 s window: 1.56 s context + 0.96 s stretch + 0.48 s look-ahead) when the crops cover it, before and after the TSE
+  enrolment (3 s of solo speech; owner's pick ③, 2026-12-05, live after the API restart). After it AV gets the enrolment: its
+  output is silence unless the TitaNet cosine of the 2.0 s of AV output ending at the stretch's end is > 0.25, and the core
+  still checks every AV packet against the re-read ASD, but not on the mix's own voice score (acceptance.md §6 check 5; final
+  review C1's stretch-only check lost the guest's short phrases).
+  Before the enrolment an AV failure (head turn, clock off, failed call or ASD re-read, AV not loaded) takes today's failure
+  path (the mix on high ASD, else silence). Once enrolled, a stretch AV cannot take (no lips, crops short, AV off or not
+  loaded) goes to MossFormer2 + voiceprint below; a failed or timed-out AV call takes the failure path.
+  `TREND_TSE=av_mossformer2|mossformer2|bsrnn`, default av_mossformer2.
+  MossFormer2 (ClearVoice 0.1.2 model, vendored, Apache-2.0) is the gate separator otherwise (`TREND_TSE_MODEL` overrides the checkpoint
+  `.runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt`);
   context 1.04 s + 0.96 s stretch, the guest stream picked by TitaNet cosine. Fusion mode still uses BSRNN. It needs
   `rotary-embedding-torch` (0.8-0.9, tested 0.9.2) and `einops` in `Visual/requirements.txt`. Never separate solo speech.
   The checkpoint is checked against `<checkpoint>.json` (sha256) when that manifest exists; a load failure logs an ERROR
@@ -177,6 +215,10 @@ and test counts describe their recorded runs, not current runtime state.
   the phrase's last packets can still release it. Once the guest's voice score is at least 0.45 (`voice_lips`; Trend's
   echo scored up to 0.435 against the guest's voiceprint), a packet Trend played over passes on heard words (VAD >= 0.5),
   ASD >= 0.5 (`asd_lips`) and a Trend score below the guest's, instead of ASD >= 0.7 on every packet. A barge-in that
-  never gets a score (under 12 speech packets) is still dropped. Replay of 30 logs (8023 packets): 3 packets newly kept,
+  never gets a score (under 12 speech packets) is still dropped. Superseded 2026-12-07 (owner's four layers, built, not live
+  until the API restart): while Trend plays the camera alone decides (high ASD; Trend's own voice and a still face
+  stay out), no voice score is waited for and a reject does not cut; ChatGPT Realtime decides the barge-in. A turn the
+  camera opened goes on over Trend while ASD >= 0.5 under heard words. PROGRESS 2026-12-07 afternoon.
+  One AEC since 2026-12-07 (live): Chromium `echoCancellation` false, Easy Effects' canceller first in the mic chain. Replay of 30 logs (8023 packets): 3 packets newly kept,
   all the guest's ("xóa hết đi" 15:35:26), none newly cut (`output/voice-gate-counterfactual-2026-11-19.json`).
 
