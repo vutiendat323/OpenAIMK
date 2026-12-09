@@ -19,6 +19,7 @@ mod sessions;
 #[cfg(test)]
 mod testutil;
 mod text;
+mod tree;
 mod ui;
 mod view;
 

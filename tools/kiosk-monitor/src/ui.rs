@@ -14,6 +14,7 @@ use crate::model::{span, Data, Msg, PresenceData};
 use crate::orders::{of_day, Order};
 use crate::sessions::Who;
 use crate::text::{cut_cells, find_cells, fit, fold, width, word_cells};
+use crate::tree::{self, Entry, Level};
 use crate::view::{self, Out, Style};
 use chrono::{Datelike, NaiveDate};
 use ratatui::buffer::Buffer;
@@ -26,6 +27,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 use ratatui::{DefaultTerminal, Frame};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -137,8 +139,8 @@ fn keys(focus: Pane, filtering: bool) -> &'static str {
     match (filtering, focus == Pane::Sessions, lang::english()) {
         (true, _, false) => "gõ để lọc phiên (không dấu cũng được) · Enter giữ bộ lọc · Esc xóa",
         (true, _, true) => "type to filter sessions (accents optional) · Enter keeps · Esc clears",
-        (_, true, false) => "j/k phiên · Enter xem hội thoại · / lọc · Tab, 1-6 khung · z phóng to · c kiểu hội thoại · f theo dõi · l ngôn ngữ · q thoát",
-        (_, true, true) => "j/k session · Enter open conversation · / filter · Tab, 1-6 pane · z zoom · c conversation view · f follow · l language · q quit",
+        (_, true, false) => "j/k phiên · ←/→ đóng/mở nhóm · Enter xem hội thoại · t cây/phẳng · / lọc · Tab, 1-6 khung · z phóng to · c kiểu hội thoại · f theo dõi · l ngôn ngữ · q thoát",
+        (_, true, true) => "j/k session · ←/→ close/open group · Enter open conversation · t tree/flat · / filter · Tab, 1-6 pane · z zoom · c conversation view · f follow · l language · q quit",
         (_, false, false) => "j/k dòng · / tìm trong khung · n/N kết quả · PgUp/PgDn · v chọn · y chép · Y chép hết · z phóng to · Esc về danh sách phiên · Tab, 1-6 khung · l ngôn ngữ · q thoát",
         (_, false, true) => "j/k line · / find in pane · n/N match · PgUp/PgDn · v select · y copy · Y copy all · z zoom · Esc back to sessions · Tab, 1-6 pane · l language · q quit",
     }
@@ -154,6 +156,75 @@ fn find_keys() -> &'static str {
 /// The cells of the orders box, from its left edge, that step a day back and on.
 const DAY_BACK: std::ops::RangeInclusive<u16> = 3..=4;
 const DAY_ON: std::ops::RangeInclusive<u16> = 5..=7;
+
+/// A group of the tree: the arrow, what it is, and what happened in it, flush right
+/// ("▾ 11/2026   1074p 310h 52đ 47✓"; the units are in the heading of the list).
+fn group_line(group: &tree::Group, cells: usize) -> String {
+    let date = group.date;
+    let (indent, name) = match group.level {
+        Level::Month => (0, date.format("%m/%Y").to_string()),
+        Level::Week => (2, format!("{} {}", t!("Tuần", "Week"), date.iso_week().week())),
+        Level::Day => (4, format!("{} {}", date.format("%d/%m"), weekday(date))),
+    };
+    let arrow = if group.open { '▾' } else { '▸' };
+    let stats = tree::Stats { ..group.stats };
+    let sums = format!(
+        "{}{} {}{} {}{} {}✓",
+        stats.sessions,
+        t!("p", "s"),
+        stats.chats,
+        t!("h", "c"),
+        stats.orders,
+        t!("đ", "o"),
+        stats.paid
+    );
+    let left = format!("{}{arrow} {name}", " ".repeat(indent));
+    let gap = cells.saturating_sub(width(&left) + width(&sums)).max(1);
+    format!("{left}{}{sums}", " ".repeat(gap))
+}
+
+fn weekday(date: NaiveDate) -> &'static str {
+    use chrono::Weekday::*;
+    match (date.weekday(), lang::english()) {
+        (Mon, false) => "T2",
+        (Tue, false) => "T3",
+        (Wed, false) => "T4",
+        (Thu, false) => "T5",
+        (Fri, false) => "T6",
+        (Sat, false) => "T7",
+        (Sun, false) => "CN",
+        (Mon, true) => "Mon",
+        (Tue, true) => "Tue",
+        (Wed, true) => "Wed",
+        (Thu, true) => "Thu",
+        (Fri, true) => "Fri",
+        (Sat, true) => "Sat",
+        (Sun, true) => "Sun",
+    }
+}
+
+/// A session of the list: its start, length, what the guest said times and its orders. In the tree
+/// the day is above it, so only the time shows.
+fn session_line(row: &crate::model::Row, orders: usize, tree: bool) -> String {
+    let (minutes, seconds) = span(row);
+    let dot = if row.live { '●' } else { ' ' };
+    if tree {
+        format!(
+            "{dot}     {} {minutes:>2}:{seconds:02} {:>2} {} {orders} {}",
+            row.session.started.format("%H:%M"),
+            row.turns,
+            t!("lượt", "turns"),
+            t!("đơn", "ord")
+        )
+    } else {
+        format!(
+            "{dot} {:<11} {minutes:>2}:{seconds:02} {:>5} {:>3}",
+            row.session.started.format("%d/%m %H:%M"),
+            row.turns,
+            orders
+        )
+    }
+}
 
 /// Where everything is on the screen.
 #[derive(Default, Clone)]
@@ -373,6 +444,14 @@ pub struct App {
     /// How the conversation pane shows a session.
     talk: Talk,
     selected: Option<String>,
+    /// The list is a tree of months, weeks and days (`t` switches to the flat list).
+    tree: bool,
+    /// The groups the guest opened (true) or closed (false); the others keep their default.
+    folds: HashMap<String, bool>,
+    folds_rev: u64,
+    /// The group the cursor is on, when it is not on a session (the panes keep the last session).
+    on_group: Option<String>,
+    listed: Option<(String, u64, Rc<Vec<Entry>>)>,
     follow: bool,
     filter: String,
     filtering: bool,
@@ -407,6 +486,11 @@ impl App {
             zoom: false,
             talk: Talk::Detail,
             selected: None,
+            tree: true,
+            folds: HashMap::new(),
+            folds_rev: 0,
+            on_group: None,
+            listed: None,
             follow: true,
             filter: String::new(),
             filtering: false,
@@ -484,22 +568,107 @@ impl App {
         self.visible().get(at).copied()
     }
 
+    /// The lines of the session list: the sessions of `visible`, or their tree.
+    fn entries(&mut self) -> Rc<Vec<Entry>> {
+        let key = format!("{:?}|{}|{}|{}", self.talk, self.filter, self.tree, self.folds_rev);
+        if let Some((k, version, found)) = &self.listed {
+            if *k == key && *version == self.data.version {
+                return found.clone();
+            }
+        }
+        let visible = self.visible();
+        let found: Vec<Entry> = if self.tree {
+            // a filter lists its matches open, with the orders of those sessions
+            let filtered = !self.filter.trim().is_empty();
+            tree::build(&self.data.rows, &visible, &self.data.all, filtered, &self.folds, filtered)
+        } else {
+            visible.iter().map(|&i| Entry::Row(i)).collect()
+        };
+        let found = Rc::new(found);
+        self.listed = Some((key, self.data.version, found.clone()));
+        found
+    }
+
+    /// The line of the list the cursor is on.
+    fn cursor_line(&mut self) -> usize {
+        let entries = self.entries();
+        if !self.follow {
+            if let Some(key) = &self.on_group {
+                let at = entries.iter().position(|e| matches!(e, Entry::Group(g) if &g.key == key));
+                if let Some(at) = at {
+                    return at;
+                }
+            }
+        }
+        let first = entries.iter().position(|e| matches!(e, Entry::Row(_))).unwrap_or(0);
+        if self.follow {
+            return first;
+        }
+        let rows = &self.data.rows;
+        self.selected
+            .as_ref()
+            .and_then(|id| {
+                entries
+                    .iter()
+                    .position(|e| matches!(e, Entry::Row(i) if &rows[*i].session.id == id))
+            })
+            .unwrap_or(first)
+    }
+
     fn pick(&mut self, at: usize) {
         self.pick_keeping(at, None);
     }
 
-    /// Selects the session at `at` in the list; every pane starts over except `keep`.
+    /// Puts the cursor on line `at` of the list. A session is selected and every pane starts over
+    /// except `keep`; a group is only marked, and the panes keep the session they show.
     fn pick_keeping(&mut self, at: usize, keep: Option<Pane>) {
-        let visible = self.visible();
-        if let Some(&i) = visible.get(at.min(visible.len().saturating_sub(1))) {
-            self.selected = Some(self.data.rows[i].session.id.clone());
-            self.follow = false;
-            self.resume = None;
-            for (n, view) in self.views.iter_mut().enumerate() {
-                if keep.is_none_or(|pane| pane.index() != n) {
-                    view.reset();
+        let entries = self.entries();
+        match entries.get(at.min(entries.len().saturating_sub(1))) {
+            Some(&Entry::Row(i)) => {
+                self.selected = Some(self.data.rows[i].session.id.clone());
+                self.follow = false;
+                self.on_group = None;
+                self.resume = None;
+                for (n, view) in self.views.iter_mut().enumerate() {
+                    if keep.is_none_or(|pane| pane.index() != n) {
+                        view.reset();
+                    }
                 }
             }
+            Some(Entry::Group(group)) => {
+                let key = group.key.clone();
+                self.stop_following();
+                self.on_group = Some(key);
+            }
+            None => {}
+        }
+    }
+
+    /// Opens or closes the group on line `at`.
+    fn fold(&mut self, at: usize, open: bool) {
+        let entries = self.entries();
+        if let Some(Entry::Group(group)) = entries.get(at) {
+            self.folds.insert(group.key.clone(), open);
+            self.folds_rev += 1;
+        }
+    }
+
+    /// Makes `←` and `→` work on the tree: `→` opens a closed group (an open one goes to its first
+    /// line), `←` closes an open group (a closed group or a session goes to the group over it).
+    fn branch(&mut self, right: bool) {
+        let entries = self.entries();
+        let at = self.cursor_line();
+        match (entries.get(at), right) {
+            (Some(Entry::Group(group)), true) if !group.open => self.fold(at, true),
+            (Some(Entry::Group(_)), true) => self.pick(at + 1),
+            (Some(Entry::Group(group)), false) if group.open => self.fold(at, false),
+            (Some(_), false) => {
+                if let Some(up) = tree::parent(&entries, at) {
+                    self.pick(up);
+                }
+            }
+            (Some(Entry::Row(_)), true) => self.focus_pane(Pane::Chat),
+            (None, _) => {}
         }
     }
 
@@ -612,15 +781,23 @@ impl App {
             self.matches = None;
             visible = self.visible();
         }
-        if let Some(at) = visible.iter().position(|&i| self.data.rows[i].session.id == id) {
-            self.pick_keeping(at, Some(Pane::Orders));
+        if let Some(row) = visible.iter().find(|&&i| self.data.rows[i].session.id == id) {
+            tree::reveal(&mut self.folds, &self.data.rows[*row].session.started);
+            self.folds_rev += 1;
+            let line = self
+                .entries()
+                .iter()
+                .position(|e| matches!(e, Entry::Row(i) if self.data.rows[*i].session.id == id));
+            if let Some(line) = line {
+                self.pick_keeping(line, Some(Pane::Orders));
+            }
         }
         true
     }
 
     fn step_session(&mut self, down: bool, by: usize) {
-        let at = self.position();
-        let last = self.visible().len().saturating_sub(1);
+        let at = self.cursor_line();
+        let last = self.entries().len().saturating_sub(1);
         self.pick(if down { (at + by).min(last) } else { at.saturating_sub(by) });
     }
 
@@ -629,6 +806,7 @@ impl App {
         if self.follow {
             self.selected = self.row_index().map(|i| self.data.rows[i].session.id.clone());
             self.follow = false;
+            self.on_group = None;
         }
     }
 
@@ -784,51 +962,52 @@ impl App {
 
     fn draw_sessions(&mut self, buf: &mut Buffer, inner: Rect) {
         let (x, cells, body) = (inner.x as usize, inner.width as usize, inner.height as usize);
-        let heading = format!(
-            "  {:<11} {:>5} {:>5} {:>3}",
-            t!("GIỜ", "TIME"),
-            t!("DÀI", "LEN"),
-            t!("KHÁCH", "GUEST"),
-            t!("ĐƠN", "ORD")
-        );
+        let heading = if self.tree {
+            // the units of a group's line
+            t!("  p phiên h có nói đ đơn ✓ trả", "  s sess c chat o order ✓ paid").to_string()
+        } else {
+            format!(
+                "  {:<11} {:>5} {:>5} {:>3}",
+                t!("GIỜ", "TIME"),
+                t!("DÀI", "LEN"),
+                t!("KHÁCH", "GUEST"),
+                t!("ĐƠN", "ORD")
+            )
+        };
         let bold = paint(Style::Dim).add_modifier(Modifier::BOLD);
         put(buf, x, inner.y as usize, &heading, cells, bold);
         let rows = body.saturating_sub(1);
-        let visible = self.visible();
-        let at = self.position();
+        let entries = self.entries();
+        let at = self.cursor_line();
         let top = (at + 1).saturating_sub(rows);
         self.list_top = top;
         let focused = self.focus == Pane::Sessions;
-        for (line, &i) in visible.iter().skip(top).take(rows).enumerate() {
-            let row = &self.data.rows[i];
-            let (minutes, seconds) = span(row);
-            let orders = self
-                .data
-                .all
-                .iter()
-                .filter(|o| {
-                    row.session.started <= o.created
-                        && o.created <= row.ended + chrono::Duration::seconds(30)
-                })
-                .count();
-            let text = format!(
-                "{} {:<11} {minutes:>2}:{seconds:02} {:>5} {:>3}",
-                if row.live { '●' } else { ' ' },
-                row.session.started.format("%d/%m %H:%M"),
-                row.turns,
-                orders
-            );
+        for (line, entry) in entries.iter().skip(top).take(rows).enumerate() {
+            let (text, live) = match entry {
+                Entry::Group(group) => (group_line(group, cells), false),
+                Entry::Row(i) => {
+                    let row = &self.data.rows[*i];
+                    let orders = self
+                        .data
+                        .all
+                        .iter()
+                        .filter(|o| crate::model::holds(row, &o.created))
+                        .count();
+                    (session_line(row, orders, self.tree), row.live)
+                }
+            };
             let y = inner.y as usize + 1 + line;
             if top + line == at {
                 let style = if focused { head() } else { resting() };
                 buf.set_style(Rect::new(inner.x, y as u16, inner.width, 1), style);
                 put(buf, x, y, &text, cells, style);
+            } else if matches!(entry, Entry::Group(_)) {
+                put(buf, x, y, &text, cells, paint(Style::Title));
             } else {
-                let style = paint(if row.live { Style::Good } else { Style::Plain });
-                put(buf, x, y, &text, cells, style);
+                put(buf, x, y, &text, cells, paint(if live { Style::Good } else { Style::Plain }));
             }
         }
-        if visible.is_empty() {
+        if entries.is_empty() {
             let message = if self.data.rows.is_empty() {
                 t!("Chưa có phiên nào.", "No sessions yet.")
             } else {
@@ -1263,7 +1442,23 @@ impl App {
                 KeyCode::PageUp => self.step_session(false, page),
                 KeyCode::Char('g') | KeyCode::Home => self.pick(0),
                 KeyCode::Char('G') | KeyCode::End => self.pick(usize::MAX),
-                KeyCode::Enter | KeyCode::Right => self.focus_pane(Pane::Chat),
+                KeyCode::Enter => {
+                    let at = self.cursor_line();
+                    match self.entries().get(at) {
+                        Some(Entry::Group(group)) => {
+                            let open = !group.open;
+                            self.fold(at, open);
+                        }
+                        _ => self.focus_pane(Pane::Chat),
+                    }
+                }
+                KeyCode::Right if self.tree => self.branch(true),
+                KeyCode::Right => self.focus_pane(Pane::Chat),
+                KeyCode::Left | KeyCode::Char('h') if self.tree => self.branch(false),
+                KeyCode::Char('t') => {
+                    self.tree = !self.tree;
+                    self.on_group = None;
+                }
                 _ => {}
             },
             KeyCode::Char('j') | KeyCode::Down => self.step_cursor(focus, true, 1),
@@ -1356,7 +1551,13 @@ impl App {
                     if pane == Pane::Sessions {
                         let inner = self.views[0].inner;
                         if row > inner.y && row < inner.y + inner.height {
-                            self.pick(self.list_top + (row - inner.y - 1) as usize);
+                            let line = self.list_top + (row - inner.y - 1) as usize;
+                            self.pick(line);
+                            // a click on a group opens or closes it
+                            if let Some(Entry::Group(group)) = self.entries().get(line) {
+                                let open = !group.open;
+                                self.fold(line, open);
+                            }
                         }
                     } else if let Some(line) = self
                         .line_at(pane, row)
@@ -1523,9 +1724,21 @@ mod tests {
         }
     }
 
+    fn row_like(r: &Row) -> Row {
+        Row {
+            generation: r.generation,
+            session: r.session.clone(),
+            ended: r.ended,
+            turns: r.turns,
+            live: r.live,
+            lines: r.lines.clone(),
+        }
+    }
+
     /// Sessions about different things, and a long list of orders, on a screen of `w`×`h`.
     fn app_at(w: u16, h: u16) -> (App, Terminal<TestBackend>) {
         let mut app = App::new(PathBuf::new(), channel().0);
+        app.tree = false; // most tests are about the flat list
         let mut data = Data::empty();
         let said = ["Cho em một ly cà phê sữa", "Trà đào cam sả", "Mình muốn QR thanh toán"];
         data.rows = said.iter().enumerate().map(|(n, t)| row(n, t)).collect();
@@ -1745,6 +1958,97 @@ mod tests {
         let inner = app.views[0].inner;
         mouse(&mut app, &mut t, MouseEventKind::Down(MouseButton::Left), inner.x + 2, inner.y + 2);
         assert_eq!((app.focus, app.selected.as_deref()), (Pane::Sessions, Some("id1")));
+    }
+
+    /// Three sessions today and one a day and a half before, as a tree.
+    fn tree_app() -> (App, Terminal<TestBackend>) {
+        let (mut app, mut t) = app();
+        app.tree = true;
+        let mut data = Data::empty();
+        data.rows = vec![row(0, "a"), row(1, "b"), row(2, "c"), row(200, "d")];
+        data.orders = Vec::new();
+        data.version = 2;
+        app.data = Arc::new(data);
+        redraw(&mut app, &mut t);
+        (app, t)
+    }
+
+    #[test]
+    fn the_tree_lists_the_newest_month_week_and_day_open_and_older_ones_closed() {
+        let (app, t) = tree_app();
+        let text = screen(&t);
+        assert!(text.contains("p phiên h có nói đ đơn ✓ trả"), "{text}");
+        // the sessions of the newest day show, the older day is a closed group of one session
+        let groups = text.lines().filter(|l| l.contains('▾') || l.contains('▸')).count();
+        assert!(groups >= 3, "{text}");
+        assert!(text.contains("▸"), "{text}");
+        assert!(text.contains("lượt"), "{text}");
+        assert!(app.follow);
+    }
+
+    #[test]
+    fn right_and_left_open_and_close_groups_and_enter_on_a_group_folds_it() {
+        let (mut app, mut t) = tree_app();
+        let before = app.entries().len();
+        // up to the day group of the session list's first session, then close it with `←`
+        press(&mut app, &mut t, KeyCode::Char('k'));
+        assert!(app.on_group.is_some(), "the cursor is on a group");
+        let key = app.on_group.clone().unwrap();
+        press(&mut app, &mut t, KeyCode::Left);
+        assert!(app.entries().len() < before, "the day closed");
+        assert_eq!(app.on_group.as_deref(), Some(key.as_str()));
+        press(&mut app, &mut t, KeyCode::Right);
+        assert_eq!(app.entries().len(), before, "`→` opened it again");
+        // `←` on a session goes to the group over it
+        press(&mut app, &mut t, KeyCode::Right); // the first session
+        assert!(app.on_group.is_none());
+        press(&mut app, &mut t, KeyCode::Left);
+        assert_eq!(app.on_group.as_deref(), Some(key.as_str()));
+        // Enter folds a group instead of opening the conversation
+        press(&mut app, &mut t, KeyCode::Enter);
+        assert!(app.entries().len() < before);
+        assert_eq!(app.focus, Pane::Sessions);
+    }
+
+    #[test]
+    fn a_click_on_a_group_folds_it_and_t_switches_to_the_flat_list() {
+        let (mut app, mut t) = tree_app();
+        let before = app.entries().len();
+        let inner = app.views[0].inner;
+        // the second line below the heading is the week, the first is the month
+        mouse(&mut app, &mut t, MouseEventKind::Down(MouseButton::Left), inner.x + 2, inner.y + 1);
+        assert!(app.entries().len() < before, "the month closed: {:?}", app.entries().len());
+        press(&mut app, &mut t, KeyCode::Char('t'));
+        assert!(!app.tree);
+        assert_eq!(app.entries().len(), 4, "the flat list has the four sessions");
+    }
+
+    #[test]
+    fn an_order_of_a_closed_day_opens_the_groups_over_its_session() {
+        let (mut app, mut t) = tree_app();
+        let older = app.data.rows[3].session.started;
+        assert!(!app.entries().iter().any(|e| matches!(e, Entry::Row(3))));
+        let mut data = Data::empty();
+        data.rows = app.data.rows.iter().map(|r| row_like(r)).collect();
+        data.orders = Vec::new();
+        data.all = Arc::new(vec![crate::orders::Order {
+            created: older + chrono::Duration::seconds(5),
+            card: None,
+            lines: "1x Cà phê".into(),
+            total: 40_000,
+            paid: true,
+            payment: "paid".into(),
+            fulfillment: "tại quán".into(),
+            slug: String::new(),
+            print: String::new(),
+        }]);
+        data.version = 3;
+        app.data = Arc::new(data);
+        app.day = Some(crate::clock::date(&older));
+        redraw(&mut app, &mut t);
+        assert!(app.open_order(2));
+        assert_eq!(app.selected.as_deref(), Some("id200"));
+        assert!(app.entries().iter().any(|e| matches!(e, Entry::Row(3))), "its day is open now");
     }
 
     #[test]
