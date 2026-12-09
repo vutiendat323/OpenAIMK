@@ -32,7 +32,7 @@ from test_service_loyalty import (
     refusal,
 )
 
-from trendcoffee.kiosk import QR_HINT_CODES, TOOLS, KioskError
+from trendcoffee.kiosk import QR_HINT_CODES, TOOLS, VOUCHER_RETRY_SECONDS, KioskError
 from trendcoffee.service import ServiceError
 from trendcoffee.session_notices import guest_situation, xu_qr_sentence, xu_scan_sentence
 
@@ -111,7 +111,7 @@ async def scan(host, text):
 async def waiting_xu(host):
     """A member's Xu order placed on the C920: it waits for the guest's own Xu QR."""
     await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
-    host._points_offered = True  # points answered: not under test
+    await host._tool("kiosk_points", {"action": "cancel"})  # this Shop keeps one order's points
     await host._tool("kiosk_payment", {"method": "xu"})
     order = await placed(host)
     assert order["payment"]["status"] == "awaiting_scan"
@@ -151,7 +151,7 @@ async def until(condition, seconds=3.0):
     raise AssertionError("timed out")
 
 
-def test_the_keypad_opens_member_scanning_for_60_seconds(svc):
+def test_the_keypad_opens_member_scanning_until_closed(svc):
     async def run():
         events = []
         host = qr_host(svc, events=events, member=False)
@@ -160,18 +160,15 @@ def test_the_keypad_opens_member_scanning_for_60_seconds(svc):
         assert snapshot["memberScan"] is True
         assert host.vision.scans() == [True]
         assert [e for e in events if e["type"] == "state"][-1]["memberScan"] is True
-        host.clock.now += 59
+        # No timeout (owner, 2026-11-30): the dialog waits until it is closed.
+        host.clock.now += 600
         await host._qr_tick()
         assert host.vision.scans() == [True]
-        host.clock.now += 2
-        await host._qr_tick()
-        assert host.vision.scans() == [True, False]
-        assert host.snapshot()["memberScan"] is False and host.member_scan_until is None
-        assert [e for e in events if e["type"] == "state"][-1]["memberScan"] is False
-        # Closing the keypad closes the wait at once.
-        await act(host, type="member_scan", value=True)
+        # Closing the dialog closes the wait at once.
         await act(host, type="member_scan", value=False)
-        assert host.vision.scans() == [True, False, True, False]
+        assert host.vision.scans() == [True, False]
+        assert host.snapshot()["memberScan"] is False and host.member_dialog is False
+        assert [e for e in events if e["type"] == "state"][-1]["memberScan"] is False
         with pytest.raises(KioskError, match="invalid_member_scan"):
             await act(host, type="member_scan", value="yes")
 
@@ -188,7 +185,7 @@ def test_a_member_id_code_attaches_the_member_like_the_keypad(svc, caplog):
             await scan(host, SLUG)
         snapshot = host.snapshot()
         assert snapshot["member"] == {"label": "Minh", "points": 1638, "usualItems": []}
-        assert snapshot["memberScan"] is False and host.member_scan_until is None
+        assert snapshot["memberScan"] is False and host.member_dialog is False
         assert host.vision.scans() == [True, False]
         assert hints(events) == []
         for shown in (snapshot, events):
@@ -241,12 +238,13 @@ def test_a_member_code_that_finds_nobody_is_looked_up_once_per_keypad_window(svc
         await act(host, type="member_scan", value=True)
         await scan(host, "nobody1234")
         assert len(asked) == 3
-        host.clock.now += 61  # the window ends by itself
+        # No timeout (2026-11-30): the same opening still remembers the miss much later.
+        host.clock.now += 600
         await host._qr_tick()
-        await act(host, type="member_scan", value=True)
         await scan(host, "nobody1234")
-        assert len(asked) == 4
-        # A lookup that could not be made is never remembered.
+        assert len(asked) == 3
+        # A lookup that could not be made is never remembered as a miss; it is asked again once
+        # the retry pause is over (final review M2, 2026-11-30).
 
         def down(slug):
             asked.append(slug)
@@ -254,8 +252,9 @@ def test_a_member_code_that_finds_nobody_is_looked_up_once_per_keypad_window(svc
 
         svc.find_member_by_slug = down
         await scan(host, SLUG)
+        host.clock.now += VOUCHER_RETRY_SECONDS + 1
         await scan(host, SLUG)
-        assert len(asked) == 6
+        assert len(asked) == 5
         assert hints(events)[-2:] == ["member_lookup_unavailable"] * 2
         text = json.dumps(events, ensure_ascii=False)
         assert "nobody1234" not in text and OTHER_TOKEN not in text
@@ -662,7 +661,7 @@ def test_a_xu_token_pays_once_and_scanning_stops(svc, caplog):
         assert host.vision.scans() == [True, False]
         assert hints(events) == []
         # The existing paid notice: the guest hears of it once, as for any verified payment.
-        await until(lambda: any(e.get("view") == "payment" and "order_id" in e for e in events))
+        await until(lambda: any(e.get("view") == "progress" and "order_id" in e for e in events))
         assert host.paid_seen == {order["id"]}
         await scan(host, TOKEN)  # nothing waits any more
         assert len(self_bodies(shop)) == 1
@@ -965,7 +964,7 @@ def test_a_new_guest_starts_with_scanning_off_and_no_hints(svc):
         assert host.vision.scans() == [True, False]
         # The next guest, before the attempt of the one who left has finished.
         host.token, host.active = svc.new_session(), True
-        assert host._xu_attempt is None and host.member_scan_until is None
+        assert host._xu_attempt is None and host.member_dialog is False
         seen = len(events)
         gate.set()
         await attempt
@@ -989,8 +988,9 @@ def test_trend_is_told_how_the_camera_reads_the_app_codes():
     )
     tools = {tool["name"]: tool["description"] for tool in TOOLS}
     assert (
-        "A member may instead show the Mã QR định danh from the Trend app: ask them to tap Tích "
-        "điểm and hold it near the camera." in tools["kiosk_customer"]
+        "A member may instead show the Mã QR định danh from the Trend app: call "
+        "kiosk_scan(action=open), which opens the Tôi là thành viên sign-in."
+        in tools["kiosk_customer"]
     )
     for name in ("kiosk_checkout", "kiosk_payment"):
         assert (

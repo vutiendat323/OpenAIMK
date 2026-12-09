@@ -23,7 +23,11 @@ sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
 GATE_LOG_DIR = ROOT / ".runtime/voice-gate"
 SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
+CAMPP_MODEL = ".runtime/models/campplus_sv_zh_en_16k.onnx"
+CAMPP_MIN_SCORE_PACKETS = 6  # 0.48 s: scores short Vietnamese phrases on CAM++
+CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each)
 MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
+AV_MOSSFORMER2_MODEL = ".runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt"
 BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
 # Named, not __name__: run as `python -m`, this module is __main__.
 logger = logging.getLogger("trendcoffee.av_worker")
@@ -46,21 +50,65 @@ def voice_gate_mode():
 
 
 def tse_choice():
-    """`TREND_TSE`: the gate's overlap separator, "mossformer2" (the default) or "bsrnn".
+    """`TREND_TSE`: the gate's overlap separator, "av_mossformer2" (the default: lip-conditioned,
+    with MossFormer2 behind it), "mossformer2" or "bsrnn".
 
-    `TREND_TSE_MODEL` overrides the chosen separator's checkpoint. Any other value keeps
-    MossFormer2 and says so.
+    `TREND_TSE_MODEL` overrides MossFormer2's (or BSRNN's) checkpoint, `TREND_AV_TSE_MODEL`
+    AV-MossFormer2's. Any other value is the default and says so.
     """
     value = os.environ.get("TREND_TSE", "").strip()
-    if value in ("", "mossformer2", "bsrnn"):
-        return value or "mossformer2"
+    if value in ("", "av_mossformer2", "mossformer2", "bsrnn"):
+        return value or "av_mossformer2"
     print(
-        f"[av_worker] TREND_TSE={value[:32]!r} is neither 'mossformer2' nor 'bsrnn'; "
-        "using mossformer2",
+        f"[av_worker] TREND_TSE={value[:32]!r} is none of 'av_mossformer2', 'mossformer2' and "
+        "'bsrnn'; using av_mossformer2",
         file=sys.stderr,
         flush=True,
     )
-    return "mossformer2"
+    return "av_mossformer2"
+
+
+def av_compile():
+    """`TREND_AV_COMPILE`: "0" keeps AV-MossFormer2 on TF32; otherwise it is compiled in fp16
+    while the worker loads, before it is ready (2026-12-06: 355 against 552 ms a window, output
+    unchanged; about 40 s more load with a warm cache; output/gpu-stack-2026-12-06/). A build on
+    its own thread deadlocked beside autocast on another thread."""
+    return os.environ.get("TREND_AV_COMPILE", "").strip() != "0"
+
+
+def av_after_enrol():
+    """`TREND_AV_AFTER_ENROL`: "1" keeps AV-MossFormer2 after the 3 s TSE enrolment (pick ③).
+    Default off: once enrolled, MossFormer2 serves immediately with 0 look-ahead (~250 ms vs
+    ~630 ms for AV + look-ahead), while AV still handles pre-enrolment overlap."""
+    return os.environ.get("TREND_AV_AFTER_ENROL", "").strip() == "1"
+
+
+def embedder_choice():
+    """`TREND_SPEAKER_EMBEDDER`: "campp" (default, ONNX CPU ~7 ms / 0 VRAM) or "titanet" (NeMo).
+
+    Any other value uses "campp" and logs a single warning to stderr.
+    """
+    value = os.environ.get("TREND_SPEAKER_EMBEDDER", "").strip()
+    if value in ("", "campp", "titanet"):
+        return value or "campp"
+    print(
+        f"[av_worker] TREND_SPEAKER_EMBEDDER={value[:32]!r} is neither 'campp' nor 'titanet'; "
+        "using campp",
+        file=sys.stderr,
+        flush=True,
+    )
+    return "campp"
+
+
+def campp_thresholds():
+    """Calibrated CAM++ (hf=7600, int16) VoiceGate thresholds on 4 real kiosk captures (2026-12-09).
+
+    0.48 s SAME p10=0.279/med=0.449 vs DIFF max=0.304; 1.04 s SAME min=0.525/med=0.593 vs
+    DIFF max=0.382.
+    """
+    from .voice_gate import Thresholds
+
+    return Thresholds(voice_match=0.48, voice_solo_match=0.38, voice_reject=0.20)
 
 
 def check_manifest(checkpoint):
@@ -124,12 +172,15 @@ class Worker:
         self.output = asyncio.Queue(maxsize=16)
         self.last_level = 0.0
         self.bridge = None
+        self.av_separator = None  # gate mode: AV-MossFormer2 when it loaded (load())
+        self.crops = None  # this guest's face crops (memory only), while AV is loaded
         self.preroll = FusionPreroll()
         self.bot = self.bot_sink = None
         # Read once per worker process: the API restarts the worker to change it.
         self.mode = voice_gate_mode()
         self.session = self.vad = None  # gate mode: one GateSession per guest, Silero VAD
         self.tse_pool = None  # gate mode: one warmed TSE thread shared by every guest
+        self.embedder_kind = "titanet"
 
     def new_bot_voice(self):
         """Trend's voiceprint for this guest, from its first 3 s of speech (the voice may
@@ -145,12 +196,17 @@ class Worker:
         return self.bot.embedding if self.bot is not None else None
 
     def load(self):
+        if av_compile():
+            # Before torch is imported (inductor reads them once): the compiled kernels survive
+            # reboots under .runtime/ (a cold compile is about 2 min), and four compile processes,
+            # not one per core, run beside the live kiosk.
+            os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(ROOT / ".runtime/torchinductor"))
+            os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "4")
         import audio
         import torch
 
         if self.mode == "fusion":
             from audio.infrastructure.nemo.sortformer import SortformerDiarizer
-        from audio.infrastructure.nemo.titanet import TitaNetEmbedder
         from audio.infrastructure.tse.bsrnn import TseSeparator
 
         if not Path(audio.__file__).resolve().is_relative_to(ROOT / "Audio/src"):
@@ -164,12 +220,27 @@ class Worker:
             self.vad = SileroVad(SILERO_VAD)
         else:
             self.diarizer = SortformerDiarizer(device=device)
-        self.embedder = TitaNetEmbedder(device=device)
+        self.embedder = None
+        self.embedder_kind = "titanet"
+        if embedder_choice() == "campp":
+            self.embedder = self.load_campp(device)
+            if self.embedder is not None:
+                self.embedder_kind = "campp"
+        if self.embedder is None:
+            from audio.infrastructure.nemo.titanet import TitaNetEmbedder
+
+            self.embedder = TitaNetEmbedder(device=device)
+            self.embedder_kind = "titanet"
         # Fusion's stream holds stretches up to BSRNN's 8 s window: it keeps BSRNN.
-        self.separator = None
-        if self.mode == "gate" and tse_choice() == "mossformer2":
+        self.separator = self.av_separator = None
+        choice = tse_choice() if self.mode == "gate" else "bsrnn"
+        if choice in ("av_mossformer2", "mossformer2"):
+            # MossFormer2 stays the voiceprint path: once enrolled it serves the requests AV
+            # cannot (all of them when AV did not load); BSRNN behind it.
             self.separator = self.load_mossformer2(device)
             checkpoint = str(ROOT / BSRNN_MODEL)  # the fallback: BSRNN's own checkpoint
+            if choice == "av_mossformer2":
+                self.av_separator = self.load_av_mossformer2(device)
         else:
             checkpoint = os.environ.get("TREND_TSE_MODEL", str(ROOT / BSRNN_MODEL))
         if self.separator is None:
@@ -179,7 +250,37 @@ class Worker:
         if self.mode == "gate":
             from .gate_session import tse_executor
 
-            self.tse_pool = tse_executor(self.separator)
+            self.tse_pool = tse_executor(
+                *(s for s in (self.separator, self.av_separator) if s is not None)
+            )
+
+    def load_campp(self, device):
+        """The CAM++ ONNX speaker embedder, or None after an ERROR line (falls back to TitaNet)."""
+        checkpoint = os.environ.get("TREND_EMBEDDER_MODEL", str(ROOT / CAMPP_MODEL))
+        try:
+            verified = check_manifest(checkpoint)
+            from audio.infrastructure.wespeaker.campp import CamPlusPlusEmbedder
+
+            embedder = CamPlusPlusEmbedder(checkpoint, device=device)
+        except Exception as error:  # noqa: BLE001 - falls back to TitaNet
+            logger.error(
+                "speaker embedder: CAM++ from %s failed to load (%s: %s); falling back to "
+                "TitaNet. Set TREND_SPEAKER_EMBEDDER=titanet in .runtime/kiosk.env to choose it "
+                "outright.",
+                checkpoint,
+                type(error).__name__,
+                error,
+            )
+            return None
+        if verified:
+            logger.info("speaker embedder: CAM++ from %s (sha256 verified)", checkpoint)
+        else:
+            logger.warning(
+                "speaker embedder: CAM++ from %s (no manifest %s.json: sha256 not checked)",
+                checkpoint,
+                checkpoint,
+            )
+        return embedder
 
     def load_mossformer2(self, device):
         """The gate's MossFormer2 separator, or None after an ERROR line: a missing or corrupt
@@ -208,6 +309,59 @@ class Worker:
         else:
             logger.warning(
                 "gate separator: MossFormer2 from %s (no manifest %s.json: sha256 not checked)",
+                checkpoint,
+                checkpoint,
+            )
+        return separator
+
+    def load_av_mossformer2(self, device):
+        """The gate's AV-MossFormer2 separator, or None after an ERROR line: a missing or corrupt
+        checkpoint, a failed manifest, a missing dependency (einops, rotary_embedding_torch) or no
+        CUDA (the model needs it) leaves MossFormer2 serving overlap without lips, never stops
+        voice."""
+        checkpoint = os.environ.get("TREND_AV_TSE_MODEL", str(ROOT / AV_MOSSFORMER2_MODEL))
+        if device != "cuda":
+            # On the CPU a 3 s window takes seconds and would hold the one TSE thread.
+            logger.error(
+                "gate separator: AV-MossFormer2 needs CUDA (device %s); MossFormer2 serves "
+                "overlap without the lips.",
+                device,
+            )
+            return None
+        import torch
+
+        # TF32 matmuls for the AV call (2026-12-05, RTX 3060: 442 -> 399 ms, output 73 dB SNR
+        # against fp32). Process-wide: TitaNet's embeddings did not change (cosine 1.000000);
+        # MossFormer2 runs under fp16 autocast anyway. Set before the separator is built: its
+        # compiled build traces then, and dynamo puts back the matmul precision it found.
+        torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            verified = check_manifest(checkpoint)
+            from audio.application.embedding import EMBEDDING_EXECUTOR
+            from audio.infrastructure.tse.av_mossformer2_separator import AvMossFormer2Separator
+
+            separator = AvMossFormer2Separator(
+                checkpoint,
+                SerialEmbedder(self.embedder, EMBEDDING_EXECUTOR),
+                device=device,
+                compiled=av_compile(),
+            )
+        except Exception as error:  # noqa: BLE001 - voice goes on with MossFormer2
+            torch.backends.cuda.matmul.allow_tf32 = False  # only AV asked for it
+            logger.error(
+                "gate separator: AV-MossFormer2 from %s failed to load (%s: %s); MossFormer2 "
+                "serves overlap without the lips. Set TREND_TSE=mossformer2 in "
+                ".runtime/kiosk.env to choose it outright.",
+                checkpoint,
+                type(error).__name__,
+                error,
+            )
+            return None
+        if verified:
+            logger.info("gate separator: AV-MossFormer2 from %s (sha256 verified)", checkpoint)
+        else:
+            logger.warning(
+                "gate separator: AV-MossFormer2 from %s (no manifest %s.json: sha256 not checked)",
                 checkpoint,
                 checkpoint,
             )
@@ -334,7 +488,7 @@ class Worker:
     async def begin_gate(self, message):
         """The kiosk voice gate for one guest instead of Fusion's SpeakerStream.
 
-        Same faces, ASD link and Trend voiceprint as Fusion; the host gets the same `pcm` events
+        Same faces and ASD link as Fusion; the host gets the same `pcm` events
         and one `fusion` event per decided speech packet (docs/superpowers/specs/
         2026-11-11-kiosk-voice-gate-design.md).
         """
@@ -351,7 +505,14 @@ class Worker:
         self.new_bot_voice()
         self.faces = FaceTrackBuffer()
         url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
-        bridge = VisionAudioBridge(url, message["session_id"], self.faces)
+        # The guest's face crops: one memory-only buffer per session, only when AV can use them.
+        av_kwargs = {}
+        if self.av_separator is not None:
+            from audio.domain.lips import LipCrops
+
+            self.crops = LipCrops()
+            av_kwargs = {"crops": self.crops}
+        bridge = VisionAudioBridge(url, message["session_id"], self.faces, **av_kwargs)
         self.bridge = bridge
 
         async def on_pcm(pcm, accepted, reason):
@@ -391,6 +552,13 @@ class Worker:
                 }
             )
 
+        embed_kwargs = {"bot_voiceprint": self.bot_voiceprint}
+        if self.embedder_kind == "campp":
+            embed_kwargs.update(
+                thresholds=campp_thresholds(),
+                min_score_packets=CAMPP_MIN_SCORE_PACKETS,
+                embed_every_packets=CAMPP_EMBED_EVERY_PACKETS,
+            )
         self.session = GateSession(
             owner=self.track_id,
             bridge=bridge,
@@ -398,13 +566,15 @@ class Worker:
             vad=self.vad,
             embedder=self.embedder,
             separator=self.separator,
-            trend_voiceprint=self.bot_voiceprint,
             on_pcm=on_pcm,
             on_decision=on_decision,
             log_dir=GATE_LOG_DIR,
             # The Visual console's "listen to target audio" toggle: off for every new guest.
             monitor=TargetAudioMonitor(),
             tse_pool=self.tse_pool,
+            av_after_enrol=av_after_enrol(),
+            **embed_kwargs,
+            **({"av_separator": self.av_separator, **av_kwargs} if av_kwargs else {}),
         )
         self.faces_task = asyncio.create_task(self.listen_faces(url, generation))
         await self.session.start()
@@ -621,6 +791,9 @@ class Worker:
         self.generation = None
         self.preroll.clear()
         self.bridge = None
+        if self.crops is not None:  # the guest's face crops go with the guest
+            self.crops.clear()
+            self.crops = None
         self.bot = self.bot_sink = None
         if self.faces_task:
             self.faces_task.cancel()

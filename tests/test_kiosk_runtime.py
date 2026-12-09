@@ -146,6 +146,26 @@ def test_two_near_faces_never_take_over_the_session():
     assert run_scenes(policy, 40, 107.0, [([(8, 0.4), (9, 0.5)], -1.0)] * 18) == [(3.0, "leave")]
 
 
+def test_a_companion_seen_beside_the_guest_never_steals_ownership():
+    """Live 2026-12-08 (19:19 track 75->73, 20:08 track 104->103): when the guest briefly turned
+    away while their companion stood near, _reacquire jumped to the companion's track and kept
+    the old voiceprint, muting both people."""
+    policy = guest_in_session(track=104)
+    # Companion 103 (older track) and companion 105 (newer track) appear alongside guest 104.
+    assert run_scenes(policy, 20, 103.0, [([(104, 0.45), (105, 0.5)], 0.45)] * 3) == []
+    assert policy.track_id == 104
+    # Guest 104 briefly turns away for 1 s (< leave_seconds 3 s) while companion 105 stands near:
+    # companion 105 must NOT steal ownership, and guest 104 resumes cleanly on return.
+    assert run_scenes(policy, 30, 104.0, [([(105, 0.45)], 0.45)] * 5) == []
+    assert policy.track_id == 104
+    assert run_scenes(policy, 40, 105.0, [([(104, 0.45), (105, 0.5)], 0.45)] * 3) == []
+    assert policy.active and policy.track_id == 104
+    # Even an older track (103 < 104) never seen beside 104 cannot be a newly created track for 104:
+    # if 104 stays gone for >= leave_seconds while 103 stands near, the session ends cleanly.
+    assert run_scenes(policy, 50, 106.0, [([(103, 0.45)], 0.45)] * 18) == [(3.0, "leave")]
+    assert policy.active is False
+
+
 def test_a_guest_who_steps_back_to_scan_the_qr_keeps_the_session():
     """Live 2026-11-16 13:57:26: stepping back to scan the QR read 0.60-0.80 m and the session
     ended 2 s later. User decision: a guest in a session stays while nearer than 1.0 m."""

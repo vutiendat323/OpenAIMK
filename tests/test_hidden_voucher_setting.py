@@ -167,6 +167,45 @@ def test_describe_names_why_the_voucher_cannot_apply(tmp_path, changes, problem)
     assert HiddenVoucherSetting(tmp_path / FILE_NAME, client).describe()["problem"] == problem
 
 
+def test_describe_says_a_running_gift_campaign_turns_it_off(tmp_path):
+    """Reward campaigns: an order with a gift never gets the hidden voucher."""
+    running = [True]
+    client = merchant(Pos(offer()), code="TestAI2611")
+    setting = HiddenVoucherSetting(
+        tmp_path / FILE_NAME, client, campaign_running=lambda: running[0]
+    )
+    described = setting.describe()
+    assert described["problem"] == "gift_campaign"
+    assert described["code"] == "TestAI2611" and described["voucher"]["percent"] == 10
+    assert setting.update("TestAI2611")["problem"] == "gift_campaign"
+    running[0] = False
+    assert setting.describe()["problem"] is None
+    running[0] = True
+    assert setting.update("")["problem"] == "off", "no code: nothing to turn off"
+
+    def broken():
+        raise RuntimeError("database locked")
+
+    fresh = merchant(Pos(offer()), code="TestAI2611")
+    unreadable = HiddenVoucherSetting(tmp_path / "other.json", fresh, campaign_running=broken)
+    assert unreadable.describe()["problem"] is None, "Settings never fails on it"
+
+
+def test_the_api_reports_a_running_campaign(tmp_path, monkeypatch):
+    from trendcoffee.campaign_store import Campaigns
+
+    svc, client = app_with(tmp_path, Pos(offer()))
+    assert client.get("/api/kiosk/voucher", headers=STAFF).json()["problem"] is None
+    monkeypatch.setenv("TREND_CAMPAIGNS", "1")
+    (draft,) = svc.campaigns.list()["campaigns"]
+    Campaigns(svc.store, gift_items=lambda: {"2f43d72362": {}, "b28f719e0f": {}}).act(
+        draft["id"], "start"
+    )
+    assert client.get("/api/kiosk/voucher", headers=STAFF).json()["problem"] == "gift_campaign"
+    monkeypatch.delenv("TREND_CAMPAIGNS")
+    assert client.get("/api/kiosk/voucher", headers=STAFF).json()["problem"] is None
+
+
 def test_describe_flags_an_environment_code_spelled_unlike_the_merchant(tmp_path):
     class AnyCase(Pos):
         def __call__(self, request):

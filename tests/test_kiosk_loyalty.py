@@ -85,6 +85,7 @@ def test_a_spoken_number_finds_the_member_and_the_snapshot_hides_it(svc, caplog)
             "label": "Minh",
             "points": 1638,
             "usual_items": [{"id": "coffee", "name": "Cà phê sữa"}],
+            "pointsUsed": 1638,  # used by default (owner, 2026-12-03)
         }
         snapshot = host.snapshot()
         assert snapshot["member"] == {
@@ -92,7 +93,7 @@ def test_a_spoken_number_finds_the_member_and_the_snapshot_hides_it(svc, caplog)
             "points": 1638,
             "usualItems": [{"id": "coffee", "name": "Cà phê sữa"}],
         }
-        assert snapshot["pointsUsed"] == 0 and snapshot["paymentMethod"] == "vietqr"
+        assert snapshot["pointsUsed"] == 1638 and snapshot["paymentMethod"] == "vietqr"
         for shown in (result, touched, snapshot, events):
             text = json.dumps(shown, ensure_ascii=False)
             assert PHONE not in text and SLUG not in text
@@ -246,8 +247,9 @@ def test_points_and_member_lock_once_the_qr_exists(svc):
             await host._tool("kiosk_points", {"action": "use", "points": 100})
         with pytest.raises(KioskError, match="order_locked"):
             await host._tool("kiosk_points", {"action": "cancel"})
-        with pytest.raises(KioskError, match="order_locked"):
-            await host._tool("kiosk_customer", {"phone": PHONE, "action": "find"})
+        # The member signs in again for the next order; the placed one keeps its owner.
+        found = await host._tool("kiosk_customer", {"phone": PHONE, "action": "find"})
+        assert found["applies_from_next_order"] is True
         with pytest.raises(KioskError, match="order_locked"):
             await host.command(
                 {"type": "action", "generation": 1, "action": {"type": "points", "value": "all"}}
@@ -401,8 +403,8 @@ def test_a_vanished_order_shows_no_qr_and_frees_the_member(svc, monkeypatch):
         progress = await host._tool("kiosk_progress", {})
         assert progress["orders"][0]["merchant"]["state"] == "applying_points"
         assert SLUG not in json.dumps(progress, ensure_ascii=False)
-        with pytest.raises(KioskError, match="order_locked"):
-            await host._tool("kiosk_customer", {"phone": PHONE})
+        found = await host._tool("kiosk_customer", {"phone": PHONE})
+        assert found["applies_from_next_order"] is True  # the next order's member
         # The merchant removed the unpaid order: its payment is cancelled for good.
         stored.update(
             merchant={"state": "vanished", "order_slug": "abc"},
@@ -452,7 +454,7 @@ def test_codex_gets_the_new_tools_and_best_seller_marks():
     # The rules live in the tool descriptions (the rules file has a word cap).
     assert "never ask every guest" in tools["kiosk_customer"]["description"]
     assert "Never read the number back" in tools["kiosk_customer"]["description"]
-    assert "Bạn có N điểm, có muốn dùng không ạ?" in tools["kiosk_points"]["description"]
+    assert "used by default without asking" in tools["kiosk_points"]["description"]
     # A question how to pay never picks a method or places the order (live 2026-11-27 09:10/09:11).
     for name in ("kiosk_checkout", "kiosk_payment"):
         assert "only to the way the guest chose" in tools[name]["description"] or (
@@ -624,6 +626,7 @@ def merchant_host(svc, monkeypatch, outcome, events=None):
 async def order_with_points(host):
     await host._tool("kiosk_customer", {"phone": PHONE})
     await host._tool("kiosk_points", {"action": "use", "points": 500})
+    host._points_offered = True  # points said: not under test
     await host._tool("kiosk_cart", {"action": "add", "item_id": "coffee", "quantity": 1})
     return await host._tool("kiosk_checkout", {"fulfillment": "takeaway", "method": "xu"})
 
@@ -668,8 +671,8 @@ def test_an_unknown_merchant_outcome_keeps_the_lock_but_not_the_spend(svc, monke
         assert host.snapshot()["member"]["points"] == 1638, "points not known to be spent"
         with pytest.raises(KioskError, match="order_locked"):
             await host._tool("kiosk_points", {"action": "cancel"})
-        with pytest.raises(KioskError, match="order_locked"):
-            await host._tool("kiosk_customer", {"phone": PHONE})
+        found = await host._tool("kiosk_customer", {"phone": PHONE})
+        assert found["applies_from_next_order"] is True  # the next order's member
 
     asyncio.run(run())
 
@@ -784,6 +787,7 @@ def test_the_shown_points_are_what_the_order_can_really_spend(svc):
         state = await host._tool("kiosk_points", {"action": "use", "points": 700})
         assert state["pointsUsed"] == 700
         await host._tool("kiosk_points", {"action": "use", "all": True})
+        host._points_offered = True  # points said: not under test
         await host._tool("kiosk_checkout", {"fulfillment": "takeaway"})
         assert calls[-1]["points_used"] == 50000, "the service clamps the order itself"
 

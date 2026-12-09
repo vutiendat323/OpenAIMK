@@ -186,6 +186,72 @@ def test_usual_items_are_the_most_ordered_drinks_still_on_the_menu():
     assert auth == shop.bearer
 
 
+def test_xu_balance_is_the_result_points_of_balance():
+    """The Trend web app reads a member's Xu as `result.points` of GET /balance?userSlug=
+    (its use-balance hook, 2026-11-28); the menu greets the member with it."""
+    shop = Shop(**{"/balance": {"points": 50000}})
+    merchant = client(shop)
+    assert merchant.xu_balance(MEMBER) == 50000
+    _, _, query, auth, _ = shop.on("/balance")[0]
+    assert query == {"userSlug": MEMBER} and auth == shop.bearer
+
+
+def test_xu_balance_accepts_the_number_shapes_trend_sends():
+    """Live 2026-11-28: GET /balance answered {createdAt, points, slug} and `points` was not a
+    plain int, so the greeting showed no Xu. Numbers, decimals and numeric strings count; a
+    fraction is cut down so the kiosk never shows more than the member has."""
+    for points, expected in (
+        (50000, 50000),
+        (0, 0),
+        (50000.0, 50000),
+        ("50000", 50000),
+        ("50000.00", 50000),
+        (12.7, 12),
+        ("12.70", 12),
+    ):
+        shop = Shop(**{"/balance": {"slug": MEMBER, "points": points, "createdAt": "x"}})
+        assert client(shop).xu_balance(MEMBER) == expected, points
+
+
+def test_an_odd_xu_balance_is_none():
+    for answer in (
+        {},
+        {"points": None},
+        {"points": "abc"},
+        {"points": "NaN"},
+        {"points": -1},
+        {"points": "-5"},
+        {"points": True},
+        {"points": [5]},
+    ):
+        assert client(Shop(**{"/balance": answer})).xu_balance(MEMBER) is None, answer
+
+
+def test_an_odd_xu_balance_logs_only_the_field_names(caplog):
+    """So an unexpected /balance shape can be found from the log: names, never values."""
+    with caplog.at_level("WARNING"):
+        assert (
+            client(Shop(**{"/balance": {"coins": 7, "owner": "secretvalue"}})).xu_balance(MEMBER)
+            is None
+        )
+    text = caplog.text
+    assert "coins" in text and "owner" in text
+    assert "secretvalue" not in text and MEMBER not in text
+
+
+def test_an_unreadable_points_value_logs_its_type_never_its_value(caplog):
+    with caplog.at_level("WARNING"):
+        assert client(Shop(**{"/balance": {"points": "12abc34"}})).xu_balance(MEMBER) is None
+    assert "points is a str" in caplog.text and "12abc34" not in caplog.text
+
+
+def test_xu_balance_needs_the_staff_sign_in_and_a_slug():
+    with pytest.raises(MerchantError):
+        client(Shop(), staff=False).xu_balance(MEMBER)
+    with pytest.raises(ServiceError):
+        client(Shop()).xu_balance("../user")
+
+
 def top_row(product, quantity, day):
     return {"product": {"slug": product}, "totalQuantity": quantity, "date": day}
 

@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 PUBLISH_EVERY_S = 0.1  # the console redraws at most this often
 PLAYING_FOR_S = 1.0  # accepted audio this recent counts as "playing"
 SINK_ENV = "TREND_TARGET_AUDIO_SINK"  # a PulseAudio/PipeWire sink, e.g. headphones
+# Staff-facing refusal (the console translates it): without a sink the default one is the kiosk
+# speaker, where the guest hears their own voice late and the microphone hears it again.
+NO_HEADPHONES = "Plug in headphones and set TREND_TARGET_AUDIO_SINK first."
 # A kept packet's evidence, in the console's own labels (asd = "Audio + face", voice = voiceprint).
 EVIDENCE = {
     "kept_asd": "asd",
@@ -48,7 +51,7 @@ class TargetAudioMonitor:
     and never blocks: a packet the player cannot take at once is dropped.
 
     Played through the machine's speakers the guest's voice reaches the microphone again, so
-    staff should listen on headphones (`TREND_TARGET_AUDIO_SINK` picks the sink).
+    it plays only on headphones: without `TREND_TARGET_AUDIO_SINK` it refuses (`NO_HEADPHONES`).
     """
 
     def __init__(
@@ -90,6 +93,9 @@ class TargetAudioMonitor:
                 return
             if self._player is not None and self._player.poll() is None:
                 return
+            if self.sink is None:  # the default sink is the kiosk speaker: never play there
+                self.enabled, self.error = False, NO_HEADPHONES
+                raise ValueError(NO_HEADPHONES)
             try:
                 player = self._spawn(
                     self.argv(),

@@ -127,7 +127,8 @@ def test_native_sized_packets_render_continuously_and_status_does_not_flicker(
                 )
                 assert page.evaluate("captureSettings.autoGainControl") is False
                 assert page.evaluate("captureSettings.noiseSuppression") is False
-                assert page.evaluate("captureSettings.echoCancellation") is True
+                # One AEC (owner 2026-12-07): Easy Effects' canceller, first in the mic chain.
+                assert page.evaluate("captureSettings.echoCancellation") is False
                 if renderer == "live":
                     page.wait_for_function(
                         "() => document.querySelector('.avatar-stage video').readyState >= 2",

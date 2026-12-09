@@ -117,7 +117,7 @@ def test_merchant_receives_item_and_order_notes_and_echo_is_exact(svc):
     assert body["orderItems"][0]["note"] == "less ice"
     assert body["description"] == (
         "THẺ SỐ 1 - Mang đi. Khi thẻ rung, mời bạn đến quầy nhận món. Cảm ơn bạn! "
-        f"Ghi chú của khách: call on arrival. (AI ORDER - Kiosk {order['id']})"
+        "Ghi chú của khách: call on arrival. (AI ORDER)"
     )
     assert order["merchant"]["state"] == "created"
 

@@ -139,7 +139,10 @@ def voice_context(catalog=None, knowledge=None):
         + " The menu's item names, which guests say often: "
         + ", ".join(names)
         + (". Other names guests use for them: " + ", ".join(others) if others else "")
-        + ". Guests also say: món bán chạy, best seller, món mới, thanh toán, mang đi, tại quán."
+        # The pay and member words (2026-11-30): "trả bằng Xu" was heard as "bằng số" with every
+        # packet kept by the voice gate.
+        + ". Guests also say: món bán chạy, best seller, món mới, thanh toán, mang đi, tại quán,"
+        " Xu, trả bằng Xu, VietQR, tích điểm, dùng điểm, thành viên, voucher, mã QR, Trend."
     )
 
 
@@ -262,7 +265,7 @@ class CodexVoice:
         values = (
             "developer_instructions=" + json.dumps(INSTRUCTIONS, ensure_ascii=False),
             "model_instructions_file=" + json.dumps(str(self.home / BASE_FILE)),
-            # User decision 2026-11-12: guest reasoning medium.
+            # User decision 2026-11-12: guest reasoning medium (low tried on 2026-12-03).
             'model_reasoning_effort="medium"',
             # Codex would otherwise load the repo's coding AGENTS.md and the host's skill list
             # (~26k chars, measured 2026-11-07) into every guest turn.
@@ -700,7 +703,7 @@ class CodexVoice:
                 "config": {
                     "web_search": "disabled",
                     "features.skip_host_skill_discovery": True,
-                    # User decision 2026-11-12: upgrade guest reasoning from low to medium.
+                    # User decision 2026-11-12: guest reasoning medium (low tried on 2026-12-03).
                     "model_reasoning_effort": "medium",
                     # Codex would otherwise load the repo's coding AGENTS.md and the
                     # host's whole skill list (~26k chars, measured 2026-11-07) into

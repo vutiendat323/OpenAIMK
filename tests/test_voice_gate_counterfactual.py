@@ -60,9 +60,25 @@ def test_signals_from_log_maps_every_logged_field():
     assert s.others_talking is False
     assert s.playing is False
     assert s.guest_voice is None
-    assert s.trend_voice is None
+    assert not hasattr(s, "trend_voice")  # dropped signals in older logs are ignored cleanly
     assert s.guest_sync == 3.1
     assert len(s.pcm) == 2560
+
+
+def test_signals_from_log_carries_the_voice_score_freshness():
+    # Review I4 (2026-12-05): without them every stale reject replays as a fresh one.
+    cf = _module()
+    s = cf.signals_from_log(_line(1.0, guest_voice=0.2, voice_fresh=False, voice_silent_face=True))
+    assert s.voice_fresh is False and s.voice_silent_face is True
+    older = cf.signals_from_log(_line(1.0, guest_voice=0.2))  # logs from before the fields
+    assert older.voice_fresh is True and older.voice_silent_face is False
+
+
+def test_signals_from_log_carries_the_voice_scores_window():
+    # Second re-review M1 (2026-12-05): a replayed match vouches only for what its window heard.
+    cf = _module()
+    assert cf.signals_from_log(_line(1.0, guest_voice=0.8, voice_from=0.04)).voice_from == 0.04
+    assert cf.signals_from_log(_line(1.0, guest_voice=0.8)).voice_from is None
 
 
 def test_signals_from_log_treats_low_vad_as_no_speech():

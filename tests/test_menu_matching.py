@@ -232,8 +232,8 @@ def test_old_name_is_only_a_suggestion():
 
 def test_auto_alias_is_only_a_suggestion():
     rows = _rows()
-    hints = _hints(rows, auto={"Cà Phê Bạc Xỉu": {"aliases": ["bạc xỉu"]}})
-    match = _match(rows, "bạc xỉu", hints)
+    hints = _hints(rows, auto={"Cà Phê Bạc Xỉu": {"aliases": ["cà phê trắng"]}})
+    match = _match(rows, "cà phê trắng", hints)
     assert match["resolved_item_ids"] == []
     assert match["requires_clarification"] is True
 
@@ -341,3 +341,161 @@ def test_sound_alike_alias_needs_one_exact_word():
     assert "Dâu Kem Đá Xay" not in suggested
     assert match["resolved_item_ids"] == []
     assert {"Yaourt Dâu Đá Xay", "Yaourt Xoài Đá Xay"} <= suggested
+
+
+def _single_option_catalog():
+    return [
+        {"id": "wm", "product_id": "p-wm", "name": "Ép Dưa Hấu", "description": ""},
+        {"id": "ap", "product_id": "p-ap", "name": "Ép Táo", "description": ""},
+        {"id": "gv", "product_id": "p-gv", "name": "Ép Ổi", "description": ""},
+        {"id": "or", "product_id": "p-or", "name": "Ép Cam ", "description": ""},
+        {"id": "co", "product_id": "p-co", "name": "Nước Dừa", "description": ""},
+        {"id": "fr", "product_id": "p-fr", "name": "Trái Cây Đóng Hộp", "description": ""},
+        {"id": "bf", "product_id": "p-bf", "name": "Pizza Bò sốt nước tương", "description": ""},
+        {"id": "ym", "product_id": "p-ym", "name": "Yaourt Xoài Đá Xay", "description": ""},
+        {"id": "dk", "product_id": "p-dk", "name": "Dâu Kem Đá Xay", "description": ""},
+        {"id": "al", "product_id": "p-al", "name": "Bánh Hạnh Nhân Kem Choco", "description": ""},
+        {"id": "cn", "product_id": "p-cn", "name": "Bánh Quế Đường", "description": ""},
+        {"id": "pl", "product_id": "p-pl", "name": "Trà Đào Nhãn", "description": ""},
+        {"id": "pg", "product_id": "p-pg", "name": "Trà Lựu Nhãn", "description": ""},
+        {"id": "mr", "product_id": "p-mr", "name": "Macha Sữa Gạo Rang", "description": ""},
+        {"id": "tr", "product_id": "p-tr", "name": "Trà Sữa Gạo Rang ", "description": ""},
+        {"id": "c1", "product_id": "p-c1", "name": "Cà Phê Đen", "description": ""},
+        {"id": "c2", "product_id": "p-c2", "name": "Cà Phê Sữa", "description": ""},
+        {"id": "c3", "product_id": "p-c3", "name": "Cà Phê Muối ", "description": ""},
+        {"id": "c4", "product_id": "p-c4", "name": "Cà Phê Pudding Chuối", "description": ""},
+        {"id": "m1", "product_id": "p-m1", "name": "Matcha Pudding Chuối", "description": ""},
+        {"id": "cb1", "product_id": "p-cb1", "name": "Cold Brew Original", "description": ""},
+        {"id": "cb2", "product_id": "p-cb2", "name": "Cold Brew Chanh Vàng", "description": ""},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_id"),
+    [
+        ("dưa hấu", "wm"),
+        ("táo", "ap"),
+        ("ổi", "gv"),
+        ("xoài đá xay", "ym"),
+        ("bánh kem hạnh nhân", "al"),
+        ("bánh quế", "cn"),
+        ("chiếc bánh kem hạnh nhân", "al"),
+        ("nước ép dưa hấu", "wm"),
+        ("nước ép cam", "or"),
+        ("trái dừa tươi", "co"),
+        ("Trái Cây Đóng Hộp", "fr"),
+        ("Cho tao một táo", "ap"),
+    ],
+)
+def test_single_option_partial_and_common_names_resolve_without_clarification(query, expected_id):
+    catalog = _single_option_catalog()
+    hints = _hints(
+        catalog,
+        reviewed={
+            "Nước Dừa": {"aliases": ["dừa tươi", "nước dừa tươi"]},
+            "Dâu Kem Đá Xay": {"aliases": ["dâu kem", "dâu xay"]},
+            "Yaourt Xoài Đá Xay": {"aliases": ["sữa chua xoài", "yaourt xoài"]},
+        },
+    )
+    match = _match(catalog, query, hints)
+    assert match["resolved_item_ids"] == [expected_id]
+    assert match["suggestions"] == []
+    assert match["requires_clarification"] is False
+
+
+def test_trai_cay_is_not_stripped_as_classifier():
+    catalog = [
+        {"id": "fr", "product_id": "p-fr", "name": "Trái Cây Đóng Hộp", "description": ""},
+        {"id": "sp", "product_id": "p-sp", "name": "Pizza Thịt Cay", "description": ""},
+    ]
+    match = match_menu(catalog, ["trái cây"])["matches"][0]
+    assert match["resolved_item_ids"] == ["fr"]
+    assert "sp" not in match["item_ids"]
+
+
+def test_pronoun_tao_is_still_stripped_for_aliases():
+    rows = _rows()
+    hints = _hints(rows, reviewed={"Trà Đào Nhãn": {"old_names": ["Trà vải đào"]}})
+    match = _match(rows, "Cho tao một trà vải đào", hints)
+    assert match["resolved_item_ids"] == []
+    assert [s["item_id"] for s in match["suggestions"]] == [_id(rows, "Trà Đào Nhãn")]
+    assert match["requires_clarification"] is True
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["cà phê", "cafe", "trà nhãn", "sữa gạo rang", "pudding chuối", "trà", "cold brew"],
+)
+def test_multi_option_names_still_require_clarification(query):
+    catalog = _single_option_catalog()
+    hints = _hints(
+        catalog,
+        reviewed={"Cold Brew Original": {"aliases": ["cold brew"]}},
+    )
+    match = _match(catalog, query, hints)
+    assert match["resolved_item_ids"] == []
+    assert match["suggestions"]
+    assert match["requires_clarification"] is True
+
+
+@pytest.mark.parametrize("query", ["cà phê", "trà"])
+def test_generic_family_word_still_requires_clarification_even_with_one_item(query):
+    catalog = [{"id": "c1", "name": "Cà Phê Sữa"}, {"id": "t1", "name": "Trà Bắc"}]
+    match = match_menu(catalog, [query])["matches"][0]
+    assert match["resolved_item_ids"] == []
+    assert match["requires_clarification"] is True
+
+
+def test_single_option_partial_competing_with_other_item_alias_requires_clarification():
+    catalog = [
+        {"id": "a", "product_id": "p-a", "name": "Trà Đào Nhãn", "description": ""},
+        {"id": "b", "product_id": "p-b", "name": "Matcha Kem", "description": ""},
+    ]
+    hints = _hints(catalog, reviewed={"Matcha Kem": {"aliases": ["đào"]}})
+    match = _match(catalog, "đào", hints)
+    assert match["resolved_item_ids"] == []
+    assert {s["item_id"] for s in match["suggestions"]} == {"a", "b"}
+    assert match["requires_clarification"] is True
+
+
+def test_xoai_da_xay_does_not_pull_dau_kem_via_two_letter_sound_alike():
+    catalog = _single_option_catalog()
+    hints = _hints(catalog, reviewed={"Dâu Kem Đá Xay": {"aliases": ["dâu xay"]}})
+    match = _match(catalog, "xoài đá xay", hints)
+    assert match["resolved_item_ids"] == ["ym"]
+    assert "dk" not in match["item_ids"]
+    assert match["requires_clarification"] is False
+
+
+# "Chè" is the northern word for tea (2026-12-09, owner): the agent's search hears it as "trà".
+@pytest.mark.parametrize("query", ["chè bắc", "Cho mình 2 ly Chè Bắc nhé", "CHÈ BẮC"])
+def test_che_is_heard_as_tra(items, query):
+    result = match_menu(items, [query])
+    assert [item["name"] for item in result["items"]] == ["Trà Bắc"]
+    assert result["requires_clarification"] is False
+
+
+def test_che_alone_asks_like_tra(items):
+    che = match_menu(items, ["chè"])["matches"][0]
+    tra = match_menu(items, ["trà"])["matches"][0]
+    assert che["requires_clarification"] is True
+    assert che["resolved_item_ids"] == tra["resolved_item_ids"] == []
+    assert che["suggestions"] == tra["suggestions"]
+
+
+def test_only_the_word_che_becomes_tra():
+    from trendcoffee.menu_matching import _normalize
+
+    assert _normalize("chè") == "tra"
+    assert _normalize("Chè Đào") == "tra dao"
+    # Words that only lose their accents into "che" stay what they are.
+    assert _normalize("chế biến") == "che bien"
+    assert _normalize("che phủ") == "che phu"
+    assert _normalize("chèn") == "chen"
+
+
+def test_mon_che_is_the_tea_category():
+    from trendcoffee.menu_matching import resolve_category
+
+    categories = [{"id": "c1", "name": "cà phê"}, {"id": "t1", "name": "món trà"}]
+    assert resolve_category("món chè", categories)["id"] == "t1"

@@ -81,7 +81,7 @@ def test_dine_in_description_reads_as_one_short_paragraph():
         "order_note": "ít đá",
     }
     assert order_description(carded) == (
-        f"THẺ SỐ 7 - Bàn 05. {NOTICE} Ghi chú của khách: ít đá. (AI ORDER - Kiosk abc)"
+        f"THẺ SỐ 7 - Bàn 05. {NOTICE} Ghi chú của khách: ít đá. (AI ORDER)"
     )
 
 
@@ -89,14 +89,14 @@ def test_takeaway_description_says_mang_di():
     from trendcoffee.merchant import order_description
 
     carded = {"id": "abc", "vibrating_card": 12, "fulfillment": "takeaway", "table_label": None}
-    assert order_description(carded) == f"THẺ SỐ 12 - Mang đi. {NOTICE} (AI ORDER - Kiosk abc)"
+    assert order_description(carded) == f"THẺ SỐ 12 - Mang đi. {NOTICE} (AI ORDER)"
 
 
 def test_dine_in_without_table_label_names_only_the_card():
     from trendcoffee.merchant import order_description
 
     carded = {"id": "abc", "vibrating_card": 3, "fulfillment": "at_table", "table_label": None}
-    assert order_description(carded) == f"THẺ SỐ 3. {NOTICE} (AI ORDER - Kiosk abc)"
+    assert order_description(carded) == f"THẺ SỐ 3. {NOTICE} (AI ORDER)"
 
 
 def test_the_description_has_no_line_breaks():
@@ -238,6 +238,8 @@ def test_orders_already_on_the_merchant_keep_validating_in_every_earlier_wording
         f"Cảm ơn quý khách!\n{key}",
         f"AI ORDER\nTHẺ SỐ {n} · Mang đi\nKhi thẻ rung, mời quý khách đến quầy nhận món. "
         f"Cảm ơn quý khách!\n{key}",
+        # The paragraph form with the kiosk order id, until 2026-12-02 (the bill printed it).
+        f"THẺ SỐ {n} - Mang đi. {NOTICE} (AI ORDER - {key})",
     ]
     for description in earlier:
         echo = remote_order(description=description, type="take-out")

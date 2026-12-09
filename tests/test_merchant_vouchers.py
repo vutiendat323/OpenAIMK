@@ -462,3 +462,104 @@ def test_the_group_voucher_switch_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("TREND_GROUP_VOUCHERS", "0")
     assert from_environment().group_vouchers_enabled is False
     assert client(Shop()).group_vouchers_enabled is True, "a client is on by default"
+
+
+# Voucher QR scan (spec 2026-12-02-kiosk-voucher-qr-scan-design.md): the QR holds the slug; the
+# POS looks it up by slug, then by code. Guests with no member validate on the public route
+# (live 2026-12-02: user "" accepted TestAI2611, refused VIP20%TC with 143416).
+QR_SLUG = "ffc6043e7a"
+
+
+def lookup(slugs=None, codes=None, status=None):
+    """/voucher/specific/public answering by slug or by code; `status` answers every call."""
+
+    def answer(request):
+        params = request.url.params
+        if status is not None:
+            return httpx.Response(status, json={"message": "down " + str(params)})
+        found = (slugs or {}).get(params.get("slug")) or (codes or {}).get(params.get("code"))
+        if found is None:
+            return httpx.Response(400, json={"message": "Voucher not found"})
+        return httpx.Response(200, json={"result": found})
+
+    return answer
+
+
+def specific_calls(shop):
+    return [query for _, _, query, _, _ in shop.on("/voucher/specific/public")]
+
+
+def test_a_qr_is_looked_up_by_slug_first():
+    raw = raw_voucher(slug=QR_SLUG, code="TestAI2611")
+    shop = Shop(**{"/voucher/specific/public": lookup(slugs={QR_SLUG: raw})})
+    assert client(shop).voucher_by_qr(QR_SLUG)["code"] == "TestAI2611"
+    assert specific_calls(shop) == [{"slug": QR_SLUG}]
+
+
+def test_a_qr_not_found_by_slug_is_tried_as_a_code():
+    raw = raw_voucher(code="SALE10")
+    shop = Shop(**{"/voucher/specific/public": lookup(codes={"SALE10": raw})})
+    assert client(shop).voucher_by_qr("SALE10") == raw
+    assert specific_calls(shop) == [{"slug": "SALE10"}, {"code": "SALE10"}]
+
+
+def test_a_qr_found_by_neither_is_none():
+    shop = Shop(**{"/voucher/specific/public": lookup()})
+    assert client(shop).voucher_by_qr(QR_SLUG) is None
+
+
+def test_a_qr_longer_than_a_code_is_not_tried_as_a_code():
+    shop = Shop(**{"/voucher/specific/public": lookup()})
+    assert client(shop).voucher_by_qr("a" * 60) is None
+    assert specific_calls(shop) == [{"slug": "a" * 60}]
+
+
+def test_an_invalid_qr_identifier_is_refused_before_asking():
+    shop = Shop(**{"/voucher/specific/public": lookup()})
+    for identifier in ("", "   ", None, "a" * 129):
+        with pytest.raises(ServiceError) as caught:
+            client(shop).voucher_by_qr(identifier)
+        assert caught.value.code == "invalid_voucher_code"
+    assert specific_calls(shop) == []
+
+
+def test_a_qr_lookup_hides_the_identifier_from_the_log(caplog):
+    shop = Shop(**{"/voucher/specific/public": lookup(status=500)})
+    with pytest.raises(MerchantError) as caught:
+        client(shop).voucher_by_qr(QR_SLUG)
+    assert "rejected" in caplog.text
+    for text in (caplog.text, caught.value.reason):
+        assert QR_SLUG not in text
+
+
+def test_validate_without_a_member_uses_the_public_route():
+    shop = Shop(**{"/voucher/validate/public": lambda r: httpx.Response(201, json={})})
+    assert client(shop).validate_voucher(QR_SLUG, None, lines()) is None
+    assert shop.on("/voucher/validate") == []
+    method, _, _, auth, body = shop.on("/voucher/validate/public")[0]
+    assert (method, auth) == ("POST", None)
+    assert body == {
+        "voucher": QR_SLUG,
+        "user": "",
+        "orderItems": [{"quantity": 2, "variant": "coffee"}],
+    }
+
+
+def test_validate_without_a_member_maps_a_refusal(caplog):
+    def refuse(request):
+        return httpx.Response(
+            400, json={"statusCode": 143416, "message": "Must verify identity to use voucher"}
+        )
+
+    merchant = client(Shop(**{"/voucher/validate/public": refuse}))
+    with pytest.raises(MerchantError) as caught:
+        merchant.validate_voucher(QR_SLUG, None, lines(), secret=QR_SLUG)
+    assert caught.value.code == "voucher_rejected"
+    assert "verify identity" in caught.value.reason
+    assert QR_SLUG not in caplog.text
+
+
+def test_validate_without_a_member_still_checks_the_voucher_slug():
+    with pytest.raises(ServiceError) as caught:
+        client(Shop()).validate_voucher("no good/../", None, lines())
+    assert caught.value.code == "invalid_voucher"

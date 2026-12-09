@@ -44,14 +44,16 @@ def create_server(service):
         queries: list[str] | None = None,
         item_ids: list[str] | None = None,
         category: str | None = None,
+        categories: list[str] | None = None,
         min_price_vnd: int | None = None,
         max_price_vnd: int | None = None,
         sort: str | None = None,
     ) -> dict[str, Any]:
         """Read the full menu with no arguments; reason over it for broad preferences.
-        Category/price questions: ONE call with category ('trà', 'cà phê', 'bánh', 'sinh tố')
+        Category/price questions: ONE call with category ('trà', 'cà phê', 'bánh', 'sinh tố'),
+        or categories=['sinh tố', 'món ăn'] for multiple categories together,
         and/or min_price_vnd/max_price_vnd (integer VND) and sort='price_asc'|'price_desc';
-        it returns every matching item. unknown_category lists the real categories.
+        it returns every matching item. unknown_category / unknown_categories lists real categories.
         Return chosen real item_ids to display/verify recommendations without keyword matching.
         For named drinks, optionally pass queries=['cà phê muối','cà phê sữa','trà bắc'].
         Each drink is independent; inspect resolved_item_ids, suggestions and requires_clarification.
@@ -63,6 +65,7 @@ def create_server(service):
             queries,
             item_ids=item_ids,
             category=category,
+            categories=categories,
             min_price_vnd=min_price_vnd,
             max_price_vnd=max_price_vnd,
             sort=sort,

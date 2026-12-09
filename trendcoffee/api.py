@@ -12,16 +12,21 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from . import menu_knowledge
+from . import dashboard, menu_knowledge
 from .agent import Agent
 from .merchant import VOUCHER_CODE_CHARS, from_environment
 from .service import Service, ServiceError
+
+# Kiosk socket messages answered at once, never queued behind a slow command: a late `playback`
+# would let the voice gate take Trend's own voice for the guest's.
+PROMPT_COMMANDS = ("playback", "activity", "camera_stats", "speaker_stats")
 
 
 class Input(BaseModel):
@@ -106,7 +111,13 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     from .hidden_voucher import for_service
 
     # Also kept next to the database; a saved code replaces the environment's from now on.
-    hidden_voucher = for_service(svc)
+    campaigns = getattr(svc, "campaigns", None)
+    hidden_voucher = for_service(
+        svc,
+        campaign_running=(
+            (lambda: campaigns.running() is not None) if campaigns is not None else None
+        ),
+    )
     secret = staff_token if staff_token is not None else os.environ.get("TREND_STAFF_TOKEN", "")
     # Temporary switch (TREND_STAFF_PROMPT=off): Settings and the microphone buttons open without
     # the staff code prompt, so only Ctrl+Alt+S guards them. Staff HTTP routes keep the token.
@@ -171,7 +182,9 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
         if size > 32768:
             return JSONResponse(status_code=413, content={"error": "body_too_large"})
         request.state.style_nonce = (
-            secrets.token_urlsafe(24) if request.url.path in ("/", "/index.html") else None
+            secrets.token_urlsafe(24)
+            if request.url.path in ("/", "/index.html", "/dashboard", "/dashboard.html")
+            else None
         )
         response = await call_next(request)
         elapsed = (time.perf_counter() - started) * 1000
@@ -295,6 +308,39 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
             async with send_lock:
                 await socket.send_json(event)
 
+        async def answer(message):
+            ident = message.get("id")
+            try:
+                result = await kiosk_host.command(message)
+                await send(
+                    {
+                        "type": "result",
+                        "id": ident,
+                        "result": result,
+                        "generation": kiosk_host.generation,
+                    }
+                )
+            except ServiceError as error:
+                await send(
+                    {
+                        "type": "error",
+                        "id": ident,
+                        "error": error.code,
+                        "generation": kiosk_host.generation,
+                    }
+                )
+
+        # The screen's commands run one by one beside the receive loop, which must keep reading
+        # the microphone. Live 2026-12-03 15:45:49 a touch checkout held the loop 3.3 s; the
+        # packets behind it came in one burst, the lip-sync clock was anchored on it and the
+        # voice gate silenced the guest for the rest of the session.
+        commands = asyncio.Queue()
+
+        async def run_commands():
+            while (message := await commands.get()) is not None:
+                await answer(message)
+
+        worker = receiving = None
         try:
             message = await asyncio.wait_for(socket.receive_text(), 5)
             if len(message) > 4096:
@@ -310,8 +356,13 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
                 require_microphone=True,
             )
             kiosk_host.start_background()
+            worker = asyncio.create_task(run_commands())
             while True:
-                incoming = await socket.receive()
+                receiving = asyncio.create_task(socket.receive())
+                await asyncio.wait({receiving, worker}, return_when=asyncio.FIRST_COMPLETED)
+                if worker.done():  # only a broken command ends it: the socket closes, as before
+                    worker.result()
+                incoming = receiving.result()
                 if incoming["type"] == "websocket.disconnect":
                     break
                 raw = incoming.get("bytes")
@@ -329,34 +380,30 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
                 if len(raw) > 16384:
                     raise ServiceError("invalid_kiosk_command")
                 message = json.loads(raw)
-                ident = message.get("id")
-                try:
-                    result = await kiosk_host.command(message)
-                    await send(
-                        {
-                            "type": "result",
-                            "id": ident,
-                            "result": result,
-                            "generation": kiosk_host.generation,
-                        }
-                    )
-                except ServiceError as error:
-                    await send(
-                        {
-                            "type": "error",
-                            "id": ident,
-                            "error": error.code,
-                            "generation": kiosk_host.generation,
-                        }
-                    )
+                if not isinstance(message, dict):
+                    raise ServiceError("invalid_kiosk_command")
+                if message.get("type") in PROMPT_COMMANDS:
+                    await answer(message)
+                else:
+                    commands.put_nowait(message)
         except (TimeoutError, ServiceError, WebSocketDisconnect, ValueError, TypeError) as error:
             ended = f"{type(error).__name__} {getattr(error, 'code', '')}".strip()
             with contextlib.suppress(Exception):
                 await socket.close(code=1008)
         except BaseException as error:
             ended = f"{type(error).__name__}: {error}"
+            if worker and isinstance(error, asyncio.CancelledError):
+                worker.cancel()  # the API is stopping
             raise
         finally:
+            if receiving:
+                receiving.cancel()
+            if worker:
+                # A running command ends before the kiosk detaches, as it did inside the loop: a
+                # cancelled checkout would leave an order at the merchant the kiosk does not know.
+                commands.put_nowait(None)
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await worker
             # Each socket end detaches the kiosk and releases the device camera in Visual.
             logging.getLogger(__name__).warning(
                 "Kiosk socket ended at %s: %s", time.strftime("%H:%M:%S"), ended
@@ -477,12 +524,112 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
             "p99_ms": percentile(0.99),
         }
 
+    @app.get("/api/staff/dashboard/overview", dependencies=[Depends(staff)])
+    def dashboard_overview(start: str = Query(alias="from"), end: str = Query(alias="to")):
+        return dashboard.overview(svc.store, *dashboard.parse_range(start, end))
+
+    @app.get("/api/staff/dashboard/orders", dependencies=[Depends(staff)])
+    def dashboard_orders(
+        start: str = Query(alias="from"),
+        end: str = Query(alias="to"),
+        paid: Literal["all", "paid", "unpaid"] = "all",
+        method: Literal["all", "cash", "bank", "card", "xu"] = "all",
+        q: str = Query(default="", max_length=100),
+        page: int = Query(default=1, ge=1),
+    ):
+        first, last = dashboard.parse_range(start, end)
+        return dashboard.list_orders(svc.store, first, last, paid, method, q, page)
+
+    # Reward / Marketing campaigns (staff only). Bodies are plain JSON objects, checked by
+    # campaigns.validate; the staff dependency runs first, so a bad token never reaches the body.
+    async def json_object(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise ServiceError("invalid_request", 400) from None
+        if not isinstance(body, dict):
+            raise ServiceError("invalid_request", 400)
+        return body
+
+    def given(campaign_id: str) -> int:
+        return dashboard.campaign_report(svc.store, campaign_id, None, None)["given"]
+
+    @app.get("/api/staff/campaigns", dependencies=[Depends(staff)])
+    def campaigns_list():
+        listing = svc.campaigns.list()
+        return {
+            **listing,
+            "campaigns": [{**c, "given": given(c["id"])} for c in listing["campaigns"]],
+        }
+
+    @app.post("/api/staff/campaigns", dependencies=[Depends(staff)])
+    def campaign_create(body: dict = Depends(json_object)):
+        return svc.campaigns.create(body)
+
+    @app.put("/api/staff/campaigns/{campaign_id}", dependencies=[Depends(staff)])
+    def campaign_save(campaign_id: str, body: dict = Depends(json_object)):
+        return svc.campaigns.save(campaign_id, body)
+
+    @app.put("/api/staff/campaigns/{campaign_id}/stock", dependencies=[Depends(staff)])
+    def campaign_stock(campaign_id: str, body: dict = Depends(json_object)):
+        return svc.campaigns.set_stock(campaign_id, body)
+
+    @app.get("/api/staff/campaigns/{campaign_id}/report", dependencies=[Depends(staff)])
+    def campaign_report(
+        campaign_id: str,
+        start: str | None = Query(default=None, alias="from"),
+        end: str | None = Query(default=None, alias="to"),
+    ):
+        svc.campaigns.get(campaign_id)  # 404 for an unknown campaign
+        if start is None and end is None:
+            first = last = None
+        elif start is None or end is None:
+            raise ServiceError("invalid_date_range", 400)
+        else:
+            first, last = dashboard.parse_range(start, end)
+        return dashboard.campaign_report(svc.store, campaign_id, first, last)
+
+    @app.get("/api/staff/campaigns/{campaign_id}/log", dependencies=[Depends(staff)])
+    def campaign_log(campaign_id: str):
+        svc.campaigns.get(campaign_id)  # 404 for an unknown campaign
+        return svc.campaigns.log(campaign_id)
+
+    @app.post("/api/staff/campaigns/{campaign_id}/{action}", dependencies=[Depends(staff)])
+    def campaign_act(campaign_id: str, action: str):
+        return svc.campaigns.act(campaign_id, action)
+
+    @app.delete("/api/staff/campaigns/{campaign_id}", dependencies=[Depends(staff)])
+    def campaign_delete(campaign_id: str):
+        svc.campaigns.delete(campaign_id)
+        return {"deleted": True}
+
+    @app.get("/api/staff/gift-items", dependencies=[Depends(staff)])
+    def gift_items():
+        read = getattr(svc.merchant, "gift_menu_items", None)
+        menu = read() if read else None
+        if not isinstance(menu, dict):
+            return {"items": [], "readable": False}
+        return {
+            "items": [
+                {"product": product, "name": item.get("name"), "available": item.get("available")}
+                for product, item in menu.items()
+            ],
+            "readable": True,
+        }
+
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     @app.get("/index.html", response_class=HTMLResponse, include_in_schema=False)
     def kiosk(request: Request):
         template = (Path(__file__).parent / "static" / "index.html").read_text()
         page = template.replace("__CSP_NONCE__", request.state.style_nonce)
         return HTMLResponse(page.replace("__STAFF_PROMPT__", staff_prompt))
+
+    # The staff dashboard is its own page: the guest kiosk's bundle does not carry it.
+    @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
+    @app.get("/dashboard.html", response_class=HTMLResponse, include_in_schema=False)
+    def staff_dashboard(request: Request):
+        template = (Path(__file__).parent / "static" / "dashboard.html").read_text()
+        return HTMLResponse(template.replace("__CSP_NONCE__", request.state.style_nonce))
 
     app.mount(
         "/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="console"

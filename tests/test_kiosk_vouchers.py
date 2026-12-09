@@ -21,20 +21,24 @@ from test_service_vouchers import TYPED, VoucherShop, metro
 
 from trendcoffee.codex_voice import INSTRUCTIONS
 from trendcoffee.kiosk import TOOLS, InteractionHost, KioskError, public_order
+from trendcoffee.next_say import VOUCHER_POPUP
 
 PHONE = "0900000001"  # a fake number
 VIP_SLUG, METRO_SLUG, MEMBER_SLUG = "vipslug77", "metroslug88", "memberslug99"
 MEMBER = {"found": True, "slug": MEMBER_SLUG, "label": "An", "points": 50000, "usual_items": []}
 VIP = raw_voucher(code="VIP20%TC", slug=VIP_SLUG, title="VIP20%TC", value=20)
 METRO = metro(slug=METRO_SLUG)
+ENTRY_OPEN = {"entry_open": True, "say": VOUCHER_POPUP}
 PRIVATE = (VIP_SLUG, METRO_SLUG, MEMBER_SLUG, TYPED, PHONE)
 NO_LONGER = "voucher_no_longer_applies"
 
 
-def voucher_host(svc, shop, events=None):
+def voucher_host(svc, shop, events=None, *, points=0):
+    """The member has no points unless asked: they are used by default (owner, 2026-12-03) and
+    would change every total here."""
     svc.ingest({"menu": {"items": MENU}})
     connect(svc, shop)
-    with_member(svc, MEMBER)
+    with_member(svc, {**MEMBER, "points": points})
     return host_for(svc, events)
 
 
@@ -62,8 +66,8 @@ def voucher_calls(shop):
 
 
 def decided(host):
-    """The guest already answered the points offer (2026-11-27): not what this test checks,
-    so the first spoken yes is not held for it (tests/test_kiosk_points_offer.py)."""
+    """The points were already told or decided: not what this test checks, so the first
+    spoken yes is not held for them (tests/test_kiosk_points_offer.py)."""
     host._points_offered = True
 
 
@@ -72,10 +76,13 @@ def test_member_gets_the_group_voucher_on_screen_without_its_slug(svc, caplog):
 
     async def run():
         events = []
-        host = voucher_host(svc, VoucherShop(eligible=[VIP]), events)
+        host = voucher_host(svc, VoucherShop(eligible=[VIP]), events, points=50000)
         cart = await coffee(host)
         assert cart["voucher"] is None and cart["payableVnd"] == 35000
         found = await member(host)
+        # Used by default, after the voucher, and they leave 1,000 đ to pay.
+        assert found["pointsUsed"] == 27000 and found["payableVnd"] == 1000
+        assert (await host._tool("kiosk_points", {"action": "cancel"}))["pointsUsed"] == 0
         snapshot = host.snapshot()
         assert snapshot["voucher"] == {
             "title": "VIP20%TC",
@@ -86,7 +93,7 @@ def test_member_gets_the_group_voucher_on_screen_without_its_slug(svc, caplog):
             "error": None,
         }
         assert snapshot["payableVnd"] == 28000 and snapshot["voucherEntry"] is True
-        assert found["voucher"]["title"] == "VIP20%TC" and found["payableVnd"] == 28000
+        assert found["voucher"]["title"] == "VIP20%TC"
         # Points come off after the voucher, and leave 1,000 đ to pay.
         state = await host._tool("kiosk_points", {"action": "use", "all": True})
         assert state["pointsUsed"] == 27000 and state["payableVnd"] == 1000
@@ -104,9 +111,11 @@ def test_typed_code_never_reaches_codex_or_results(svc, caplog):
         shop = VoucherShop(codes={TYPED: METRO})
         host = voucher_host(svc, shop, events)
         replies = [await act(host, type="voucher_code", value=TYPED)]
-        assert replies[-1]["voucher"]["error"] == "voucher_needs_member"
+        # Since 2026-12-02 (owner B) a guest with no member may type a code: only drinks come
+        # first. Whether this voucher needs the member is the shop's answer (below).
+        assert replies[-1]["voucher"]["error"] == "voucher_needs_cart"
         replies.append(await host._tool("kiosk_voucher", {"action": "enter"}))
-        assert replies[-1] == {"error": "voucher_needs_member"}
+        assert replies[-1] == {"error": "voucher_needs_cart"}
         replies.append(await member(host))
         replies.append(await act(host, type="voucher_code", value=TYPED))
         assert replies[-1]["voucher"]["error"] == "voucher_needs_cart"
@@ -182,11 +191,12 @@ def test_checkout_places_the_chosen_voucher_and_shows_the_qr_amount(svc):
     async def run():
         events = []
         shop = VoucherShop(eligible=[VIP])
-        host = voucher_host(svc, shop, events)
+        host = voucher_host(svc, shop, events, points=50000)
         calls = recording_checkout(svc)
         await coffee(host)
         await member(host)
         await host._tool("kiosk_points", {"action": "use", "points": 1000})
+        host._points_offered = True  # points said: not under test
         order = await host._tool("kiosk_checkout", {"fulfillment": "takeaway"})
         assert calls[-1]["voucher"]["slug"] == VIP_SLUG
         assert shop.bodies("/orders")[0]["voucher"] == VIP_SLUG
@@ -627,14 +637,14 @@ def test_kiosk_voucher_schema_is_flat_and_rules_stay_under_the_cap():
     described = tools["kiosk_voucher"]["description"]
     for words in (
         "Trend never reads or spells a code",
-        "'Bạn gõ mã giảm giá trên màn hình nhé'",
+        "'Bạn đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé'",
         "'Mã này cần tài khoản Trend, bạn đọc hoặc gõ số điện thoại giúp mình nhé.'",
         "'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payable> đồng'",
         "'không dùng voucher' (off), 'dùng lại voucher' (on) or pick another (choose)",
     ):
         assert words in described
     assert (
-        "on voucher_dropped say the voucher no longer applies and the new total, then ask again"
+        "points_applied, total_changed, voucher_dropped: nothing was placed"
         in tools["kiosk_checkout"]["description"]
     )
     rules = " ".join(INSTRUCTIONS.split())
@@ -758,7 +768,7 @@ def test_a_smaller_voucher_chosen_by_touch_is_said_before_the_next_voice_order(s
 def test_points_cancelled_by_touch_are_said_before_the_next_voice_order(svc):
     async def run():
         shop = VoucherShop(eligible=[VIP])
-        host = voucher_host(svc, shop)
+        host = voucher_host(svc, shop, points=50000)
         await coffee(host)
         await member(host)
         used = await host._tool("kiosk_points", {"action": "use", "points": 1000})
@@ -935,7 +945,7 @@ def test_the_voice_callback_records_the_told_total(svc):
         svc.ingest({"menu": {"items": MENU}})
         shop = VoucherShop(eligible=[ONLY_BANK])
         connect(svc, shop)
-        with_member(svc, MEMBER)
+        with_member(svc, {**MEMBER, "points": 0})
         codex = FakeCodex()
 
         async def send(event):
@@ -1069,10 +1079,9 @@ def test_trend_says_a_pos_refusal_in_its_own_words():
 
 def test_trend_is_told_what_to_say_on_total_changed():
     described = {tool["name"]: tool for tool in TOOLS}["kiosk_checkout"]["description"]
-    assert "On total_changed nothing was placed" in described
-    assert "the total is now higher than the last total you said" in described
+    assert "points_applied, total_changed, voucher_dropped: nothing was placed" in described
+    assert "say `say`, then follow `next`" in described
     assert "the guest changed the cart on the screen" not in described
-    assert "ask again whether to pay" in described
 
 
 def test_trend_is_told_to_announce_a_new_voucher_once():
@@ -1080,5 +1089,119 @@ def test_trend_is_told_to_announce_a_new_voucher_once():
     from trendcoffee.kiosk import TOOLS
 
     checkout = next(t for t in TOOLS if t["name"] == "kiosk_checkout")["description"]
-    assert "you have not told the guest yet, tell them once in that same reply" in checkout
-    assert "'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payableVnd> đồng.'" in checkout
+    # Since 2026-12-03 the held cart's `say` announces it (tests/test_next_say.py).
+    assert "`say` already tells the guest the voucher, the points and the new total" in checkout
+
+
+# Guests with no member (owner B, 2026-12-02; spec 2026-12-02-kiosk-voucher-qr-scan-design.md):
+# a voucher that verifies no identity applies to them; one that does still asks for the phone.
+OPEN_SLUG = "ffc6043e7a"
+OPEN = raw_voucher(
+    code="TestAI2611",
+    slug=OPEN_SLUG,
+    title="TestAI2611",
+    value=10,
+    minOrderValue=0,
+    isVerificationIdentity=False,
+)
+
+
+def guest_host(svc, shop, events=None):
+    """A guest who has not signed in (the member lookup would find MEMBER)."""
+    return voucher_host(svc, shop, events)
+
+
+def test_a_guest_without_a_member_applies_a_code_that_needs_no_identity(svc, caplog):
+    caplog.set_level(logging.DEBUG, logger="trendcoffee")
+
+    async def run():
+        events = []
+        shop = VoucherShop(codes={"TestAI2611": OPEN})
+        host = guest_host(svc, shop, events)
+        await coffee(host)
+        reply = await act(host, type="voucher_code", value="TestAI2611")
+        assert host.member is None
+        assert reply["voucher"]["title"] == "Mã giảm giá" and reply["voucher"]["percent"] == 10
+        assert reply["voucher"]["error"] is None and reply["payableVnd"] == 31500
+        assert shop.bodies("/voucher/validate/public")[0]["user"] == ""
+        text = json.dumps([reply, events], ensure_ascii=False) + caplog.text
+        assert OPEN_SLUG not in text and "testai2611" not in text.lower()
+
+    asyncio.run(run())
+
+
+def test_a_guest_without_a_member_is_asked_to_sign_in_for_an_identity_code(svc):
+    async def run():
+        shop = VoucherShop(codes={TYPED: METRO})
+        host = guest_host(svc, shop)
+        await coffee(host)
+        reply = await act(host, type="voucher_code", value=TYPED)
+        assert reply["voucher"]["error"] == "voucher_needs_member"
+        assert reply["voucher"]["title"] is None
+        assert shop.bodies("/voucher/validate/public") == []
+
+    asyncio.run(run())
+
+
+def test_a_guest_voucher_stays_after_the_guest_signs_in(svc):
+    async def run():
+        shop = VoucherShop(codes={"TestAI2611": OPEN})
+        host = guest_host(svc, shop)
+        await coffee(host)
+        await act(host, type="voucher_code", value="TestAI2611")
+        reply = await member(host)
+        assert host.member is not None
+        assert reply["voucher"]["title"] == "Mã giảm giá" and reply["voucher"]["error"] is None
+        assert shop.bodies("/voucher/validate")[-1]["user"] == MEMBER_SLUG
+        await coffee(host)  # checked again, now for the member, on the staff route
+        assert host.snapshot()["voucher"]["title"] == "Mã giảm giá"
+
+    asyncio.run(run())
+
+
+def test_a_guest_voucher_is_rechecked_without_a_member_on_a_cart_change(svc):
+    async def run():
+        shop = VoucherShop(codes={"TestAI2611": OPEN})
+        host = guest_host(svc, shop)
+        await coffee(host)
+        await act(host, type="voucher_code", value="TestAI2611")
+        shop.refusals[OPEN_SLUG] = (400, "Voucher has expired")
+        reply = await coffee(host, 2)
+        assert reply["voucher"]["title"] is None
+        assert reply["voucher"]["error"] == "voucher_no_longer_applies"
+        assert len(shop.bodies("/voucher/validate/public")) == 2
+
+    asyncio.run(run())
+
+
+def test_kiosk_voucher_enter_opens_without_a_member(svc):
+    async def run():
+        events = []
+        host = guest_host(svc, VoucherShop(), events)
+        await coffee(host)
+        assert await host._tool("kiosk_voucher", {"action": "enter"}) == ENTRY_OPEN
+        assert [e for e in events if e["type"] == "action"][-1]["name"] == "voucher_entry"
+
+    asyncio.run(run())
+
+
+def test_the_voucher_tool_says_some_codes_need_the_phone():
+    text = next(tool for tool in TOOLS if tool["name"] == "kiosk_voucher")["description"]
+    assert "a code needs the guest's phone first" not in text
+    assert "some codes need the guest's phone first" in text
+    assert "voucher_needs_member" in text
+
+
+def test_a_guest_without_a_member_places_the_order_with_the_voucher(svc):
+    async def run():
+        shop = VoucherShop(codes={"TestAI2611": OPEN})
+        host = guest_host(svc, shop)
+        await coffee(host)
+        await act(host, type="voucher_code", value="TestAI2611")
+        order = await host._tool("kiosk_checkout", {"fulfillment": "takeaway"})
+        assert shop.bodies("/orders")[0]["voucher"] == OPEN_SLUG
+        assert order["voucher"] == {"title": "Mã giảm giá", "percent": 10, "discount_vnd": 3500}
+        assert order["payment"]["amount_vnd"] == 31500 and order["payable_vnd"] == 31500
+        assert not leaks(order) and OPEN_SLUG not in json.dumps(order)
+
+    asyncio.run(run())

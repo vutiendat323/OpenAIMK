@@ -30,7 +30,8 @@ def test_agent_display_tools_emit_navigation_without_checkout(svc):
                 ("kiosk_menu", {}, "menu"),
                 ("kiosk_cart", {"action": "view"}, "cart"),
                 ("kiosk_payment", {}, "payment"),
-                ("kiosk_progress", {}, "progress"),
+                # No paid order yet: "đơn của tôi" shows Thanh toán (checkout steps, 2026-11-28).
+                ("kiosk_progress", {}, "payment"),
             ]:
                 await tool({"tool": name, "arguments": args})
                 assert [e for e in events if e["type"] == "view"][-1]["view"] == view
@@ -126,17 +127,13 @@ def test_customer_navigation_sidebar(svc, width, tmp_path, merchant_connected):
                     resize.focus()
                     page.keyboard.press("ArrowRight")
                     assert panel.bounding_box()["width"] < before + 70
-                panel.get_by_role("button", name="Thanh toán", exact=True).click()
-                expect(
-                    panel.get_by_text("Chưa có đơn hàng để hiển thị QR thanh toán.")
-                ).to_be_visible()
-                panel.get_by_role("button", name="Đơn đã đặt", exact=True).click()
-                expect(panel.locator("#progress-panel-title")).to_be_visible()
-                expect(panel.get_by_text("Chưa có yêu cầu nào", exact=True)).to_be_visible()
-                expect(panel.get_by_role("button", name="Cập nhật tiến độ")).to_have_count(0)
+                # Checkout steps (2026-11-28): with an empty cart only Xem lại giỏ opens.
+                expect(panel.get_by_role("button", name="Xem lại giỏ", exact=True)).to_be_enabled()
+                expect(panel.get_by_role("button", name="Thanh toán", exact=True)).to_be_disabled()
+                expect(panel.get_by_role("button", name="Hoàn tất", exact=True)).to_be_disabled()
                 empty_preview = Path("output/kiosk-navigation")
                 empty_preview.mkdir(parents=True, exist_ok=True)
-                panel.screenshot(path=str(empty_preview / f"orders-empty-{width}.png"))
+                panel.screenshot(path=str(empty_preview / f"steps-empty-{width}.png"))
                 assert not submissions
                 expect(page.locator(".checkout-dock-action")).to_be_disabled()
                 expect(page.locator(".checkout-dock-cancel")).to_be_visible()
@@ -186,10 +183,10 @@ def test_customer_navigation_sidebar(svc, width, tmp_path, merchant_connected):
                 ).to_have_attribute("aria-pressed", "true")
                 panel.get_by_role("button", name="Mang đi", exact=True).click()
                 page.locator(".checkout-dock-action").click()
-                expect(panel.locator(".checkout-result")).to_be_visible()
-                panel.get_by_role("button", name="Đơn đã đặt", exact=True).click()
-                expect(panel.locator(".kfc-order-card")).to_have_count(1)
+                # No voice session: VietQR at once; a local-queue order is done at once.
                 expect(panel.locator("#progress-panel-title")).to_be_visible()
+                expect(panel.locator(".kfc-order-card")).to_have_count(1)
+                expect(panel.locator(".kfc-order-card")).to_contain_text("Đã lưu yêu cầu")
                 assert len(submissions) == 1
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 output = Path("output/kiosk-navigation")
@@ -206,8 +203,7 @@ def test_customer_navigation_sidebar(svc, width, tmp_path, merchant_connected):
                 page.reload()
                 expect(panel).to_be_hidden()
                 toggle.click()
-                panel.get_by_role("button", name="Đơn đã đặt", exact=True).click()
-                expect(panel.get_by_text("Chưa có yêu cầu nào", exact=True)).to_be_visible()
+                expect(panel.get_by_role("button", name="Hoàn tất", exact=True)).to_be_disabled()
                 expect(panel.locator(".kfc-order-card")).to_have_count(0)
                 assert not errors, errors
             finally:

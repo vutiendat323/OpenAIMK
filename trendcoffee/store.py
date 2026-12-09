@@ -59,6 +59,19 @@ class Store:
                     order_id TEXT NOT NULL, created REAL NOT NULL,
                     PRIMARY KEY(profile, order_id));
                 CREATE INDEX IF NOT EXISTS face_template_profiles ON face_templates(profile);
+                CREATE TABLE IF NOT EXISTS sales_history (
+                    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS campaigns (
+                    id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE UNIQUE INDEX IF NOT EXISTS one_live_campaign ON campaigns((1))
+                    WHERE state IN ('active','paused');
+                CREATE TABLE IF NOT EXISTS campaign_stock (
+                    campaign TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+                    product TEXT NOT NULL, remaining INTEGER, PRIMARY KEY(campaign, product));
+                CREATE TABLE IF NOT EXISTS campaign_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, campaign TEXT NOT NULL, at TEXT NOT NULL,
+                    action TEXT NOT NULL, data TEXT NOT NULL);
             """)
 
     @contextmanager

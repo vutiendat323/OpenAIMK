@@ -49,28 +49,48 @@ class VoucherShop(Shop):
     validate. A voucher slug sent at create is applied in the POS's own order: voucher first,
     then the points."""
 
-    def __init__(self, *, codes=None, eligible=(), refusals=None, **kwargs):
+    def __init__(self, *, codes=None, eligible=(), refusals=None, slugs=None, **kwargs):
         super().__init__(**kwargs)
         self.codes = dict(codes or {})  # code -> raw voucher, or an HTTP status
+        self.slugs = dict(slugs or {})  # slug -> raw voucher, or an HTTP status (a scanned QR)
         self.eligible = eligible  # raw rows, or an HTTP status
         self.refusals = dict(refusals or {})  # slug -> (HTTP status, message)
         self.applied = None
 
     def percents(self):
-        rows = [*self.codes.values(), *(self.eligible if isinstance(self.eligible, list) else [])]
+        rows = [
+            *self.codes.values(),
+            *self.slugs.values(),
+            *(self.eligible if isinstance(self.eligible, list) else []),
+        ]
         return {row["slug"]: row["value"] for row in rows if isinstance(row, dict)}
+
+    def identity(self, slug):
+        rows = [*self.codes.values(), *self.slugs.values()]
+        return any(
+            isinstance(row, dict) and row["slug"] == slug and row.get("isVerificationIdentity")
+            for row in rows
+        )
 
     def __call__(self, request):
         path = request.url.path.removeprefix("/api/latest")
         body = json.loads(request.content) if request.content else None
         if path == "/voucher/specific/public":
-            self.calls.append((request.method, path, None))
-            found = self.codes.get(request.url.params["code"])
+            params = request.url.params
+            key = "slug" if "slug" in params else "code"
+            self.calls.append((request.method, path, {key: params[key]}))
+            found = (self.slugs if key == "slug" else self.codes).get(params[key])
             if found is None:
                 return httpx.Response(400, json={"message": "Voucher not found"})
             if isinstance(found, int):
                 return httpx.Response(found, json={"message": "down"})
             return self.answer(found)
+        if path == "/voucher/validate/public":
+            self.calls.append((request.method, path, body))
+            if self.identity(body["voucher"]):  # live 2026-12-02: 143416 with user ""
+                return httpx.Response(400, json={"message": "Must verify identity to use voucher"})
+            status, message = self.refusals.get(body["voucher"], (200, "validated"))
+            return httpx.Response(status, json={"message": message})
         if path == "/voucher/order/eligible":
             self.calls.append((request.method, path, body))
             if isinstance(self.eligible, int):
@@ -244,7 +264,9 @@ def test_typed_code_without_member_needs_a_member(shop_svc):
     connect(shop_svc, shop)
     result = shop_svc.voucher_options([line()], member=None, code=TYPED, payment_method="vietqr")
     assert result == {"options": [], "code_error": "voucher_needs_member"}
-    assert shop.calls == []
+    # Since 2026-12-02 (owner B) the code is looked up first: only the voucher says whether it
+    # verifies identity. Nothing is validated for a guest with no member.
+    assert [p for _, p in shop.merchant_calls()] == ["/voucher/specific/public"]
     assert shop_svc.voucher_options([line()], member=None, code=None, payment_method="vietqr") == {
         "options": [],
         "code_error": None,
@@ -582,3 +604,129 @@ def test_a_typed_voucher_titled_with_its_code_gets_a_plain_title(shop_svc):
         [line()], member=MEMBER, code="VIP20", payment_method="vietqr"
     )
     assert [(o["title"], o["source"]) for o in result["options"]] == [("VIP20", "typed")]
+
+
+# Vouchers for guests with no member, and scanned voucher QRs (owner decision B, 2026-12-02;
+# spec 2026-12-02-kiosk-voucher-qr-scan-design.md). A voucher that verifies no identity applies
+# to any guest, validated on /voucher/validate/public with user "" (live 2026-12-02).
+QR = "ffc6043e7a"
+G10 = {**V10, "slug": QR, "title": "Mã giảm giá", "identity": False}
+
+
+def open_voucher(**changes):
+    """TestAI2611 as the POS read it on 2026-12-02: private, 10 %, no identity check."""
+    base = {"code": "TestAI2611", "slug": QR, "title": "TestAI2611", "value": 10}
+    return raw_voucher(**{**base, "isVerificationIdentity": False, "minOrderValue": 0, **changes})
+
+
+def test_a_code_without_a_member_applies_when_the_voucher_needs_no_identity(shop_svc):
+    shop = VoucherShop(codes={"TestAI2611": open_voucher()})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options(
+        [line()], member=None, code="TestAI2611", payment_method="vietqr"
+    )
+    assert result == {"options": [G10], "code_error": None}
+    assert shop.bodies("/voucher/validate/public") == [
+        {"voucher": QR, "user": "", "orderItems": [{"quantity": 1, "variant": "coffee"}]}
+    ]
+    assert shop.bodies("/voucher/validate") == [] and shop.bodies("/voucher/order/eligible") == []
+
+
+def test_a_code_without_a_member_needs_one_when_the_voucher_verifies_identity(shop_svc):
+    shop = VoucherShop(codes={TYPED: metro()})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options([line()], member=None, code=TYPED, payment_method="vietqr")
+    assert result == {"options": [], "code_error": "voucher_needs_member"}
+    assert [p for _, p in shop.merchant_calls()] == ["/voucher/specific/public"], "no validate"
+
+
+def test_a_scanned_slug_applies_like_a_typed_code(shop_svc, caplog):
+    caplog.set_level(logging.DEBUG, logger="trendcoffee")
+    shop = VoucherShop(slugs={QR: open_voucher()})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options([line()], member=None, scanned=QR, payment_method="vietqr")
+    assert result == {"options": [G10], "code_error": None}
+    looked = [query for _, path, query in shop.calls if path == "/voucher/specific/public"]
+    assert looked == [{"slug": QR}], "looked up by slug, found at once"
+    assert QR not in caplog.text
+
+
+def test_a_scanned_voucher_that_is_no_voucher_is_not_found(shop_svc):
+    connect(shop_svc, VoucherShop())
+    result = shop_svc.voucher_options([line()], member=None, scanned=QR, payment_method="vietqr")
+    assert result == {"options": [], "code_error": "voucher_not_found"}
+
+
+def test_a_scanned_voucher_whose_title_holds_its_code_is_shown_as_ma_giam_gia(shop_svc):
+    shop = VoucherShop(slugs={QR: open_voucher()})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options([line()], member=MEMBER, scanned=QR, payment_method="vietqr")
+    assert [o["title"] for o in result["options"]] == ["Mã giảm giá"]
+    assert "testai2611" not in json.dumps(result).lower()
+    assert shop.bodies("/voucher/validate")[0]["user"] == "member1", "a member: staff route"
+
+
+def test_a_scanned_identity_voucher_without_a_member_needs_one(shop_svc):
+    shop = VoucherShop(slugs={QR: open_voucher(isVerificationIdentity=True)})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options([line()], member=None, scanned=QR, payment_method="vietqr")
+    assert result == {"options": [], "code_error": "voucher_needs_member"}
+
+
+def test_a_quote_without_a_member_takes_a_voucher_that_needs_no_identity(shop_svc):
+    connect(shop_svc, VoucherShop())
+    quote = shop_svc.quote(shop_svc.new_session(), [line()], "takeaway", voucher=G10)
+    assert quote["voucher"] == G10 and quote["payable_vnd"] == 31500
+    assert "member" not in quote
+
+
+def test_a_quote_without_a_member_refuses_an_identity_voucher(shop_svc):
+    connect(shop_svc, VoucherShop())
+    for voucher in (V10, {**G10, "identity": True}):
+        with pytest.raises(ServiceError) as caught:
+            shop_svc.quote(shop_svc.new_session(), [line()], "takeaway", voucher=voucher)
+        assert caught.value.code == "voucher_needs_member"
+    with pytest.raises(ServiceError) as caught:
+        shop_svc.quote(shop_svc.new_session(), [line()], "takeaway", voucher={**G10, "identity": 0})
+    assert caught.value.code == "invalid_voucher"
+
+
+def test_checkout_without_a_member_validates_publicly_and_places_the_voucher(shop_svc):
+    shop = VoucherShop(slugs={QR: open_voucher()})
+    connect(shop_svc, shop)
+    token, order = place(shop_svc, voucher=G10)
+    calls = shop.merchant_calls()
+    assert calls.index(("POST", "/voucher/validate/public")) < calls.index(("POST", "/orders"))
+    assert shop.bodies("/orders")[0]["voucher"] == QR
+    saved = stored(shop_svc, token, order)
+    assert saved["merchant"]["voucher"] == QR and not saved["merchant"].get("voucher_hidden")
+    assert order["payment"]["amount_vnd"] == 31500
+
+
+def test_recheck_keeps_a_guest_voucher_without_a_member(shop_svc):
+    shop = VoucherShop(slugs={QR: open_voucher()})
+    connect(shop_svc, shop)
+    lines = [line()]
+    assert shop_svc.recheck_voucher(G10, lines, member=None, payment_method="vietqr") == G10
+    assert shop.bodies("/voucher/validate/public")[0]["user"] == ""
+    shop.refusals[QR] = (400, "Voucher has expired")
+    assert shop_svc.recheck_voucher(G10, lines, member=None, payment_method="vietqr") is None
+
+
+def test_recheck_drops_an_identity_voucher_without_a_member(shop_svc):
+    shop = VoucherShop()
+    connect(shop_svc, shop)
+    assert shop_svc.recheck_voucher(V10, [line()], member=None, payment_method="vietqr") is None
+    assert shop.calls == []
+
+
+# Final review M4 (graded Important): a refusal never names the voucher's own code either.
+def test_a_scanned_voucher_refusal_never_names_its_code(shop_svc, caplog):
+    caplog.set_level(logging.DEBUG, logger="trendcoffee")
+    raw = open_voucher(code="SECRET7", title="Mã giảm giá")
+    shop = VoucherShop(slugs={QR: raw}, refusals={QR: (400, "Voucher SECRET7 has expired")})
+    connect(shop_svc, shop)
+    result = shop_svc.voucher_options([line()], member=None, scanned=QR, payment_method="vietqr")
+    assert result["code_error"].startswith("voucher_rejected")
+    assert "secret7" not in result["code_error"].lower()
+    assert "secret7" not in caplog.text.lower()

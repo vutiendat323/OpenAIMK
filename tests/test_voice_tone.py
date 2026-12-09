@@ -37,10 +37,11 @@ def test_checkout_replies_stay_short_and_unconfirmed():
 def test_conversation_replies_are_warm_and_a_little_longer():
     flat = " ".join(INSTRUCTIONS.split())
     assert re.search(r"warm, friendly", flat)
-    assert re.search(r"two or three (short )?sentences", flat)
-    assert "about 40 words" in flat
+    # Owner, 2026-12-03: shorter; a result's `say` is said as it is.
+    assert "one or two short sentences, about 25 words" in flat
+    assert "reply with exactly `say` and add nothing" in flat
     assert "light emotion" in flat or "gentle emotion" in flat
-    assert "Never read the whole menu" in flat
+    assert "Never read the menu" in flat
 
 
 def test_no_prompt_grants_authority_to_invent_success():

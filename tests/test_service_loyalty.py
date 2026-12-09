@@ -65,6 +65,7 @@ class Shop:
         users=(),
         history=(),
         top=(),
+        xu=None,
     ):
         self.calls = []  # (method, path, body)
         self.login_status, self.apply_status = login_status, apply_status
@@ -77,6 +78,7 @@ class Shop:
         self.self_answers = []
         self.self_paid = False
         self.users, self.history, self.top = list(users), list(history), list(top)
+        self.xu = xu  # the member's Xu balance on /balance; None: the route fails
         self.token = jwt(int(time.time()) + 3600)
         self.items, self.total, self.owner = [], 0, None
         self.points, self.method, self.paid, self.vanished = 0, None, False, False
@@ -132,6 +134,10 @@ class Shop:
                 if self.late[1] == 0:
                     self.method, self.late = self.late[0], None
             return self.answer(self.remote())
+        if path == "/balance":
+            if self.xu is None:
+                return httpx.Response(500, json={"message": "down"})
+            return self.answer({"points": self.xu})
         if path == "/user":
             return self.answer({"items": self.users})
         if path == "/orders":
@@ -424,6 +430,7 @@ def test_find_member_returns_usual_items_from_the_menu(shop_svc):
             }
         ],
         history=[row(("tea", 3), ("gone", 9)), row(("coffee", 1))],
+        xu=50000,
     )
     connect(shop_svc, shop)
     found = shop_svc.find_member(GUEST_PHONE)
@@ -432,6 +439,7 @@ def test_find_member_returns_usual_items_from_the_menu(shop_svc):
         "slug": "member1",
         "label": "An",
         "points": 1288,
+        "xu": 50000,
         "usual_items": [
             {"id": "tea", "name": "Trà lựu nhãn"},
             {"id": "coffee", "name": "Cà phê sữa"},
@@ -456,6 +464,13 @@ def test_a_member_without_history_still_has_points(shop_svc):
     )
     found = shop_svc.find_member(GUEST_PHONE)
     assert found["found"] is True and found["usual_items"] == []
+
+
+def test_a_member_whose_xu_cannot_be_read_still_counts(shop_svc):
+    shop = Shop(users=[{"slug": "member1", "phonenumber": GUEST_PHONE, "firstName": "An"}])
+    connect(shop_svc, shop)
+    found = shop_svc.find_member(GUEST_PHONE)
+    assert found["found"] is True and found["xu"] is None
 
 
 def test_an_odd_order_history_never_fails_the_member_lookup(shop_svc):

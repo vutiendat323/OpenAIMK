@@ -273,7 +273,7 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
         await worker.begin({"generation": 1, "session_id": "s1", "track_id": 4})
         session = worker.session
         assert isinstance(session, GateSession) and worker.stream is None
-        assert session.trend_voiceprint == worker.bot_voiceprint  # Trend's echo by voice
+        assert worker.bot is None and worker.bot_sink is None  # gate mode skips Trend voiceprint
         bridge = bridges[0]
         assert bridge.pins == [4] and session.owner == 4
 
@@ -367,7 +367,7 @@ def _fake_models(monkeypatch, worker_module):
     monkeypatch.setattr(
         gate_session, "tse_executor", lambda separator: warmed.append(separator) or "pool"
     )
-    monkeypatch.delenv("TREND_TSE", raising=False)
+    monkeypatch.setenv("TREND_TSE", "mossformer2")
     monkeypatch.delenv("TREND_TSE_MODEL", raising=False)
     return built, warmed
 

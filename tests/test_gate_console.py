@@ -5,7 +5,13 @@ Pure Python (no numpy), so it runs in the root environment with a stand-in for t
 
 import pytest
 
-from trendcoffee.gate_console import EVIDENCE, GateConsole, TargetAudioMonitor
+from trendcoffee.gate_console import (
+    EVIDENCE,
+    NO_HEADPHONES,
+    SINK_ENV,
+    GateConsole,
+    TargetAudioMonitor,
+)
 
 SPEECH = b"\x10\x00" * 1280  # one 80 ms packet of 16 kHz mono int16
 SILENCE = bytes(2560)
@@ -56,7 +62,7 @@ class Clock:
         return self.now
 
 
-def monitor(**kwargs):
+def monitor(sink="alsa_output.headphones", **kwargs):
     players = []
 
     def spawn(argv, **options):
@@ -65,7 +71,7 @@ def monitor(**kwargs):
         return player
 
     clock = Clock()
-    return TargetAudioMonitor(spawn=spawn, clock=clock, **kwargs), players, clock
+    return TargetAudioMonitor(sink=sink, spawn=spawn, clock=clock, **kwargs), players, clock
 
 
 def test_it_is_off_by_default_and_plays_nothing():
@@ -110,11 +116,22 @@ def test_a_chosen_sink_is_passed_to_the_player():
     assert "--device=alsa_output.headphones" in players[0].argv
 
 
+def test_without_headphones_set_it_refuses_to_play_on_the_kiosk_speaker(monkeypatch):
+    # 2026-12-07: on the default sink (the kiosk speaker) the guest heard their own voice up to
+    # 0.9 s late while still talking, and the speaker reaches the microphone again.
+    monkeypatch.delenv(SINK_ENV, raising=False)
+    m, players, _ = monitor(sink=None)
+    with pytest.raises(ValueError, match=SINK_ENV):
+        m.set_enabled(True)
+    assert players == []
+    assert m.snapshot() == {"enabled": False, "status": "error", "error": NO_HEADPHONES}
+
+
 def test_a_player_that_cannot_start_reports_an_error_and_stays_off():
     def broken(argv, **options):
         raise FileNotFoundError("pacat")
 
-    m = TargetAudioMonitor(spawn=broken)
+    m = TargetAudioMonitor(sink="alsa_output.headphones", spawn=broken)
     with pytest.raises(ValueError):
         m.set_enabled(True)
     snapshot = m.snapshot()

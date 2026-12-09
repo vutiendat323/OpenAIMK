@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import secrets
 import struct
 import time
@@ -38,6 +39,7 @@ from .face_id import valid_name
 from .invite import InvitePolicy
 from .kiosk_timing import KioskTiming
 from .merchant import voucher_discount
+from .next_say import MEMBER_CAMERA, MEMBER_PHONE, NEXT, VOUCHER_POPUP, held_say, stop_say
 from .service import MIN_PAID_VND, ServiceError, normalize
 from .session_notices import (
     fallback_text,
@@ -51,6 +53,7 @@ from .session_notices import (
     xu_scan_sentence,
 )
 from .speaker import SpeakerPeer, audible
+from .voucher_qr import voucher_qr_id
 
 
 class KioskError(ServiceError):
@@ -74,6 +77,8 @@ INVITE_OPENING_GRACE = 2.0  # seconds with no invite after a session, or someone
 
 
 SPEAKER_STOP_DELAY = 0.15
+# How long a gate-triggered barge-in interrupt stays valid while waiting for Realtime's userTurn.
+BARGE_INTERRUPT_WINDOW = 4.0
 # Trend's first audible seconds per guest go to Fusion for its voiceprint (it needs 3 s); after
 # that nothing more is sent. 2026-11-11: without it Trend's echo was known only after 2 s.
 BOT_VOICE_SECONDS = 3.5
@@ -180,6 +185,7 @@ class PresencePolicy:
         self.last_received = None
         self.last_seq = -1
         self.blocked_track = None
+        self.other_tracks = set()  # tracks seen alongside the guest: never a re-bind for them
         self.reasons = {}
         self.last = None
         self.scanning = False  # the kiosk waits for a code from the camera (set_scanning)
@@ -256,6 +262,11 @@ class PresencePolicy:
         if self.active:
             tracks = event.get("tracks") or []
             owner = next((p for p in tracks if p.get("track_id") == self.track_id), None)
+            if owner is not None:
+                for p in tracks:
+                    tid = p.get("track_id")
+                    if type(tid) is int and tid != self.track_id:
+                        self.other_tracks.add(tid)
             value = (owner.get("distance_m") or owner.get("body_m") or 0) if owner else 0
             present = bool(owner and self._near(value, self.stay_threshold))
             if not tracks:
@@ -292,6 +303,11 @@ class PresencePolicy:
         if authorized or now - self.since + 1e-6 >= self.enter_seconds:
             self.active, self.track_id = True, track
             self.absent_since = None
+            self.other_tracks = {
+                tid
+                for p in (event.get("tracks") or [])
+                if type(tid := p.get("track_id")) is int and tid != track
+            }
             return "enter"
         return None
 
@@ -302,10 +318,19 @@ class PresencePolicy:
     def _reacquire(self, tracks, body_m):
         """The guest's face is gone. Visual gives a face hidden for over a second a new track id
         (live 2026-11-16: every turn, lean, bow or head tilt did), so exactly one near face is the
-        guest again; with none, or several (user decision 2026-11-16), a near body keeps them."""
+        guest again; with none, or several (user decision 2026-11-16), a near body keeps them.
+        A track already seen alongside the guest (or older than the guest's track id) is a
+        companion, never a re-acquired track for the guest (live 2026-12-08: 75->73, 104->103)."""
         faces = [p for p in tracks if self._near(p.get("distance_m"))]
         if len(faces) == 1:
-            previous, self.track_id = self.track_id, faces[0].get("track_id")
+            candidate = faces[0].get("track_id")
+            if candidate in self.other_tracks or (
+                type(candidate) is int
+                and type(self.track_id) is int
+                and candidate < self.track_id
+            ):
+                return False
+            previous, self.track_id = self.track_id, candidate
             self._why("rebind", track=self.track_id, was=previous)
             logging.getLogger(__name__).warning(
                 "Kiosk guest found again as track %s (was %s) at %s",
@@ -332,6 +357,7 @@ class PresencePolicy:
             self.active = False
             self.candidate = self.since = self.absent_since = None
             self.track_id = None
+            self.other_tracks.clear()
             return "leave"
         if (
             self.scanning
@@ -353,6 +379,7 @@ class PresencePolicy:
             self.blocked_track, self.blocked_since = self.track_id, None
         self.active = False
         self.track_id = self.candidate = self.since = self.absent_since = None
+        self.other_tracks.clear()
 
 
 def _tool(name, description, properties=None, required=()):
@@ -380,14 +407,21 @@ SCREEN_TOOLS = {
     "kiosk_customer",
     "kiosk_points",
     "kiosk_voucher",
+    "kiosk_scan",
 }
+# Trend's words for points already taken off ("đã dùng 2.747 điểm"), not for an offer or the
+# sign-in ("tích điểm"). Other wording only means one more points_applied stop.
+POINTS_SAID = re.compile(
+    r"(?:đã|được) (?:dùng|trừ|đổi|áp dụng)[^?]{0,80}? điểm|dùng [^?.]{0,60}? điểm, còn"
+    r"|dùng \d[\d.]* điểm, còn|used [^?]{0,60}? points",
+    re.IGNORECASE,
+)
 PAYMENT_METHODS = ("vietqr", "xu")
 # After a failed voucher lookup the merchant is not asked again for this long: each state waits
 # for it under the host lock, 4 s per call while it hangs (final review 2026-11-27).
 VOUCHER_RETRY_SECONDS = 15.0
-# The C920 reads a member ID QR only while the Tích điểm keypad is open, at most this long after
-# it opened (kiosk camera QR, owner 2026-11-27). Longer texts are no Trend-app code.
-MEMBER_SCAN_SECONDS = 60.0
+# The C920 reads a member ID QR only while the Tích điểm dialog is open; it stays open until the
+# guest closes it (owner 2026-11-30; was 60 s). Longer texts are no Trend-app code.
 QR_TEXT_LIMIT = 512
 QR_PREVIEW_LIMIT = 200_000  # characters of one base64 scan preview
 # Every code the host sends in a qr_hint event: frontend/src/qrHints.ts has the words for each
@@ -454,6 +488,7 @@ LINES = {
 PRICE = {"type": "integer", "minimum": 0, "maximum": 10000000}
 MENU_FILTERS = (
     "category",
+    "categories",
     "min_price_vnd",
     "max_price_vnd",
     "sort",
@@ -491,12 +526,18 @@ TOOLS = [
     ),
     _tool(
         "kiosk_menu",
-        "Read the whole current menu with no arguments. For preferences/recommendations, reason over the whole catalog and show your chosen real item_ids; query may label the customer's request. For a category or price question call it ONCE with category and/or min_price_vnd/max_price_vnd (integer VND: '40k'/'bốn mươi nghìn' = 40000) and sort=price_asc for cheapest or price_desc for most expensive: it returns and shows EVERY matching item. For 'which items have/do not have X' call it ONCE with ingredient=X or without_ingredient=X: it returns and shows every match; never call items in unlisted_item_ids free of X. Text queries are only a convenience for named drinks, never evidence that no suitable drink exists. sort=best_sellers returns only this week's best sellers (best_seller=true); if best_sellers_unavailable: use the items marked top_sell. Suggest at most 2 drinks per turn, from best_seller items or the member's usual_items; say 'bán chạy' only for items marked best_seller or top_sell. This tool displays choices; it does not order them.",
+        "Read the whole current menu with no arguments. For preferences/recommendations, reason over the whole catalog and show your chosen real item_ids; query may label the customer's request. For a category or price question call it ONCE with category (or categories=[...] when the guest asks for several categories together, so the screen shows all of them at once) and/or min_price_vnd/max_price_vnd (integer VND: '40k'/'bốn mươi nghìn' = 40000) and sort=price_asc for cheapest or price_desc for most expensive: it returns and shows EVERY matching item. For 'which items have/do not have X' call it ONCE with ingredient=X or without_ingredient=X: it returns and shows every match; never call items in unlisted_item_ids free of X. Text queries are only a convenience for named drinks, never evidence that no suitable drink exists. sort=best_sellers returns only this week's best sellers (best_seller=true); if best_sellers_unavailable: use the items marked top_sell. Suggest at most 2 drinks per turn, from best_seller items or the member's usual_items; say 'bán chạy' only for items marked best_seller or top_sell. This tool displays choices; it does not order them.",
         {
             "query": TEXT,
             "queries": {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 20},
             "item_ids": {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 20},
             "category": {"type": "string", "maxLength": 100},
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 100},
+                "minItems": 1,
+                "maxItems": 20,
+            },
             "min_price_vnd": PRICE,
             "max_price_vnd": PRICE,
             "sort": {"enum": ["price_asc", "price_desc", "best_sellers"]},
@@ -532,7 +573,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_checkout",
-        "Put the guest's drinks in the cart and, without hold, place the cart as the order and display its payment QR inline. Place an order only after the guest said yes to paying. Each line names a drink in full, lines=[{item_id,quantity,options,note},...]: a drink already waiting in the cart replaces that drink's line (give the new total quantity), a new drink is added, drinks not named stay. hold=true puts the lines in the cart on screen without ordering (held=true). Supply fulfillment here when known; at-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order. method: the way the guest chose; never choose it for them. A question how to pay ('thanh toán như thế nào') is not a yes: place nothing, hold the lines and answer 'Dạ, bạn có thể quét mã VietQR bằng app ngân hàng, hoặc trả bằng Xu trong app Trend ạ. Bạn chọn cách nào ạ?', then place with the chosen method. A plain yes with no method uses VietQR, the default. After the QR the only switch is xu -> vietqr. If a Xu QR could not be made, offer VietQR: for a placed order kiosk_payment(method='vietqr'); after xu_unavailable nothing was placed, so checkout again with method=vietqr. A Xu order may wait for the guest to show the app's Thanh toán bằng Xu QR to the camera (status awaiting_scan, qr_available true): say qr_reply; paid is only what kiosk_payment reports. xu_attempt_running: a Xu payment for this order is being checked; ask the guest to wait a moment, change nothing. If points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used. Vouchers: when a result carries a voucher (voucher.title set, off false) you have not told the guest yet, tell them once in that same reply, before your question: 'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payableVnd> đồng.'; on voucher_dropped say the voucher no longer applies and the new total, then ask again; on voucher_unverified nothing was placed: say the shop cannot check the voucher now, so the guest pays without it (kiosk_voucher action=off) or tries later. On total_changed nothing was placed: the total is now higher than the last total you said; say the new payableVnd in one short sentence (and why, if the result shows it, e.g. the voucher no longer applies) and ask again whether to pay. On points_offer nothing was placed: in ONE short reply say the voucher if the result has one, offer the points and ask the way to pay, e.g. 'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payableVnd> đồng. Bạn có <points> điểm, có muốn dùng không ạ? Bạn trả bằng VietQR qua app ngân hàng hay Xu trong app Trend ạ?' (drop the voucher sentence when there is none). Then: points yes -> kiosk_points(action=use, all=true or the amount named), no -> kiosk_points(action=cancel); then kiosk_checkout with the chosen method. Never read the phone number.",
+        "Put the guest's drinks in the cart and, without hold, place the cart as the order and display its payment QR inline. Place an order only after the guest said yes to paying. Each line names a drink in full, lines=[{item_id,quantity,options,note},...]: a drink already waiting in the cart replaces that drink's line (give the new total quantity), a new drink is added, drinks not named stay. hold=true puts the lines in the cart on screen without ordering (held=true). Supply fulfillment here when known; at-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order. method: the way the guest chose; never choose it for them. A question how to pay ('thanh toán như thế nào') is not a yes: place nothing, hold the lines and answer 'Dạ, bạn có thể quét mã VietQR bằng app ngân hàng, hoặc trả bằng Xu trong app Trend ạ. Bạn chọn cách nào ạ?', then place with the chosen method. A plain yes with no method uses VietQR, the default. After the QR the only switch is xu -> vietqr. If a Xu QR could not be made, offer VietQR: for a placed order kiosk_payment(method='vietqr'); after xu_unavailable nothing was placed, so checkout again with method=vietqr. A Xu order may wait for the guest to show the app's Thanh toán bằng Xu QR to the camera (status awaiting_scan, qr_available true): say qr_reply; paid is only what kiosk_payment reports. xu_attempt_running: a Xu payment for this order is being checked; ask the guest to wait a moment, change nothing. If points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used. A result's `say` already tells the guest the voucher, the points and the new total, and asks the next question: reply with it. points_applied, total_changed, voucher_dropped: nothing was placed; say `say`, then follow `next`. Never ask whether to use points. voucher_unverified: nothing was placed; say the shop cannot check the voucher now, so the guest pays without it (kiosk_voucher action=off) or tries later. Never read the phone number.",
         {
             "lines": LINES,
             "fulfillment": {"enum": ["takeaway", "at_table"]},
@@ -548,7 +589,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_customer",
-        "Find the Trend member whose phone number the guest just said (action=find) and attach them to this guest's next order, or drop that member (action=forget, also for 'Không phải tôi'). Call find before placing whenever the guest mentions points, an account, the app or a phone number; never ask every guest for a number. A member may instead show the Mã QR định danh from the Trend app: ask them to tap Tích điểm and hold it near the camera. Returns found, label, points and usual_items, or found=false. Never read the number back: say only the label and points. member_lookup_unavailable: say you cannot check it now and go on with the order. order_locked: the member counts from the next order.",
+        "Find the Trend member whose phone number the guest just said (action=find) and attach them to this guest's next order, or drop that member (action=forget, also for 'Không phải tôi'). Call find before placing whenever the guest mentions points, an account, the app or a phone number; never ask every guest for a number. A member may instead show the Mã QR định danh from the Trend app: call kiosk_scan(action=open), which opens the Tôi là thành viên sign-in. Returns found, label, points and usual_items, or found=false. Never read the number back: say only the label and points. member_lookup_unavailable: say you cannot check it now and go on with the order. applies_from_next_order: say the member counts from the next order.",
         {
             "phone": {"type": "string", "maxLength": 20},
             "action": {"enum": ["find", "forget"]},
@@ -556,8 +597,14 @@ TOOLS = [
         ["action"],
     ),
     _tool(
+        "kiosk_scan",
+        "Open (action=open) the Tích điểm sign-in when the guest says they are a member or wants to sign in or use points (thành viên, đăng nhập, tích điểm, dùng điểm, tài khoản app Trend); never unasked. Then say 'Dạ, bạn đưa Mã QR của tôi trong app Trend trước camera, hoặc đọc số điện thoại ạ.' (camera=false: only the phone). Close (action=close) when the guest says bỏ, thôi or không cần. already_member: say the label and points. applies_from_next_order: say the member counts from the next order.",
+        {"action": {"enum": ["open", "close"]}},
+        ["action"],
+    ),
+    _tool(
         "kiosk_points",
-        "Spend the attached member's points on the order before it is placed (action=use with points=N, or all=true for the whole allowed amount), or not (action=cancel). Only when the member has points, the one ask-before-paying question may add 'Bạn có N điểm, có muốn dùng không ạ?'; call this with the answer. Returns the cart state with pointsUsed. order_locked: the placed order's points are fixed. If the placed order's points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used.",
+        "Spend the attached member's points on the order before it is placed (action=use with points=N, or all=true for the whole allowed amount), or not (action=cancel). All the member's points are used by default without asking; call this only when the guest themselves speaks of points: 'không dùng điểm' -> cancel, an amount -> use with points=N, 'dùng điểm' after a cancel -> use with all=true. Returns the cart state with pointsUsed. order_locked: the placed order's points are fixed. If the placed order's points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used.",
         {
             "action": {"enum": ["use", "cancel"]},
             "points": {"type": "integer", "minimum": 1},
@@ -567,7 +614,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_voucher",
-        "Trend never reads or spells a code; when the guest mentions a voucher, code or discount call action=enter and say 'Bạn gõ mã giảm giá trên màn hình nhé'; a code needs the guest's phone first: on voucher_needs_member say 'Mã này cần tài khoản Trend, bạn đọc hoặc gõ số điện thoại giúp mình nhé.'; say the discount only from results ('Bạn được giảm <percent> % theo ưu đãi <title>, còn <payable> đồng'); the guest may say 'không dùng voucher' (off), 'dùng lại voucher' (on) or pick another (choose). When a result's error or voucher.error has a code, say it in one short sentence: voucher_no_longer_applies: the voucher no longer applies to this cart, and the new payableVnd; voucher_unavailable: the shop's voucher check is not available now, pay without it or try later; voucher_needs_cart: choose drinks first; voucher_not_listed: that voucher is not available for this cart; voucher_needs_member: as above; voucher_rejected or another code: say in your own short Vietnamese words that the code cannot be used for this order (the screen shows why), never read the shop's English reason aloud. After action=enter returns an error, never tell the guest to type.",
+        "Trend never reads or spells a code; when the guest mentions a voucher, code or discount call action=enter (it opens the voucher popup) and say 'Bạn đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé', never ask the guest to say or read a code; some codes need the guest's phone first: on voucher_needs_member say 'Mã này cần tài khoản Trend, bạn đọc hoặc gõ số điện thoại giúp mình nhé.'; say the discount only from results ('Bạn được giảm <percent> % theo ưu đãi <title>, còn <payable> đồng'); the guest may say 'không dùng voucher' (off), 'dùng lại voucher' (on) or pick another (choose). When a result's error or voucher.error has a code, say it in one short sentence: voucher_no_longer_applies: the voucher no longer applies to this cart, and the new payableVnd; voucher_unavailable: the shop's voucher check is not available now, pay without it or try later; voucher_needs_cart: choose drinks first; voucher_not_listed: that voucher is not available for this cart; voucher_needs_member: as above; voucher_rejected or another code: say in your own short Vietnamese words that the code cannot be used for this order (the screen shows why), never read the shop's English reason aloud. After action=enter returns an error, never tell the guest to type or scan.",
         {
             "action": {"enum": ["enter", "off", "on", "choose"]},
             "title": {"type": "string", "maxLength": 100},
@@ -630,6 +677,20 @@ def public_order(order):
     if not isinstance(merchant, dict) or not any(key in merchant for key in hidden):
         return order
     return {**order, "merchant": {k: v for k, v in merchant.items() if k not in hidden}}
+
+
+def codex_result(result):
+    """A tool result as Codex gets it: the receipt gift is for the screen's pop-up only, and
+    Trend is not told of it (spec 2026-12-09). New dicts: the screen's orders keep the gift."""
+    if not isinstance(result, dict):
+        return result
+    shown = {k: v for k, v in result.items() if k != "gift"}
+    if isinstance(shown.get("orders"), list):
+        shown["orders"] = [
+            {k: v for k, v in o.items() if k != "gift"} if isinstance(o, dict) else o
+            for o in shown["orders"]
+        ]
+    return shown
 
 
 def _member_outcome(order):
@@ -715,9 +776,16 @@ class InteractionHost:
         self.member = None
         self.points_used = 0
         self.payment_method = "vietqr"
-        # Whether this guest's points were offered (a points_offer result) or decided
-        # (kiosk_points): the first spoken yes is held once for it (owner, 2026-11-27).
+        # A member's points are used by default and said before the order, never asked about
+        # (owner, 2026-12-03). _points_offered: Trend said them (_trend_said), a points_applied
+        # stop asked her to, or the guest chose on the screen; until then a spoken yes is held
+        # once. _points_by_guest: the guest chose (kiosk_points, the cart's switch), so the
+        # default no longer applies. _points_turn: the Codex turn of the last stop, which cannot
+        # place: live 15:45 Codex got the stop and placed in one turn, Trend silent.
         self._points_offered = False
+        self._points_by_guest = False
+        self._points_turn = None
+        self._reset_say()
         # This guest's vouchers (2026-11-27, see _reset_vouchers); voucher_entry is the kiosk's:
         # whether its staff sign-in lets a code be typed now, as the last voucher refresh found.
         self._reset_vouchers()
@@ -839,6 +907,12 @@ class InteractionHost:
                 self.send({"type": kind, "generation": self.generation, **data}), 2
             )
 
+    def _cart_ready(self):
+        """Drinks and a way to serve them (a table when at the table): ready for Thanh toán."""
+        return bool(self.cart and self.fulfillment) and (
+            self.fulfillment != "at_table" or bool(self.table_label)
+        )
+
     def snapshot(self):
         return {
             "cart": self.cart,
@@ -852,6 +926,8 @@ class InteractionHost:
                     "label": self.member["label"],
                     "points": self.member["points"],
                     "usualItems": self.member["usual_items"],
+                    # The member's Xu wallet for the menu's greeting, only when it was read.
+                    **({"xu": self.member["xu"]} if self.member.get("xu") is not None else {}),
                 }
                 if self.member
                 else None
@@ -863,9 +939,14 @@ class InteractionHost:
             "voucherEntry": self.voucher_entry,
             # The keypad's line "hoặc đưa mã QR định danh..." and the Xu choice line (no DB read).
             "memberScan": self._member_window(),
+            # The Tích điểm dialog is open: Codex (kiosk_scan) or the guest's tap opened it.
+            "memberDialog": self.member_dialog,
             "qrCamera": self._qr_camera(),
             # The Tích điểm dialog's QR tab: the C920 and the staff sign-in (no Xu signal).
             "memberQrReady": self._member_qr_ready(),
+            # The "Quét mã QR voucher" dialog is open, and a scanned voucher is being checked.
+            "voucherDialog": self.voucher_dialog,
+            "voucherChecking": self.voucher_checking,
         }
 
     def _shown_points(self):
@@ -915,9 +996,13 @@ class InteractionHost:
 
     def _applied_voucher(self):
         """The voucher the next order is placed with, or None."""
-        if self.voucher_off or self.member is None or not self.cart:
+        if self.voucher_off or not self.cart:
             return None
-        return self._shown_voucher()
+        shown = self._shown_voucher()
+        # Without a member, only a voucher that verifies no identity applies (owner B, 12-02).
+        if shown is None or (self.member is None and shown.get("identity", True)):
+            return None
+        return shown
 
     def _voucher_discount(self):
         applied = self._applied_voucher()
@@ -946,6 +1031,64 @@ class InteractionHost:
             ],
             "error": self.voucher_error,
         }
+
+    def _reset_say(self):
+        """What `say` has told this guest (next_say.py): the note question, the voucher and the
+        points, each said once and again only when it changes."""
+        self._note_asked, self._said_voucher, self._said_points = False, None, 0
+
+    def _held_say(self, lines, base):
+        """{"say": ...} for a held cart; nothing with a voucher error (Codex explains it) or an
+        empty cart. `lines` are this call's, `base` the cart before them: a drink Codex names again
+        is not said as added."""
+        view = self._voucher_view() or {}
+        if not self.cart or view.get("error"):
+            return {}
+        before = {line["item"]["id"]: line["quantity"] for line in base}
+        names = {line["item"]["id"]: line["item"]["name"] for line in self.cart}
+        new = [i for i in lines if i["item_id"] not in before]
+        resized = [i for i in lines if before.get(i["item_id"], i["quantity"]) != i["quantity"]]
+        verb = "thêm" if new else "đổi thành" if resized else "cập nhật"
+        added = [(names[i["item_id"]], i["quantity"]) for i in new or resized or lines]
+        title = None if view.get("off") else view.get("title")
+        points = self._shown_points()
+        noted = bool(self.order_note) or any(line.get("note") for line in self.cart)
+        text = held_say(
+            added,
+            self.fulfillment,
+            verb=verb,
+            note_asked=self._note_asked or noted,
+            voucher=view if title and title != self._said_voucher else None,
+            points=points if points != self._said_points else 0,
+            payable=self._payable(),
+            member=self.member is not None,
+        )
+        self._note_asked = self._note_asked or "ghi chú" in text
+        self._said_voucher, self._said_points = title, points
+        return {"say": text}
+
+    def _stop(self, error, method=None):
+        """A checkout that placed nothing: the cart, the sentence and the next step."""
+        points = self._shown_points()
+        self._said_points = points
+        say = stop_say(
+            error,
+            payable=self._payable(),
+            points=points,
+            method=method,
+            member=self.member is not None,
+        )
+        return {"error": error, "say": say, "next": NEXT[error], **self.snapshot()}
+
+    def _codex_turn(self):
+        """The id of the Codex turn running on this guest's thread, or None."""
+        running = getattr(self.codex, "running_turn", None)
+        return running(self.thread_id) if running else None
+
+    def _trend_said(self, text):
+        """Trend finished a reply: one that says the points used counts as telling them."""
+        if self._shown_points() and POINTS_SAID.search(text):
+            self._points_offered = True
 
     def _voucher_reply(self):
         """The voucher part of a tool result, when there is one to say."""
@@ -988,7 +1131,11 @@ class InteractionHost:
         if token != self.token:
             return
         self.voucher_entry = entry
-        if self.member is None or not getattr(self.service, "merchant", None):
+        typed = self.voucher_code_record
+        # A guest with no member keeps only a voucher that verifies no identity (owner B,
+        # 2026-12-02); no group vouchers without a member.
+        guest_typed = typed is not None and typed.get("identity", True) is False
+        if not getattr(self.service, "merchant", None) or (self.member is None and not guest_typed):
             self.voucher_code_record, self.voucher_options = None, []
             self.voucher_choice = self.voucher_error = None
             return
@@ -1000,17 +1147,18 @@ class InteractionHost:
             refused = self._refused_now()
             self.voucher_options = [o for o in self.voucher_options if o["slug"] not in refused]
             return
-        lines, member = self._order_lines(), {k: self.member[k] for k in ("slug", "label")}
-        typed, groups, failed = self.voucher_code_record, [], False
+        lines, member = self._order_lines(), self._voucher_member()
+        groups, failed = [], False
         try:
-            found = await asyncio.to_thread(
-                self.service.voucher_options,
-                lines,
-                member=member,
-                code=None,
-                payment_method=self.payment_method,
-            )
-            groups, failed = found["options"], bool(found.get("group_failed"))
+            if member is not None:
+                found = await asyncio.to_thread(
+                    self.service.voucher_options,
+                    lines,
+                    member=member,
+                    code=None,
+                    payment_method=self.payment_method,
+                )
+                groups, failed = found["options"], bool(found.get("group_failed"))
             if typed is not None and not failed:
                 typed = await asyncio.to_thread(
                     self.service.recheck_voucher,
@@ -1062,8 +1210,13 @@ class InteractionHost:
         self.voucher_error = "voucher_no_longer_applies" if gone else None
 
     def _voucher_unlocked(self):
-        if self._open_order() is not None:
-            raise KioskError("order_locked", 409)  # the placed order's voucher is fixed
+        # The placed order's voucher is fixed; drinks in a new cart take one (owner 2026-12-01).
+        if not self.cart and self._open_order() is not None:
+            raise KioskError("order_locked", 409)
+
+    def _voucher_member(self):
+        """The member as the voucher checks take them, or None for a guest with no member."""
+        return {k: self.member[k] for k in ("slug", "label")} if self.member else None
 
     async def _voucher_code(self, code):
         """A code the guest typed on the screen. It goes to the merchant's lookup only: never to
@@ -1071,18 +1224,26 @@ class InteractionHost:
         self._voucher_unlocked()
         if not isinstance(code, str) or not code.strip() or len(code) > 100:
             raise KioskError("invalid_voucher_code")
-        if self.member is None or not self.cart:
+        await self._apply_guest_voucher(code=code)
+        return self.snapshot()
+
+    async def _apply_guest_voucher(self, *, code=None, scanned=None):
+        """Look up a typed `code` or a `scanned` voucher QR id (voucher_qr_id) for this cart and
+        guest, and apply the voucher when the merchant accepts it. Returns the voucher error
+        code it set, or None when the voucher applied. Without a member only a voucher that
+        verifies no identity applies (owner B, 2026-12-02). The code and the id go only to the
+        merchant's lookup. Runs under the caller's lock."""
+        if not self.cart:
             await self._refresh_vouchers()  # what the last change left to ask, before the error
-            # Every live voucher verifies identity, and the merchant validates a code for a cart.
-            error = "voucher_needs_member" if self.member is None else "voucher_needs_cart"
+            error = "voucher_needs_cart"  # the merchant validates a voucher for a cart
         else:
             token, shown = self.token, self._shown_voucher()
-            member = {k: self.member[k] for k in ("slug", "label")}
             found = await asyncio.to_thread(
                 self.service.voucher_options,
                 self._order_lines(),
-                member=member,
+                member=self._voucher_member(),
                 code=code,
+                scanned=scanned,
                 payment_method=self.payment_method,
             )
             if token != self.token:
@@ -1097,12 +1258,14 @@ class InteractionHost:
                 groups = [o for o in self.voucher_options if o["source"] == "group"]
                 self._voucher_key = None
                 self._voucher_retry_at = self.clock() + VOUCHER_RETRY_SECONDS
-            self._set_vouchers(self.voucher_code_record, groups, shown)
+            # A new voucher replacing the shown one is no voucher_no_longer_applies (final
+            # review I1): only one gone without the guest asking says so.
+            self._set_vouchers(self.voucher_code_record, groups, None if typed else shown)
             error = found["code_error"] or self.voucher_error
         self.voucher_error = error
         self._changed()
         await self.state()
-        return self.snapshot()
+        return error
 
     async def _voucher_dropped(self, voucher):
         """The merchant refused the announced voucher at placing and nothing was placed: it is
@@ -1113,7 +1276,7 @@ class InteractionHost:
         await self._refresh_vouchers(force=True)
         self.voucher_error = "voucher_no_longer_applies"
         await self.state()
-        return {"error": "voucher_dropped", **self.snapshot()}
+        return self._stop("voucher_dropped")
 
     @contextlib.asynccontextmanager
     async def _touch_lock(self):
@@ -1347,6 +1510,9 @@ class InteractionHost:
 
     async def state(self):
         await self._refresh_vouchers()
+        if self.voucher_dialog and self._voucher_scan_refusal() is not None:
+            # The cart emptied, a Xu QR is awaited or the voucher check is down: no voucher scan.
+            self.voucher_dialog = False
         await self.emit("state", **self.snapshot())
         await self._sync_qr_scan()
 
@@ -1387,7 +1553,8 @@ class InteractionHost:
         self.cart, self.fulfillment, self.table_label, self.quote = [], "", "", None
         self.order_note = ""
         self.member, self.points_used, self.payment_method = None, 0, "vietqr"
-        self._points_offered = False
+        self._points_offered = self._points_by_guest = False
+        self._reset_say()
         self._reset_vouchers()
         self._reset_qr()
         self.revision = 0
@@ -1475,6 +1642,7 @@ class InteractionHost:
         # next reply from its first words (only when a guest turn cut no reply: see below).
         reply_open = [False]
         early_resume = [False]
+        barge_interrupted_at = [0.0]
         paid_verified = [False]  # set only by a tool result that says paid
         paid_flagged = set()
         card_flagged = set()  # replies already stopped for naming the wrong pickup card
@@ -1715,7 +1883,7 @@ class InteractionHost:
                     self.payment_reads += 1
                     self.payment_reads_idle.clear()
                 try:
-                    result = await self._tool(name, args)
+                    result = codex_result(await self._tool(name, args))
                     # A call that failed backs no result: 2026-11-13 every call failed with
                     # item_not_found, Codex never saw it and the voice said "đã thêm vào giỏ".
                     guard.tool(self.clock())
@@ -1767,17 +1935,26 @@ class InteractionHost:
                     speaking = self.playing
                     if self.speaker is not None:
                         dropped = self.speaker.audible_ms()
+                    already_cut = (
+                        barge_interrupted_at[0] > 0.0
+                        and (self.clock() - barge_interrupted_at[0]) <= BARGE_INTERRUPT_WINDOW
+                    )
+                    expired_barge = barge_interrupted_at[0] > 0.0 and not already_cut
+                    barge_interrupted_at[0] = 0.0
                     # Hold Trend only when the guest cut it off: audible, queued or a reply still
-                    # streaming. Into silence a hold lost whole short replies (2026-11-23 16:28).
-                    cut_off = bool(reply_open[0] or speaking or dropped)
+                    # streaming (including an immediate gate barge-in interrupt). Into silence a
+                    # hold lost whole short replies (2026-11-23 16:28).
+                    cut_off = bool(reply_open[0] or speaking or dropped or already_cut)
                     if self.speaker is not None:
                         if cut_off:
                             self.speaker.interrupt()
                         else:
+                            if expired_barge and getattr(self.speaker, "suspended", False):
+                                self.speaker.resume()
                             self.speaker.flush()
                     early_resume[0] = not cut_off
                     self._recent_fusion(turn="user", dropped_ms=dropped)
-                    if dropped or speaking:
+                    if not already_cut and (dropped or speaking):
                         self._reply_cut(dropped)
                     open_turn["serial"] += 1
                     open_turn.update(open=True, at=self.clock())
@@ -1787,11 +1964,14 @@ class InteractionHost:
                 else:
                     open_turn["open"] = False  # Trend answers: the guest turn is closed
                     reply_stopped[0] = False
+                    barge_interrupted_at[0] = 0.0
                     self.discard_logged = False
                     if self.speaker is not None:
                         self.speaker.resume()
                     self._recent_fusion(turn="assistant")
                 if "/userTurn/" in method:
+                    if expired_barge and not cut_off:
+                        await self.emit("voice_turn", role="assistant")
                     # The browser holds only when the server does (hold=False: drop its queue).
                     await self.emit("voice_turn", role="user", hold=cut_off)
                 else:
@@ -1863,6 +2043,7 @@ class InteractionHost:
                     answered_mid_turn[0] = codex_running()
                 if role == "assistant":
                     guard.done(text, self.clock())
+                    self._trend_said(text)
                     show_spoken_items(text)
                     if promises(text):
                         task = asyncio.create_task(take_over_promise())
@@ -1962,6 +2143,24 @@ class InteractionHost:
                     reasons[reason] = reasons.get(reason, 0) + 1
                     if not self.voice_active or not self.greeted:
                         return
+                    if (
+                        event.get("accepted")
+                        and reason == "kept_barge_in"
+                        and barge_interrupted_at[0] == 0.0
+                    ):
+                        speaking = self.playing
+                        dropped = (
+                            self.speaker.audible_ms() if self.speaker is not None else None
+                        )
+                        if reply_open[0] or speaking or dropped:
+                            barge_interrupted_at[0] = self.clock()
+                            early_resume[0] = False
+                            if self.speaker is not None:
+                                self.speaker.interrupt()
+                            self._recent_fusion(barge_stop=True, dropped_ms=dropped)
+                            if dropped or speaking:
+                                self._reply_cut(dropped)
+                            await self.emit("voice_turn", role="user", hold=True)
                     pcm = base64.b64decode(event["data"], validate=True)
                     if len(pcm) == 2560:
                         await self.codex.append_audio(thread, pcm)
@@ -2357,7 +2556,13 @@ class InteractionHost:
             if action != "view" and not self.cart:
                 self.order_note = ""
             await self.state()
-            if action == "view":
+            if action == "view" or (
+                self._tool_depth == 1
+                and not self._touching
+                and action in ("add", "set")
+                and "lines" not in args
+                and bool(str(args.get("note") or "").strip())
+            ):
                 await self.emit("view", view="cart")
             return self.snapshot()
         if name == "kiosk_order_note":
@@ -2368,6 +2573,8 @@ class InteractionHost:
                 self.order_note = note
                 self._changed()
             await self.state()
+            if self._tool_depth == 1 and not self._touching and note.strip():
+                await self.emit("view", view="cart")
             return self.snapshot()
         if name == "kiosk_fulfillment":
             mode = args.get("fulfillment")
@@ -2387,6 +2594,8 @@ class InteractionHost:
                 self.fulfillment, self.table_label = mode, table
                 self._changed()
             await self.state()
+            if self._tool_depth == 1 and not self._touching and self.cart:
+                await self.emit("view", view="payment" if self._cart_ready() else "cart")
             return self.snapshot()
         if name == "kiosk_checkout":
             # Each line names a drink in full: a drink already waiting in the cart is replaced by
@@ -2408,6 +2617,12 @@ class InteractionHost:
                 ]
             named = {line["item_id"] for line in lines}
             base = self.cart
+            prev_fulfillment = (self.fulfillment, self.table_label)
+            base_notes = {
+                (line["item"]["id"], (line.get("note") or "").strip())
+                for line in base
+                if (line.get("note") or "").strip()
+            }
             added = False
             # The method is the next order's while drinks are (or will be) waiting; with none, a
             # placed order may switch below. The screen hears of it before anything can fail.
@@ -2432,10 +2647,19 @@ class InteractionHost:
                     self.cart = base  # a line was rejected: the cart stays as it was
                 raise
             if args.get("hold"):
-                # Shown in the cart, not ordered, while Trend asks how it is served, for a note or
-                # whether the guest wants to pay (2026-11-12 13:05: the dock said the cart was empty).
-                await self.emit("view", view="cart")
-                return {**self.snapshot(), "held": True}
+                # Adding/updating drinks alone stays on the menu with the bottom dock; open the
+                # sidebar only when fulfillment changes, a line note or payment method is given,
+                # or holding an existing cart without drink changes (owner, 2026-12-07).
+                fulfillment_changed = (self.fulfillment, self.table_label) != prev_fulfillment
+                note_added = any(
+                    (line.get("note") or "").strip()
+                    and (line["item_id"], (line.get("note") or "").strip()) not in base_notes
+                    for line in lines
+                )
+                if not lines or fulfillment_changed or method is not None or note_added:
+                    view = "payment" if self._cart_ready() and not lines else "cart"
+                    await self.emit("view", view=view)
+                return {**self.snapshot(), "held": True, **self._held_say(lines, base)}
             if not self.cart and self.submitted:
                 # The order as stored now: it may have been switched, paid or cancelled since.
                 order = placed or self._latest_order() or next(reversed(self.submitted.values()))
@@ -2460,26 +2684,30 @@ class InteractionHost:
                 option["slug"] != announced["slug"] for option in self.voucher_options
             ):
                 # This call's lines or method dropped the voucher: never a dearer order unsaid.
-                return {"error": "voucher_dropped", **self.snapshot()}
+                return self._stop("voucher_dropped")
+            turn = self._codex_turn()
             if (
                 not self._touching
                 and self.cart
                 and self.member
-                and self.member["points"] > 0
-                and not self.points_used
-                and not self._points_offered
+                and (
+                    (self._shown_points() and not self._points_offered)
+                    or (turn is not None and turn == self._points_turn)
+                )
             ):
-                # Live 14:15: a member typed on the screen, then "thanh toán giúp mình" placed
-                # at once, no points offered. Once per guest: nothing placed, Trend offers the
-                # points and asks the way to pay; this result also tells the new total.
-                self._points_offered = True
-                return {"error": "points_offer", **self.snapshot()}
+                # The member's points are used by default and nothing has told it yet (a member
+                # who signed in on the screen): nothing placed, once, so Trend can say the points
+                # and the new total and the guest can still refuse (owner, 2026-12-03).
+                self._points_offered, self._points_turn = True, turn
+                await self.emit("view", view="payment")  # Trend asks the way to pay now
+                return self._stop("points_applied", method)
             told, now = self._told_payable, self._payable()
             if not self._touching and told is not None and now is not None and now > told:
                 # More than Trend last said (a touch, a member forgotten, a voucher off or gone,
                 # Xu, points cancelled, or drinks this yes adds): this result says the new total,
                 # and the next yes places it. The screen's pay button shows it already.
-                return {"error": "total_changed", **self.snapshot()}
+                await self.emit("view", view="payment")
+                return self._stop("total_changed")
             if not self.fulfillment:
                 raise KioskError("fulfillment_required")
             checkout_id = str(self.revision)
@@ -2521,21 +2749,27 @@ class InteractionHost:
                     and self._qr_camera(),
                 )
                 self.submitted[checkout_id] = order
+                self.member_dialog = False  # a placed order: the member counts from the next one
                 self.cart = []
                 self.order_note = ""
                 payment = order.get("payment") or {}
-                if self.member and (
+                settled = bool(
                     payment.get("qr_image") or payment.get("status") in ("paid", "awaiting_scan")
-                ):
+                )
+                if self.member and settled:
                     # A QR (or the wait for the guest's own Xu QR) means the merchant holds the
                     # order with its points (a refusal stored 0): only then do they leave the
                     # balance shown for the next order.
                     spent = order.get("points_used") or 0
                     self.member = {**self.member, "points": max(self.member["points"] - spent, 0)}
                 if payment.get("status") != "rejected":
-                    # The next order starts on no points and VietQR; a rejected one keeps them
-                    # for the retry.
+                    # The next order starts on VietQR and the points still left; a rejected one
+                    # keeps them for the retry. No points after the guest's own choice, or after
+                    # an order without a QR: the merchant may hold them for it.
                     self.points_used, self.payment_method = 0, "vietqr"
+                    if self.member and settled and not self._points_by_guest:
+                        self.points_used = self.member["points"]
+                        self._points_offered = False
                     # A declined voucher and a typed code stay for this guest's session (spec
                     # §1, §2); the next cart asks again and drops a code that is used up.
                     self.voucher_options, self._voucher_key, self._voucher_refused = [], None, {}
@@ -2603,6 +2837,15 @@ class InteractionHost:
                 if method is not None and placed is None:
                     self._set_method(method)  # chosen for the order placed next
                     await self.state()
+                    if self.cart and orders:
+                        # Live 2026-12-03 16:35: the older order's QR was read out instead.
+                        await self.emit("view", view="payment")
+                        return {
+                            "next": "The method is set for the waiting cart, not for the older "
+                            "order. If the guest asked to pay, call kiosk_checkout without hold "
+                            "now; else ask whether to place it.",
+                            **self.snapshot(),
+                        }
                 payment = (
                     await asyncio.to_thread(self.service.payment, self.token, orders[0]["id"])
                     if orders
@@ -2627,10 +2870,35 @@ class InteractionHost:
                 result["pending_cart"] = self.snapshot()
             await self.emit("view", view="payment", payment=result)
             return result
+        if name == "kiosk_scan":
+            action = args.get("action")
+            if action not in ("open", "close"):
+                raise KioskError("invalid_action")
+            if action == "close":
+                await self._set_member_dialog(False)
+                return {"opened": False, **self.snapshot()}
+            if self.member is not None:
+                # The label and points Trend is told to say (final review I3): a bare error code
+                # would leave it to guess a member attached by a tap or a QR.
+                return {"opened": False, "error": "already_member", **self.snapshot()}
+            # A placed order waiting for payment keeps its owner: the member signs in for the
+            # next order (owner 2026-12-01, live 13:58 refused twice with order_locked).
+            placed = self._open_order()
+            await self._set_member_dialog(True)
+            # camera=false: the C920 or the staff sign-in is down, or the C920 waits for this
+            # guest's own Xu QR; the phone keypad still works.
+            camera = self._member_qr_ready() and not self._waits_for_xu(placed)
+            return {
+                "opened": True,
+                "camera": camera,
+                "say": MEMBER_CAMERA if camera else MEMBER_PHONE,
+                **({"applies_from_next_order": True} if placed is not None else {}),
+                **self.snapshot(),
+            }
         if name == "kiosk_customer":
             if args.get("action", "find") == "forget":
                 # Allowed on a placed order too: it clears only this session's choice.
-                self._points_offered = False
+                self._points_offered = self._points_by_guest = False
                 if self.member is not None or self.points_used:
                     self.member, self.points_used = None, 0
                     self._changed()
@@ -2638,8 +2906,9 @@ class InteractionHost:
                 return {"forgotten": True}
             if args.get("action", "find") != "find":
                 raise KioskError("invalid_customer_action")
-            if self._open_order() is not None:
-                raise KioskError("order_locked", 409)  # the member counts from the next order
+            # A placed order waiting for payment keeps its owner; the member counts from the
+            # next order (owner 2026-12-01).
+            placed = self._open_order()
             phone = args.get("phone")
             if not isinstance(phone, str) or not phone.strip() or len(phone) > 20:
                 raise KioskError("invalid_phone")
@@ -2647,14 +2916,16 @@ class InteractionHost:
             if not found.get("found"):
                 if self.member is not None or self.points_used:
                     self.member, self.points_used = None, 0
-                    self._points_offered = False
+                    self._points_offered = self._points_by_guest = False
                     self._changed()
                 await self.state()
                 return {"found": False}
-            return await self._attach_member(found)
+            result = await self._attach_member(found)
+            return {**result, "applies_from_next_order": True} if placed is not None else result
         if name == "kiosk_points":
-            if self._open_order() is not None:
-                raise KioskError("order_locked", 409)  # fixed once the order's QR exists
+            # Fixed once the order's QR exists; drinks in a new cart take them (owner 2026-12-01).
+            if not self.cart and self._open_order() is not None:
+                raise KioskError("order_locked", 409)
             action = args.get("action")
             if action == "cancel":
                 points = 0
@@ -2675,7 +2946,10 @@ class InteractionHost:
                 points = balance if wanted is None else min(wanted, balance)
             else:
                 raise KioskError("invalid_points_action")
-            self._points_offered = True  # the guest decided: no points offer is held for them
+            # The default no longer applies. Codex's own call is not the guest hearing it: points
+            # it spends are still said before the order.
+            self._points_by_guest = True
+            self._points_offered = self._points_offered or self._touching or not points
             if points != self.points_used:
                 self.points_used = points
                 self._changed()
@@ -2689,12 +2963,15 @@ class InteractionHost:
                 self.voucher_entry = await self._voucher_entry_now()
                 if not self.voucher_entry:
                     return {"error": "voucher_unavailable"}
-                if self.member is None:
-                    return {"error": "voucher_needs_member"}
                 if not self.cart:
                     return {"error": "voucher_needs_cart"}
+                # Saying "Mình muốn sử dụng voucher" opens the popup (owner 2026-12-03), when
+                # the C920 can read; else the page only shows the code field.
+                if self._member_qr_ready() and self._voucher_scan_refusal() is None:
+                    self.member_dialog = False  # one QR popup at a time
+                    await self._set_voucher_dialog(True)
                 await self.emit("action", name="voucher_entry")
-                return {"entry_open": True}
+                return {"entry_open": True, "say": VOUCHER_POPUP}
             self.voucher_error = None  # the guest has answered what the screen said
             if action in ("off", "on"):
                 if self.voucher_off != (action == "off"):
@@ -2717,8 +2994,13 @@ class InteractionHost:
             await self.state()
             return self.snapshot()
         if name == "kiosk_progress":
-            await self.emit("view", view="progress")
             progress = self.service.progress(self.token)
+            newest = (progress.get("orders") or [None])[0]
+            # Hoàn tất holds a paid or local-queue order; an unpaid one is still on Thanh toán.
+            done = newest is not None and (
+                newest.get("payment_status") == "paid" or "merchant" not in newest
+            )
+            await self.emit("view", view="progress" if done else "payment")
             return {**progress, "orders": [public_order(o) for o in progress.get("orders", [])]}
         if name == "kiosk_knowledge":
             return {"results": self.service.search(str(args.get("query", ""))[:500])}
@@ -2730,10 +3012,14 @@ class InteractionHost:
         """Attach Service.find_member's member (found by phone or by their Trend-app QR) to this
         guest's next order and return what Codex and the screen may see of them."""
         if self.member is None or self.member["slug"] != found["slug"]:
-            self._points_offered = False  # another member: their points are offered anew
+            self._points_offered = self._points_by_guest = False  # another member: told anew
         self.member = {key: found[key] for key in ("slug", "label", "points", "usual_items")}
-        self.points_used = 0
-        self.member_scan_until = None  # the keypad's wait for a member QR is over
+        self.member["xu"] = found.get("xu")  # for the menu greeting; None when unread
+        # All their points by default (owner, 2026-12-03); the same member keeps their own choice.
+        self.points_used = (
+            min(self.points_used, found["points"]) if self._points_by_guest else found["points"]
+        )
+        self.member_dialog = False  # the dialog's wait for a member QR is over
         self._member_misses = {}
         self._changed()
         await self.state()
@@ -2743,6 +3029,7 @@ class InteractionHost:
             "label": found["label"],
             "points": found["points"],
             "usual_items": found["usual_items"],
+            "pointsUsed": self._shown_points(),
             **self._voucher_reply(),  # the member's group voucher, by its title
         }
 
@@ -2831,13 +3118,26 @@ class InteractionHost:
     def _reset_qr(self):
         """No QR wait for a new guest. A Xu attempt still running finishes in the background:
         the service saves its result, and its generation keeps it off the next guest's screen."""
-        self.member_scan_until = None  # clock time the keypad's wait for a member QR ends
+        self.member_dialog = False  # the Tích điểm dialog is open (owner, 2026-11-30)
+        # Counts each opening: a miss found in one opening is never kept for the next.
+        self.member_dialog_serial = 0
+        self._member_lookup_retry_at = float("-inf")  # no member lookup before this (clock)
         # sha256 hex -> qr_hint of each code that found no member in this keypad window: Visual
         # sends a code held up every 3 s, and it is not looked up again. Empty in a new window.
         self._member_misses = {}
         self._xu_tried = {}  # order id -> {sha256 hex of each Xu QR sent for it: its qr_hint}
         self._xu_attempt = None  # the SELF payment of a scanned Xu QR, while it runs
         self._qr_lookup = None  # the member lookup of a scanned member ID QR, while it runs
+        # The "Quét mã QR voucher" dialog (spec 2026-12-02): only while it is open is a QR the
+        # C920 reads a voucher. Each opening counts; a refused QR is looked up once in it.
+        self.voucher_dialog = False
+        self.voucher_checking = False
+        self.voucher_dialog_serial = 0
+        # (sha256 hex of a QR text, _voucher_key_now()) -> the voucher error it got: a refusal
+        # holds for that guest and cart only (final review I2).
+        self._voucher_misses = {}
+        self._voucher_scan_retry_at = float("-inf")  # no scanned lookup before this (clock)
+        self._voucher_lookup = None  # the lookup of a scanned voucher QR, while it runs
         self._preview_latest = None  # the newest scan preview (base64 JPEG) not yet sent
 
     def _c920_ready(self):
@@ -2859,34 +3159,74 @@ class InteractionHost:
         merchant = getattr(self.service, "merchant", None)
         return self._c920_ready() and getattr(merchant, "staff", None) is not None
 
+    async def _set_member_dialog(self, value):
+        """Open or close the Tích điểm dialog (Codex's kiosk_scan or the guest's tap). Opening
+        an open dialog changes nothing; a new opening asks the merchant again for each code."""
+        if value == self.member_dialog:
+            return
+        self.member_dialog = value
+        if value:
+            self.member_dialog_serial += 1
+            self._member_misses = {}
+            self.voucher_dialog = False  # one QR dialog at a time; the member one wins
+        await self.state()
+
     def _member_window(self):
-        """Whether the open Tích điểm keypad waits for a member ID QR now (no DB read)."""
-        until = self.member_scan_until
+        """Whether the open Tích điểm dialog waits for a member ID QR now (no DB read)."""
+        return self.member_dialog and self.member is None and self._member_qr_ready()
+
+    def _waits_for_xu(self, order):
+        """Whether this placed order waits for the guest's own Xu QR on the C920."""
         return (
-            until is not None
-            and self.clock() < until
-            and self.member is None
-            and self._member_qr_ready()
+            order is not None
+            and not self.xu_self_disabled
+            and order.get("payment_method") == "xu"
+            and (order.get("payment") or {}).get("status") == "awaiting_scan"
+            # The merchant said it cannot be paid in Xu: staff handle it (as _claim_scan).
+            and (order.get("merchant") or {}).get("state") != "review_required"
         )
 
     def _qr_wait(self):
         """(purpose, order): what a code the C920 reads now would be. "xu" with this guest's Xu
-        order that waits for their own Xu QR; "member" while the keypad waits and nothing is
-        placed (the keypad's own rule, order_locked); else (None, None). Only in a session on
-        the C920. The purpose gives a code its meaning, never the code's form."""
+        order that waits for their own Xu QR; else "member" while the keypad waits, also beside
+        a placed order that waits for payment (the member counts from the next order, owner
+        2026-12-01); else (None, None). Only in a session on the C920. The purpose gives a code
+        its meaning, never the code's form."""
         if not self.active or not self._c920_ready():
             return None, None
         order = self._open_order()
-        if order is not None:
-            waiting = (
-                not self.xu_self_disabled
-                and order.get("payment_method") == "xu"
-                and (order.get("payment") or {}).get("status") == "awaiting_scan"
-                # The merchant said it cannot be paid in Xu: staff handle it (as _claim_scan).
-                and (order.get("merchant") or {}).get("state") != "review_required"
-            )
-            return ("xu", order) if waiting else (None, None)
-        return ("member", None) if self._member_window() else (None, None)
+        if self._waits_for_xu(order):
+            return "xu", order
+        if self._member_window():
+            return "member", None
+        if self.voucher_dialog and self.voucher_entry:
+            return "voucher", None  # the "Quét mã QR voucher" dialog (spec 2026-12-02)
+        return None, None
+
+    def _voucher_scan_refusal(self):
+        """Why the voucher scan dialog cannot be open now (a KioskError), or None."""
+        if not self.cart:
+            return KioskError("voucher_needs_cart", 409)
+        if self._waits_for_xu(self._open_order()):
+            # The C920 reads the guest's Xu QR then: a voucher QR would go to the Xu payment.
+            return KioskError("voucher_scan_busy", 409)
+        if not self.voucher_entry:
+            return KioskError("voucher_unavailable", 503)
+        return None
+
+    async def _set_voucher_dialog(self, value):
+        """Open or close the voucher scan dialog. A new opening forgets the QR codes refused in
+        the last one and the error shown."""
+        if value:
+            refusal = self._voucher_scan_refusal()
+            if refusal is not None:
+                raise refusal
+            if not self.voucher_dialog:
+                self.voucher_dialog_serial += 1
+                self._voucher_misses = {}
+                self.voucher_error = None
+        self.voucher_dialog = bool(value)
+        await self.state()
 
     def _qr_purpose(self):
         return self._qr_wait()[0]
@@ -2920,16 +3260,9 @@ class InteractionHost:
                 self.qr_scan_sent = not wanted
 
     async def _qr_tick(self):
-        """Each tick: the keypad's wait for a member QR ends after MEMBER_SCAN_SECONDS (a state
-        drops the page's line), and scanning follows a paid order or a camera change. Nothing
-        while scanning is off and no keypad waits: scanning only starts with a state()."""
-        until = self.member_scan_until
-        if until is not None and self.clock() >= until:
-            self.member_scan_until = None
-            self._member_misses = {}
-            async with self.lock:
-                await self.state()
-        elif self.qr_scan_sent:
+        """Each tick: scanning follows a paid order or a camera change. Nothing while scanning
+        is off: scanning only starts with a state(). The Tích điểm dialog has no timeout."""
+        if self.qr_scan_sent:
             await self._sync_qr_scan()
 
     async def _locked_state(self):
@@ -2986,6 +3319,10 @@ class InteractionHost:
             elif purpose == "member" and (self._qr_lookup is None or self._qr_lookup.done()):
                 # Not awaited: a slow merchant must not hold up the camera loop (presence).
                 self._qr_lookup = self._spawn(self._find_scanned_member(text))
+            elif purpose == "voucher" and (
+                self._voucher_lookup is None or self._voucher_lookup.done()
+            ):
+                self._voucher_lookup = self._spawn(self._find_scanned_voucher(text))
             else:
                 return
             self._spawn(self._flash_qr_read())  # not awaited: the camera loop never waits a page
@@ -3011,12 +3348,18 @@ class InteractionHost:
                 if generation != self.generation or self._qr_purpose() != "member":
                     return
                 digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-                hint, window = self._member_misses.get(digest), self.member_scan_until
+                hint, window = self._member_misses.get(digest), self.member_dialog_serial
+                if hint is None and self.clock() < self._member_lookup_retry_at:
+                    # The lookup was down: not asked again before the pause ends (final review
+                    # M2; the dialog has no timeout, and each try may hold the lock seconds).
+                    await self.emit("qr_hint", code="member_lookup_unavailable")
+                    return
                 if hint is None:
                     try:
                         found = await asyncio.to_thread(self.service.find_member_by_slug, text)
                     except ServiceError as error:
                         if error.code == "member_lookup_unavailable":  # never remembered
+                            self._member_lookup_retry_at = self.clock() + VOUCHER_RETRY_SECONDS
                             await self.emit("qr_hint", code="member_lookup_unavailable")
                             return
                         found = {"found": False}  # invalid_member: no member ID at all
@@ -3026,12 +3369,59 @@ class InteractionHost:
                     # The length only picks the hint (a Xu QR has 64 characters), never the
                     # meaning.
                     hint = "xu_qr_while_member" if len(text) == 64 else "member_not_found"
-                    if self.member_scan_until == window:  # the same keypad window still
+                    if self.member_dialog_serial == window:  # the same opening still
                         self._member_misses[digest] = hint
                 await self.emit("qr_hint", code=hint)
         except Exception as error:
             logging.getLogger(__name__).warning(
                 "Member QR lookup failed at %s: %s", time.strftime("%H:%M:%S"), type(error).__name__
+            )
+
+    async def _find_scanned_voucher(self, text):
+        """A voucher QR read while the "Quét mã QR voucher" dialog is open: the voucher applies
+        as a typed code would, and the dialog closes; else the dialog stays open with the
+        reason. The text and the voucher id go only to the merchant's lookup. Never raises."""
+        generation, token, serial = self.generation, self.token, self.voucher_dialog_serial
+        try:
+            async with self._touch_lock():
+                # The guest closed the dialog, or left, before the lookup took the lock.
+                if (
+                    generation != self.generation
+                    or token != self.token
+                    or serial != self.voucher_dialog_serial
+                    or self._qr_purpose() != "voucher"
+                ):
+                    return
+                digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+                miss = digest, self._voucher_key_now()
+                error = self._voucher_misses.get(miss)
+                if error is None and self.clock() < self._voucher_scan_retry_at:
+                    error = "voucher_unavailable"  # the check was down: no lookup per resend
+                if error is None:
+                    found = voucher_qr_id(text)
+                    if found is None:
+                        error = "voucher_qr_invalid"
+                    else:
+                        self.voucher_checking = True
+                        await self.state()
+                        try:
+                            error = await self._apply_guest_voucher(scanned=found)
+                        finally:
+                            self.voucher_checking = False
+                        if error == "voucher_unavailable":  # the merchant may answer later
+                            self._voucher_scan_retry_at = self.clock() + VOUCHER_RETRY_SECONDS
+                    if error is None:
+                        self.voucher_dialog = False
+                    elif error != "voucher_unavailable":
+                        self._voucher_misses[miss] = error
+                self.voucher_error = error
+                await self.state()
+        except Exception as error:
+            self.voucher_checking = False
+            logging.getLogger(__name__).warning(
+                "Voucher QR lookup failed at %s: %s",
+                time.strftime("%H:%M:%S"),
+                type(error).__name__,
             )
 
     async def _pay_xu(self, order_id, text):
@@ -3260,14 +3650,20 @@ class InteractionHost:
                     raise KioskError("invalid_points")  # never "no amount", which means all
                 return await self._tool("kiosk_points", {"action": "use", "points": value})
             if name == "member_scan":
-                # The Tích điểm keypad opened (true) or closed: only while it is open may the C920
-                # read a member ID QR (owner, 2026-11-27); the wait ends by itself after 60 s.
+                # The Tích điểm dialog opened (true) or closed by a tap: only while it is open may
+                # the C920 read a member ID QR (owner, 2026-11-27); no timeout (2026-11-30).
                 value = action.get("value")
                 if type(value) is not bool:
                     raise KioskError("invalid_member_scan")
-                self.member_scan_until = self.clock() + MEMBER_SCAN_SECONDS if value else None
-                self._member_misses = {}  # a new keypad window asks the merchant again
-                await self.state()
+                await self._set_member_dialog(value)
+                return self.snapshot()
+            if name == "voucher_scan":
+                # "Quét mã QR voucher" opened (true) or closed (false) by a tap: only while it is
+                # open may the C920 read a voucher QR (spec 2026-12-02).
+                value = action.get("value")
+                if type(value) is not bool:
+                    raise KioskError("invalid_voucher_scan")
+                await self._set_voucher_dialog(value)
                 return self.snapshot()
             if name == "xu_shop_qr":
                 # "Không quét được? Hiện mã của quán": the waiting Xu order gets the shop's Xu QR.
@@ -3615,7 +4011,8 @@ class InteractionHost:
             self.token = ""
             self.fulfillment, self.table_label, self.order_note = "", "", ""
             self.member, self.points_used, self.payment_method = None, 0, "vietqr"
-            self._points_offered = False
+            self._points_offered = self._points_by_guest = False
+            self._reset_say()
             self._reset_vouchers()
             self._reset_qr()
             self.playing = False
@@ -3872,7 +4269,7 @@ class InteractionHost:
             "Merchant verified payment for the guest's order at %s", time.strftime("%H:%M:%S")
         )
         self.audio_metrics["paid_notices"] = self.audio_metrics.get("paid_notices", 0) + 1
-        await self.emit("view", view="payment", order_id=order.get("id"))
+        await self.emit("view", view="progress", order_id=order.get("id"))  # Hoàn tất
         thread = self.thread_id
         if not thread:
             return  # no conversation: the screen alone tells the guest

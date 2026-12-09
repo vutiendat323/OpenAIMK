@@ -24,7 +24,13 @@ class ServiceError(Exception):
 
 
 def _menu_filters(
-    category, min_price_vnd, max_price_vnd, sort, ingredient=None, without_ingredient=None
+    category,
+    min_price_vnd,
+    max_price_vnd,
+    sort,
+    ingredient=None,
+    without_ingredient=None,
+    categories=None,
 ):
     """Validated menu filters that were given; an empty dict when there are none."""
     filters = {}
@@ -39,6 +45,17 @@ def _menu_filters(
         if not isinstance(category, str) or not 0 < len(category.strip()) <= 100:
             raise ServiceError("invalid_menu_filter")
         filters["category"] = category.strip()
+    if categories is not None:
+        if (
+            not isinstance(categories, list)
+            or not 1 <= len(categories) <= 20
+            or any(
+                not isinstance(value, str) or not 0 < len(value.strip()) <= 100
+                for value in categories
+            )
+        ):
+            raise ServiceError("invalid_menu_filter")
+        filters["categories"] = [value.strip() for value in categories]
     for name, value in (("min_price_vnd", min_price_vnd), ("max_price_vnd", max_price_vnd)):
         if value is not None:
             if type(value) is not int or not 0 <= value <= 10000000:
@@ -162,6 +179,9 @@ def _voucher_option(found, source):
         "percent": found["percent"],
         "source": source,
         "methods": methods,
+        # Only a voucher that verifies no identity says so; a missing key means it does (every
+        # stored quote and order before 2026-12-02). Any guest may use one without (owner B).
+        **({"identity": False} if found.get("identity") is False else {}),
     }
 
 
@@ -174,7 +194,8 @@ def _chosen_voucher(voucher):
     try:
         slug, title, percent = voucher["slug"], voucher["title"], voucher["percent"]
         source, methods = voucher["source"], voucher["methods"]
-    except (KeyError, TypeError):
+        identity = voucher.get("identity", True)
+    except (AttributeError, KeyError, TypeError):
         raise ServiceError("invalid_voucher") from None
     if (
         not isinstance(slug, str)
@@ -186,9 +207,16 @@ def _chosen_voucher(voucher):
         or source not in VOUCHER_SOURCES
         or not isinstance(methods, list | tuple | set)
         or not all(isinstance(m, str) for m in methods)
+        or not isinstance(identity, bool)
     ):
         raise ServiceError("invalid_voucher")
-    found = {"slug": slug, "title": title, "percent": percent, "methods": methods}
+    found = {
+        "slug": slug,
+        "title": title,
+        "percent": percent,
+        "methods": methods,
+        "identity": identity,
+    }
     return _voucher_option(found, source)
 
 
@@ -197,6 +225,23 @@ def timestamp(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.timestamp()
+
+
+# The lab receipt-gift switches, replaced by stored campaigns (TREND_CAMPAIGNS) on 2026-12-09.
+OLD_GIFT_ENV = (
+    "TREND_GIFTS",
+    "TREND_GIFTS_FROM",
+    "TREND_GIFTS_UNTIL",
+    "TREND_GIFT_CUP_PRODUCT",
+    "TREND_GIFT_KEYCHAIN_PRODUCT",
+)
+PAID_BEFORE = ("paid", "refund_pending", "refunded")  # states only a paid order reaches
+
+
+def _first_paid(before, after):
+    """True when an order becomes paid for the first time: its gift is counted out of stock
+    then, and never again (a refund that staff take back was counted already)."""
+    return after == "paid" and before not in PAID_BEFORE
 
 
 class Service:
@@ -217,6 +262,20 @@ class Service:
         # Called as listener(session_id, order), from any thread, once per order when a
         # merchant-verified payment first marks it paid (QR poll, invoice worker or a tool).
         self.paid_listeners = []
+        # Reward campaigns: the one running campaign gives each order its receipt gift. The
+        # gift-item check reads the merchant set at call time (tests and the API swap it).
+        from .campaign_store import Campaigns
+
+        self.campaigns = Campaigns(
+            self.store,
+            gift_items=lambda: getattr(self.merchant, "gift_menu_items", lambda: None)(),
+        )
+        self.campaigns.seed()
+        if any(name in os.environ for name in OLD_GIFT_ENV):
+            logging.getLogger(__name__).warning(
+                "TREND_GIFTS* is no longer read; run campaigns from the dashboard "
+                "(TREND_CAMPAIGNS=1 allows them)"
+            )
 
     @staticmethod
     def session_id(token):
@@ -238,11 +297,43 @@ class Service:
                 r[0] for r in db.execute("SELECT id FROM sessions WHERE expires<?", (time.time(),))
             ]
             for old in expired:
+                if not self._keep_sales(db, old):
+                    continue
                 for table in ["events", "handoffs", "orders", "quotes", "working", "memory"]:
                     db.execute(f"DELETE FROM {table} WHERE session=?", (old,))
                 db.execute("DELETE FROM sessions WHERE id=?", (old,))
             db.execute("INSERT INTO sessions VALUES (?,?)", (sid, time.time() + 30 * 86400))
         return token
+
+    def _keep_sales(self, db, sid):
+        """Copy an expiring session's paid orders into sales_history before they are purged
+        (staff dashboard). False when one cannot be copied: the session then stays whole."""
+        from .dashboard import sales_record
+
+        order_id = None
+        try:
+            # The print state is read now: deleting the order also deletes its print job.
+            rows = db.execute(
+                "SELECT o.id, o.data, p.state FROM orders o "
+                "LEFT JOIN print_jobs p ON p.order_id=o.id WHERE o.session=?",
+                (sid,),
+            ).fetchall()
+            for row in rows:
+                order_id = row["id"]
+                order = json.loads(row["data"])
+                if order.get("payment_status") != "paid":
+                    continue
+                record = sales_record(order, row["state"])
+                db.execute(
+                    "INSERT OR IGNORE INTO sales_history VALUES (?,?,?)",
+                    (record["id"], record["created_at"], encode(record)),
+                )
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Paid order %s was not copied; its session is kept", order_id
+            )
+            return False
+        return True
 
     def ingest(self, bundle):
         """Operator-only import of curated source data; never a customer tool."""
@@ -373,6 +464,7 @@ class Service:
         *,
         item_ids=None,
         category=None,
+        categories=None,
         min_price_vnd=None,
         max_price_vnd=None,
         sort=None,
@@ -382,11 +474,11 @@ class Service:
         with self.store.connect() as db:
             db.execute("BEGIN")  # Read products and category metadata from one snapshot.
             items = [json.loads(row[0]) for row in db.execute("SELECT data FROM menu ORDER BY id")]
-            categories = [
+            catalog_categories = [
                 json.loads(row[0])
                 for row in db.execute("SELECT data FROM menu_categories ORDER BY position")
             ]
-        if not categories:
+        if not catalog_categories:
             # Legacy/local snapshots have no category list; retain their actual product groups.
             groups = {}
             for item in items:
@@ -394,11 +486,17 @@ class Service:
                 if name:
                     ident = item.get("category_id") or name
                     groups.setdefault(ident, {"id": ident, "name": name})
-            categories = list(groups.values())
+            catalog_categories = list(groups.values())
         for item in items:
             item["stale"] = time.time() - timestamp(item["verified_at"]) > self.catalog_max_age
         filters = _menu_filters(
-            category, min_price_vnd, max_price_vnd, sort, ingredient, without_ingredient
+            category,
+            min_price_vnd,
+            max_price_vnd,
+            sort,
+            ingredient,
+            without_ingredient,
+            categories=categories,
         )
         if item_ids is not None and filters:
             raise ServiceError("invalid_menu_selection")
@@ -414,17 +512,44 @@ class Service:
                 raise ServiceError("item_not_found", 404)
             return {
                 **match_menu([], []),
-                "categories": categories,
+                "categories": catalog_categories,
                 "items": [by_id[ident] for ident in dict.fromkeys(item_ids)],
                 "selection": "agent",
             }
-        if filters.get("category") is not None:
-            found = resolve_category(filters["category"], categories)
+        unknown_cats = []
+        if "categories" in filters:
+            wanted_names = ([filters["category"]] if "category" in filters else []) + filters[
+                "categories"
+            ]
+            resolved_cats, seen_cats, seen_unknown = [], set(), set()
+            for name in wanted_names:
+                found = resolve_category(name, catalog_categories)
+                if found is None:
+                    if name not in seen_unknown:
+                        seen_unknown.add(name)
+                        unknown_cats.append(name)
+                    continue
+                key = (found.get("id"), found.get("name"))
+                if key not in seen_cats:
+                    seen_cats.add(key)
+                    resolved_cats.append(found)
+            if not resolved_cats:
+                return {
+                    **match_menu([], []),
+                    "categories": catalog_categories,
+                    "filters": filters,
+                    "unknown_categories": unknown_cats,
+                }
+            items = [item for item in items if any(in_category(item, cat) for cat in resolved_cats)]
+            filters.pop("category", None)
+            filters["categories"] = [cat["name"] for cat in resolved_cats]
+        elif filters.get("category") is not None:
+            found = resolve_category(filters["category"], catalog_categories)
             if found is None:
                 # Name the real categories so the next call can use one of them.
                 return {
                     **match_menu([], []),
-                    "categories": categories,
+                    "categories": catalog_categories,
                     "filters": filters,
                     "unknown_category": filters["category"],
                 }
@@ -451,7 +576,9 @@ class Service:
             raise ServiceError("invalid_menu_queries")
         hints = menu_knowledge.name_hints(knowledge, items)
         result = match_menu(items, terms, *hints)
-        result["categories"] = categories
+        result["categories"] = catalog_categories
+        if unknown_cats:
+            result["unknown_categories"] = unknown_cats
         if unlisted is not None and "without_ingredient" in filters:
             result["unlisted_item_ids"] = unlisted
         if terms and result["requires_clarification"]:
@@ -583,8 +710,8 @@ class Service:
         voucher = _chosen_voucher(voucher)
         xu_scan = xu_scan is True and payment_method == "xu"
         if voucher:
-            # Every live voucher verifies identity: only an order a member owns may use one.
-            if member is None:
+            # A voucher that verifies identity applies only to an order a member owns.
+            if member is None and voucher.get("identity", True):
                 raise ServiceError("voucher_needs_member")
             if not self.merchant:
                 raise ServiceError("voucher_unavailable", 503)
@@ -778,8 +905,9 @@ class Service:
             if db.execute("SELECT 1 FROM orders WHERE quote=?", (quote["id"],)).fetchone():
                 return
         try:
+            # No member: the public route, for a voucher that verifies no identity (quote).
             self.merchant.validate_voucher(
-                quote["voucher"]["slug"], quote["member"]["slug"], quote["lines"]
+                quote["voucher"]["slug"], (quote.get("member") or {}).get("slug"), quote["lines"]
             )
         except ServiceError as exc:  # MerchantError included
             rejected = getattr(exc, "code", None) == "voucher_rejected"
@@ -848,13 +976,17 @@ class Service:
             self._event(db, sid, order["id"], "pending_acceptance")
         return self._send_merchant(order) if "merchant" in order else order
 
-    def _save_order(self, order, **updates):
+    def _save_order(self, order, *, drop: tuple[str, ...] = (), **updates):
+        """The stored order with `updates` merged in, after deleting its `drop` keys."""
         with self.store.connect(write=True) as db:
             row = db.execute(
                 "SELECT session,data FROM orders WHERE id=?", (order["id"],)
             ).fetchone()
             current = json.loads(row["data"])
-            was_paid = current.get("payment_status") == "paid"
+            for key in drop:
+                current.pop(key, None)
+            before = current.get("payment_status")
+            was_paid = before == "paid"
             if (
                 current.get("payment", {}).get("status") == "paid"
                 and current["payment"].get("source") == "merchant"
@@ -869,9 +1001,24 @@ class Service:
             db.execute("UPDATE orders SET data=? WHERE id=?", (encode(current), order["id"]))
             if self.invoices and updates.get("merchant", {}).get("state") == "created":
                 self.invoices.track(current, db=db)
+            if _first_paid(before, current.get("payment_status")):
+                self._take_stock(db, current)
         if not was_paid and current.get("payment_status") == "paid":
             self._paid(row["session"], current)
         return current
+
+    @staticmethod
+    def _take_stock(db, order):
+        """Count the order's gift item out of its campaign's stock, inside the write that first
+        marks it paid (`_save_order`, `staff_update`); the gift never fails that write."""
+        from .campaign_store import take_stock
+
+        try:
+            take_stock(db, order)
+        except Exception as error:
+            logging.getLogger(__name__).warning(
+                "Gift stock not counted for order %s (%s)", order.get("id"), type(error).__name__
+            )
 
     def _paid(self, session, order):
         """Tell listeners, after the paid state is committed; a listener never fails a save."""
@@ -893,11 +1040,17 @@ class Service:
                 steps.append(f"{name} {time.monotonic() - started:.2f}")
 
         outcome = "error"  # an unexpected exception keeps this
+        gift = order.get("gift")
         try:
             result = self._send_merchant_steps(order, step)
             outcome = (result.get("merchant") or {}).get("error") or "ok"
+            gift = result.get("gift")
             return result
         finally:
+            from .receipt_gift import gift_note
+
+            if note := gift_note(gift):  # a silent fallback to the voucher shows here
+                steps.append(note)
             # 2026-11-06: kiosk_checkout took 2.9 s median, up to 10.5 s, all in merchant calls.
             logging.getLogger(__name__).warning(
                 "Merchant checkout at %s took %.1f s (%s): %s",
@@ -910,7 +1063,53 @@ class Service:
     def _send_merchant_steps(self, order, step):
         from .merchant import MerchantError
 
+        def create(voucher):
+            """The POS order. A definite refusal by the POS of the POST /orders itself (it answered,
+            no POS order exists) of an order carrying a gift item is sent once more with the
+            campaign's fallback voucher instead, or with no gift when it has none; an uncertain
+            answer may have created the order, so it is never resent, and a check or read before
+            the POST (options, the table read) fails as before."""
+            nonlocal order
+            kwargs = {"voucher": voucher} if voucher else {}
+            try:
+                return step("create", self.merchant.create, order, catalog, **kwargs)
+            except MerchantError as exc:
+                gift = order.get("gift")
+                if (
+                    exc.uncertain
+                    or exc.http_status is None
+                    or not exc.order_post
+                    or not isinstance(gift, dict)
+                    or not gift.get("variant")
+                ):
+                    raise
+                from .campaigns import voucher_gift
+
+                percent = gift.get("fallback_percent")
+                # Saved before the second POST: validation reads the description from it.
+                if isinstance(percent, int) and not isinstance(percent, bool):
+                    fallback = voucher_gift(
+                        gift.get("campaign"),
+                        gift.get("tier"),
+                        percent,
+                        percent,
+                        fallback="create_refused",
+                    )
+                    order = self._save_order(order, gift=fallback)
+                    resent = "resent with the voucher sentence"
+                else:
+                    order = self._save_order(order, drop=("gift",))
+                    resent = "resent without a gift"
+                logging.getLogger(__name__).warning(
+                    "Gift item refused by the POS at %s (%s); %s",
+                    time.strftime("%H:%M:%S"),
+                    exc.code,
+                    resent,
+                )
+                return step("create", self.merchant.create, order, catalog, **kwargs)
+
         try:
+            order = self._choose_gift(order, step)
             catalog = {i["id"]: i for i in self.menu()}
             points = order.get("points_used", 0)
             # The guest's voucher, checked at checkout; else the shop's hidden one.
@@ -940,9 +1139,9 @@ class Service:
                     **({"points_used": clamped} if clamped != points else {}),
                 )
                 points = clamped
-                remote = step("create", self.merchant.create, order, catalog, voucher=found["slug"])
+                remote = create(found["slug"])
             else:
-                remote = step("create", self.merchant.create, order, catalog)
+                remote = create(None)
             slug = self.merchant.reference(remote)
             # "created" enrols the invoice job, whose worker validates the order at once: with
             # points it waits until they are settled, or it fails for good as a mismatch.
@@ -1013,11 +1212,57 @@ class Service:
                 payment={"status": state, "qr_image": None},
             )
 
+    def _choose_gift(self, order, step):
+        """The order with its receipt gift saved, before the POS order is made (validation must
+        know what was sent), from the one running reward campaign. An order that already has one
+        keeps it; with no running campaign (or the owner's switch off), below its lowest tier, or
+        with no gift to give, the order is unchanged. Only an item tier reads the staff menu; a
+        failed or missing read means the item is unavailable (the fallback voucher). The gift
+        never fails an order: anything else that goes wrong leaves the order without one."""
+        if "gift" in order:
+            return order
+        log = logging.getLogger(__name__)
+        try:
+            running = self.campaigns.running()
+            if running is None:
+                return order
+            from .campaigns import choose, pick_tier
+
+            campaign_id, data = running
+            tier = pick_tier(data, order["total_vnd"])
+            if tier is None:
+                return order
+            available = {}
+            if tier["reward"]["type"] == "item":
+                gift_items = getattr(self.merchant, "gift_menu_items", None)
+                try:
+                    available = (step("gift menu", gift_items) if gift_items else None) or {}
+                except Exception as exc:
+                    log.warning(
+                        "Gift menu read failed at %s (%s)",
+                        time.strftime("%H:%M:%S"),
+                        type(exc).__name__,
+                    )
+            gift = choose(campaign_id, data, tier, available, self.campaigns.stock(campaign_id))
+        except Exception as exc:  # only the type: never a code or slug in the log
+            log.warning(
+                "Gift choice failed at %s (%s); the order has no gift",
+                time.strftime("%H:%M:%S"),
+                type(exc).__name__,
+            )
+            return order
+        if gift is None:
+            return order
+        return self._save_order(order, gift=gift)
+
     def _hidden_voucher(self, order, step):
         """The shop's hidden voucher ({"slug", "percent"}) for this order, or None. A member
         order with the staff sign-in is also validated for that member and cart; a refusal or
         an unclear answer just leaves it off (the guest was never told of it). Without the
-        sign-in the order goes public with no owner, so it is read as a non-member order."""
+        sign-in the order goes public with no owner, so it is read as a non-member order.
+        None for an order with a receipt gift: the gift takes its place."""
+        if order.get("gift"):
+            return None
         hidden = getattr(self.merchant, "hidden_voucher", None)
         if hidden is None:
             return None
@@ -1543,21 +1788,21 @@ class Service:
             self.invoices.wake(order_id)
         return {**saved["payment"], "vibrating_card": saved.get("vibrating_card")}
 
-    def voucher_options(self, lines, *, member, code, payment_method):
+    def voucher_options(self, lines, *, member, code=None, payment_method, scanned=None):
         """{"options": [...], "code_error": None | reason} for this cart: the voucher of a
-        typed `code` the merchant validated for this member and cart, and the member's group
-        vouchers, largest first. The code goes only to the merchant's lookup; it is never
-        returned or logged. A failed group lookup (the merchant slow or down, or its staff
-        sign-in failing) adds "group_failed": True, so the caller keeps what it had."""
+        typed `code` or of a `scanned` voucher QR id (voucher_qr_id) the merchant validated for
+        this guest and cart, and the member's group vouchers, largest first. Without a member
+        only a voucher that verifies no identity applies (owner B, 2026-12-02). The code and the
+        id go only to the merchant's lookup; they are never returned or logged. A failed group
+        lookup (the merchant slow or down, or its staff sign-in failing) adds
+        "group_failed": True, so the caller keeps what it had."""
         member, _, payment_method = _loyalty(member, 0, payment_method)
-        unavailable = {"options": [], "code_error": "voucher_unavailable" if code else None}
+        asked = code or scanned
+        unavailable = {"options": [], "code_error": "voucher_unavailable" if asked else None}
         if not self.merchant or getattr(self.merchant, "staff", None) is None:
             return unavailable
         with self.store.connect() as db:
             priced = self._lines(db, lines)
-        if code and member is None:
-            # Every live voucher verifies identity: a code works only on a member's order.
-            return {"options": [], "code_error": "voucher_needs_member"}
         if not self.merchant.staff_signed_in():
             return {**unavailable, "group_failed": True} if member else unavailable
         cart = {
@@ -1566,8 +1811,10 @@ class Service:
             "payment_method": payment_method,
         }
         options, code_error, failed = [], None, False
-        if code:
-            typed, code_error = self._typed_voucher(code, member, priced, cart)
+        if asked:
+            typed, code_error = self._typed_voucher(
+                code, member, priced, cart, scanned=None if code else scanned
+            )
             options += [typed] if typed else []
         # TREND_GROUP_VOUCHERS=0 (merchant.from_environment): no eligible lookup at all.
         if member and getattr(self.merchant, "group_vouchers_enabled", True):
@@ -1590,14 +1837,19 @@ class Service:
             **({"group_failed": True} if failed else {}),
         }
 
-    def _typed_voucher(self, code, member, priced, cart):
-        """(option, None) for a typed code the merchant accepts for this member and cart, else
-        (None, reason): voucher_not_found, voucher_type_unsupported, voucher_not_applicable,
+    def _typed_voucher(self, code, member, priced, cart, *, scanned=None):
+        """(option, None) for a typed code, or a `scanned` voucher QR id, the merchant accepts
+        for this guest and cart, else (None, reason): voucher_not_found,
+        voucher_type_unsupported, voucher_not_applicable, voucher_needs_member,
         voucher_rejected:<the merchant's reason> or voucher_unavailable."""
         from .merchant import MerchantError
 
+        secret = (scanned if scanned is not None else code).strip()
         try:
-            raw = self.merchant.voucher_by_code(code)
+            if scanned is not None:
+                raw = self.merchant.voucher_by_qr(scanned)
+            else:
+                raw = self.merchant.voucher_by_code(code)
         except MerchantError:
             return None, "voucher_unavailable"
         except ServiceError:  # empty or longer than any code
@@ -1608,19 +1860,28 @@ class Service:
         if found is None:
             supported = raw.get("type") == "percent_order"
             return None, "voucher_not_applicable" if supported else "voucher_type_unsupported"
+        if member is None and found["identity"]:
+            return None, "voucher_needs_member"
         try:
+            # No member: the public route (it refuses a voucher that verifies identity too).
+            # Both the text the guest gave and the voucher's own code stay private (final
+            # review M4: a scanned slug's refusal may name the code).
+            hidden = tuple({secret, str(found.get("code") or "").strip()} - {""})
             self.merchant.validate_voucher(
-                found["slug"], member["slug"], priced, secret=code.strip()
+                found["slug"], (member or {}).get("slug"), priced, secret=hidden
             )
         except MerchantError as exc:
             if exc.code != "voucher_rejected":
                 return None, "voucher_unavailable"
             # The reason reaches the screen and Trend: never with the code in it.
-            reason = re.sub(re.escape(code.strip()), "···", exc.reason, flags=re.IGNORECASE)
+            reason = exc.reason
+            for text in sorted(hidden, key=len, reverse=True):
+                reason = re.sub(re.escape(text), "···", reason, flags=re.IGNORECASE)
             return None, f"voucher_rejected:{reason}" if reason else "voucher_rejected"
         except ServiceError:
             return None, "voucher_unavailable"
-        if code.strip().lower() in found["title"].lower():
+        private = {secret.lower(), str(found.get("code") or "").strip().lower()} - {""}
+        if any(text in found["title"].lower() for text in private):
             # A private code must never show or be spoken through the voucher's title.
             found = {**found, "title": TYPED_VOUCHER_TITLE}
         return _voucher_option(found, "typed"), None
@@ -1634,7 +1895,9 @@ class Service:
 
         option = _chosen_voucher(option)
         member, _, payment_method = _loyalty(member, 0, payment_method)
-        if option is None or member is None or not self.merchant:
+        if option is None or not self.merchant:
+            return None
+        if member is None and option.get("identity", True):
             return None
         with self.store.connect() as db:
             priced = self._lines(db, lines)
@@ -1647,7 +1910,7 @@ class Service:
         ):
             return None
         try:
-            self.merchant.validate_voucher(option["slug"], member["slug"], priced)
+            self.merchant.validate_voucher(option["slug"], (member or {}).get("slug"), priced)
         except MerchantError as exc:
             return None if exc.code == "voucher_rejected" else option
         except ServiceError:
@@ -1682,9 +1945,16 @@ class Service:
             # The member and points still count without their history; an odd merchant shape
             # must not close the guest's socket.
             usual = []
+        try:
+            # The menu greets the member with their Xu (owner 2026-11-28); without it they
+            # still count.
+            xu = self.merchant.xu_balance(member["slug"])
+        except (MerchantError, ServiceError, TypeError, ValueError, AttributeError):
+            xu = None
         return {
             "found": True,
             **member,
+            "xu": xu,
             "usual_items": [{"id": ident, "name": names[ident]} for ident in usual],
         }
 
@@ -1803,8 +2073,11 @@ class Service:
             )
             if target not in allowed.get(order[key], []):
                 raise ServiceError("invalid_transition", 409)
+            before = order.get("payment_status")
             order[key] = target
             db.execute("UPDATE orders SET data=? WHERE id=?", (encode(order), order_id))
+            if _first_paid(before, order.get("payment_status")):
+                self._take_stock(db, order)
             self._event(db, row["session"], order_id, key + ":" + target)
         return order
 

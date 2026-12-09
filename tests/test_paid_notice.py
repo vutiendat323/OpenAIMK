@@ -91,7 +91,7 @@ def test_a_payment_found_by_the_screen_is_told_to_trend_with_the_order(svc):
         assert thread == host.thread_id
         assert "Cà phê sữa" in text and "60000 VND" in text and "mang đi" in text
         assert "If it reports paid" in text and "own words" in text
-        assert any(e["type"] == "view" and e.get("view") == "payment" for e in events)
+        assert any(e["type"] == "view" and e.get("view") == "progress" for e in events)
         assert host.audio_metrics["paid_notices"] == 1
         await merchant_pays(svc, order)
         assert len(host.codex.turns) == 1, "one notice per paid order"
@@ -163,7 +163,7 @@ def test_a_refused_paid_turn_leaves_the_notice_to_the_screen(svc):
         events.clear()
         await merchant_pays(svc, order)
         assert host.codex.notes == []
-        assert any(e["type"] == "view" and e.get("view") == "payment" for e in events)
+        assert any(e["type"] == "view" and e.get("view") == "progress" for e in events)
         await host.close()
 
     asyncio.run(run())

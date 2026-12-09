@@ -35,3 +35,12 @@ def test_voice_context_adds_other_names_after_the_item_names(tmp_path):
     assert voice_context(rows, None) == plain
     assert "Other names" not in voice_context(rows, mk.load())
     assert voice_context(None, mk.load(path)) == VOICE_CONTEXT
+
+
+def test_voice_context_names_the_pay_and_member_words():
+    """2026-11-30: "thanh toán bằng Xu" was heard as "bằng số" five times in three sessions, with
+    every packet kept by the voice gate; the voice's word list had no Xu or member words."""
+    context = voice_context(json.loads(FIXTURE.read_text()))
+    said = context[context.index("Guests also say") :]
+    for word in ("Xu", "trả bằng Xu", "VietQR", "tích điểm", "thành viên", "voucher", "mã QR"):
+        assert word in said, word

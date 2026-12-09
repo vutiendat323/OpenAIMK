@@ -79,6 +79,11 @@ def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signa
         guest_voice=line.get("guest_voice"),
         trend_voice=line.get("trend_voice"),
         guest_sync=line.get("guest_sync"),
+        # 2026-12-05: whether the voice score was taken on this speech run / over a silent face;
+        # logs from before then hold neither (a fresh score, as their core treated every score)
+        voice_fresh=bool(line.get("voice_fresh", True)),
+        voice_silent_face=bool(line.get("voice_silent_face", False)),
+        voice_from=line.get("voice_from"),  # the score's window (2026-12-05; older logs: None)
         vad=None if vad is None else float(vad),
     )
     known = {f.name for f in fields(signals_cls)}  # a core without a field ignores that signal

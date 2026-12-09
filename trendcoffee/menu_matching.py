@@ -6,25 +6,42 @@ from difflib import SequenceMatcher
 
 # These words identify a drink family, but are not evidence for a particular flavor.
 _GENERIC = {"tra", "ca", "phe", "nuoc", "banh"}
+# Unaccented "tao" is the pronoun; accented "táo" is the apple drink flavor.
+_PRONOUN_TAO = re.compile(r"(?<!\w)tao(?!\w)", re.IGNORECASE)
 _FILLER = re.compile(
-    r"\b(?:cho|minh|toi|tao|muon|dat|goi|lay|mua|ly|coc|phan|chai|voi|them|tim|"
-    r"menu|xem|nhe|nha|giup|gia|bao|nhieu|co|khong|"
+    r"\b(?:cho|minh|toi|muon|dat|goi|lay|mua|ly|coc|phan|chai|chiec|mieng|qua|"
+    r"voi|them|tim|menu|xem|nhe|nha|giup|gia|bao|nhieu|co|khong|"
     # Words that describe a search rather than name a drink ("những món có hoa").
-    r"mon|nhung|cac|cai|loai|nao|gi)\b|\b\d+\b"
+    r"mon|nhung|cac|cai|loai|nao|gi)\b|\btrai\b(?!\s+cay\b)|\b\d+\b"
 )
 _QUANTITY = re.compile(r"^(?:mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s+")
 
 
+def _strip_pronoun_tao(value):
+    return _PRONOUN_TAO.sub(" ", unicodedata.normalize("NFC", value))
+
+
+# "Chè" is the northern word for tea (2026-12-09, owner): the accented word only, so "chế",
+# "che" and "chèn" keep their meaning. Applied to the catalog too, so a "Chè ..." item still
+# matches its own spoken name.
+_CHE = re.compile(r"(?<!\w)chè(?!\w)")
+
+
 def _normalize(value):
-    value = unicodedata.normalize("NFD", value.lower().replace("đ", "d"))
+    value = _CHE.sub("trà", unicodedata.normalize("NFC", value.lower()))
+    value = unicodedata.normalize("NFD", value.replace("đ", "d"))
     value = "".join(c for c in value if unicodedata.category(c) != "Mn")
     value = re.sub(r"\bcafe\b", "ca phe", value)
     return " ".join(re.findall(r"[a-z0-9]+", value))
 
 
-def _clean(value):
-    value = " ".join(_FILLER.sub(" ", _normalize(value)).split())
+def _clean_normalized(value):
+    value = " ".join(_FILLER.sub(" ", value).split())
     return _QUANTITY.sub("", value).strip()
+
+
+def _clean(value):
+    return _clean_normalized(_normalize(_strip_pronoun_tao(value)))
 
 
 def _family(words):
@@ -119,7 +136,10 @@ def _suggestions(ranked):
 
 
 def _phrase(term, catalog):
-    term = _normalize(term)
+    return _phrase_normalized(_normalize(_strip_pronoun_tao(term)), catalog)
+
+
+def _phrase_normalized(term, catalog):
     if not term:
         return [], [], "unmatched", True
     by_name = {}
@@ -142,22 +162,26 @@ def _phrase(term, catalog):
         remainder = term
         for start, end in sorted(occupied, reverse=True):
             remainder = remainder[:start] + " " * (end - start) + remainder[end:]
-        remainder = _clean(re.sub(r"\bva\b", " ", remainder))
-        if not remainder:
+        remainder = _clean_normalized(re.sub(r"\bva\b", " ", remainder))
+        # "nước ép dưa hấu" / "nước ép cam": "nước" before "ép" is a juice prefix, not another item.
+        if not remainder or (remainder == "nuoc" and re.search(r"\bnuoc\s+ep\b", term)):
             return exact, ambiguous, "exact", False
         # Retain complete drinks in a mixed spoken list. A trailing unknown
         # modifier instead downgrades the whole name to a suggestion.
         if _family(remainder.split()):
-            resolved, suggestions, kind, unknown = _phrase(remainder, catalog)
+            resolved, suggestions, kind, unknown = _phrase_normalized(remainder, catalog)
             return exact + resolved, ambiguous + suggestions, "mixed", unknown
     else:
-        # Keyword searches still work, but partial names need confirmation
-        # before the customer is given a more specific flavor.
-        term = _clean(term)
+        # Resolve directly when a distinctive partial name fits only one catalog item;
+        # generic family words ("cà phê", "trà") or multiple matches still clarify.
+        cleaned = _clean_normalized(term)
         partial = [
-            item for item, name in catalog if term and set(term.split()) <= set(name.split())
+            item for item, name in catalog if cleaned and set(cleaned.split()) <= set(name.split())
         ]
         if partial:
+            distinctive = [word for word in cleaned.split() if word not in _GENERIC]
+            if len(partial) == 1 and distinctive:
+                return [partial[0]["id"]], [], "partial", False
             return (
                 [],
                 [
@@ -167,7 +191,7 @@ def _phrase(term, catalog):
                 "partial",
                 False,
             )
-    ranked = _rank(_clean(term), catalog)
+    ranked = _rank(_clean_normalized(term), catalog)
     if not ranked:
         return [], [], "unmatched", True
     best = ranked[0]
@@ -209,7 +233,14 @@ def _within(words, name, by_sound):
         # words at once matched "đá say" to "dâu xay" (live 2026-11-19 11:57).
         if by_sound and size >= 2 and any(a == b for a, b in zip(window, name, strict=True)):
             pairs = zip(window, name, strict=True)
-            if all(_token_similarity(_hint_sound(a), _hint_sound(b)) >= 2 / 3 for a, b in pairs):
+            if all(
+                a == b
+                or (
+                    min(len(a), len(b)) >= 3
+                    and _token_similarity(_hint_sound(a), _hint_sound(b)) >= 2 / 3
+                )
+                for a, b in pairs
+            ):
                 return True
     return False
 
@@ -244,15 +275,21 @@ def match_menu(items, terms, confident=None, suggest=None):
     names; see menu_knowledge.name_hints): real names always match first.
     """
     catalog = [(item, _normalize(item["name"])) for item in items]
+    by_id = {item["id"]: item for item in items}
     hints = (_hint_names(confident, items), _hint_names(suggest, items))
     matches, selected, unmatched = [], set(), []
     for original in terms:
         resolved, suggestions, kinds, missing = [], [], [], False
-        # Keep complete names together; split only explicit list separators.
+        # Keep complete names together; split only explicit list separators while preserving
+        # accents so pronoun "tao" and accented "táo" stay distinct.
         parts = (
             [original]
             if any(_clean(original) == name for _, name in catalog)
-            else re.split(r"[,;+&\n]|\bva\b", _normalize_separators(original))
+            else re.split(
+                r"[,;+&\n]|\bv[aà]\b",
+                unicodedata.normalize("NFC", original),
+                flags=re.IGNORECASE,
+            )
         )
         for part in filter(str.strip, parts):
             ids, candidates, kind, unknown = _phrase(part, catalog)
@@ -262,10 +299,33 @@ def match_menu(items, terms, confident=None, suggest=None):
                     ids, candidates, kind, unknown = hinted, [], "alias", False
                 else:
                     # What the real names found stays; the aliases only add suggestions.
-                    extra = [s for s in hinted_suggestions if s["item_id"] not in ids]
+                    hinted_items = [
+                        {"item_id": ident, "name": by_id[ident]["name"], "score": 1.0}
+                        for ident in hinted
+                        if ident not in ids
+                    ]
+                    extra = list(
+                        {
+                            s["item_id"]: s
+                            for s in hinted_items
+                            + [s for s in hinted_suggestions if s["item_id"] not in ids]
+                        }.values()
+                    )
                     if extra:
-                        candidates = extra + candidates
-                        kind, unknown = ("mixed" if ids else "alias"), False
+                        if kind == "partial" and ids:
+                            candidates = (
+                                [
+                                    {"item_id": ident, "name": by_id[ident]["name"], "score": 1.0}
+                                    for ident in ids
+                                ]
+                                + extra
+                                + candidates
+                            )
+                            ids = []
+                            kind, unknown = "partial", False
+                        else:
+                            candidates = extra + candidates
+                            kind, unknown = ("mixed" if ids else "alias"), False
             resolved.extend(ids)
             suggestions.extend(candidates)
             kinds.append(kind)

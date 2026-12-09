@@ -172,3 +172,16 @@ def test_tune_camera_failure_only_warns(tmp_path, caplog, failure):
 
     tune_camera(by_id_dir=str(tmp_path), run=run)
     assert "C920 exposure controls not set" in caplog.text
+
+
+def test_visual_config_uses_widescreen_864x480_with_centered_principal_point(tmp_path):
+    from trendcoffee.visual_worker import visual_config
+
+    cfg = visual_config({}, tmp_path, config_cls=lambda **kw: SimpleNamespace(**kw))
+    assert cfg.camera_width == 864
+    assert cfg.camera_height == 480
+    assert cfg.camera_cx == 432.0
+    assert cfg.camera_cy == 240.0
+    assert cfg.use_calibration is False
+    assert cfg.use_undistort is False
+    assert cfg.metric3d_input_size == (308, 532)

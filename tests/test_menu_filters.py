@@ -101,6 +101,12 @@ def test_no_item_in_a_price_range_is_an_empty_answer_not_an_error(catalog):
         {"sort": "name"},
         {"category": ""},
         {"category": "x" * 101},
+        {"categories": []},
+        {"categories": [""]},
+        {"categories": ["x" * 101]},
+        {"categories": "trà"},
+        {"categories": ["trà"] * 21},
+        {"categories": [123]},
     ],
 )
 def test_malformed_filters_are_rejected(catalog, filters):
@@ -111,7 +117,7 @@ def test_malformed_filters_are_rejected(catalog, filters):
 def test_the_voice_tool_offers_the_filters():
     (menu,) = [tool for tool in TOOLS if tool["name"] == "kiosk_menu"]
     properties = menu["inputSchema"]["properties"]
-    assert {"category", "min_price_vnd", "max_price_vnd", "sort"} <= set(properties)
+    assert {"category", "categories", "min_price_vnd", "max_price_vnd", "sort"} <= set(properties)
 
 
 def test_the_kiosk_shows_exactly_the_filtered_items(catalog):
@@ -160,6 +166,91 @@ def test_the_mcp_menu_tool_accepts_the_filters(catalog):
             assert {item["category"] for item in result["items"]} == {"sinh tố"}
             prices = [item["price_vnd"] for item in result["items"]]
             assert prices == sorted(prices, reverse=True)
+
+    asyncio.run(run())
+
+
+def test_multiple_categories_return_all_items_from_every_named_category(catalog):
+    result = catalog.menu_search(categories=["sinh tố", "cà phê"])
+    assert categories(result) == {"sinh tố", "cà phê"}
+    assert result["filters"]["categories"] == ["sinh tố", "cà phê"]
+    expected = {item["id"] for item in catalog.menu() if item["category"] in {"sinh tố", "cà phê"}}
+    assert {item["id"] for item in result["items"]} == expected
+
+
+def test_multiple_categories_combine_with_price_and_sort(catalog):
+    result = catalog.menu_search(
+        categories=["cà phê", "bánh"], max_price_vnd=50000, sort="price_asc"
+    )
+    assert categories(result) <= {"cà phê", "món bánh"}
+    assert result["items"]
+    prices = [item["price_vnd"] for item in result["items"]]
+    assert all(price <= 50000 for price in prices)
+    assert prices == sorted(prices)
+
+
+def test_multiple_categories_keep_matched_items_and_report_unknown_ones(catalog):
+    result = catalog.menu_search(categories=["cà phê", "bia"])
+    assert categories(result) == {"cà phê"}
+    assert result["unknown_categories"] == ["bia"]
+
+
+def test_all_unknown_categories_return_empty_with_real_categories(catalog):
+    result = catalog.menu_search(categories=["bia", "sữa chua"])
+    assert result["items"] == []
+    assert result["unknown_categories"] == ["bia", "sữa chua"]
+    assert {c["name"] for c in result["categories"]} == {
+        "cà phê",
+        "món bánh",
+        "món trà",
+        "sinh tố",
+    }
+
+
+def test_kiosk_menu_with_multiple_categories_emits_one_view_with_all_items(catalog):
+    async def run():
+        events = []
+
+        async def send(event):
+            events.append(event)
+
+        host = InteractionHost(catalog, codex=FakeCodex())
+        await host.attach(catalog.new_session(), send)
+        await host.begin(manual=True)
+        try:
+            tool, _ = host.codex.callbacks[host.thread_id]
+            events.clear()
+            result = await tool(
+                {
+                    "tool": "kiosk_menu",
+                    "arguments": {"categories": ["sinh tố", "món bánh"]},
+                    "callId": "f-multi",
+                }
+            )
+            (view,) = [e for e in events if e["type"] == "view"]
+            assert view["view"] == "menu"
+            assert view["item_ids"] == [item["id"] for item in result["items"]]
+            assert {item["category"] for item in result["items"]} == {"sinh tố", "món bánh"}
+        finally:
+            await host.close()
+
+    asyncio.run(run())
+
+
+def test_mcp_get_menu_accepts_multiple_categories(catalog):
+    from mcp import Client, StdioServerParameters
+
+    async def run():
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "trendcoffee", "mcp", "--db", str(catalog.store.path)],
+            env={"TREND_MERCHANT_ENABLED": "0"},
+        )
+        async with Client(server) as client:
+            result = (
+                await client.call_tool("get_menu", {"categories": ["sinh tố", "cà phê"]})
+            ).structured_content
+            assert {item["category"] for item in result["items"]} == {"sinh tố", "cà phê"}
 
     asyncio.run(run())
 

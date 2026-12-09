@@ -1,9 +1,10 @@
-"""The first spoken "pay" of a guest with points is held once to offer them (owner, 2026-11-27).
+"""A member's points are used by default and said before the order (owner, 2026-12-03).
 
-Live 14:15: the guest typed their phone on the screen (VIP, 1,638 points), then said "thanh toán
-giúp mình", and Codex placed the order at once: no points offered, no voucher said, no VietQR or
-Xu asked. On the voice path only, a member with points and no points decision yet gets one
-`points_offer` result per guest session; nothing is placed. The screen's pay button is never held.
+Until then the first spoken "pay" was held to ask about the points (`points_offer`, 2026-11-27).
+Live 15:45 Codex got that result and spent all 2,747 points without asking. The owner's rule now:
+never ask; use all the points unless the guest says no; Trend says it once before placing. A
+spoken pay is held once (`points_applied`) when no held cart has told it. The screen's pay button
+is never held: the payment step shows the points.
 """
 
 import asyncio
@@ -29,7 +30,7 @@ async def voice_pay(host):
     return await host._tool("kiosk_checkout", TAKEAWAY)
 
 
-def test_a_member_found_by_touch_is_offered_points_at_the_first_spoken_pay(svc):
+def test_a_members_points_are_used_and_said_once_before_placing(svc):
     async def run():
         with_member(svc, MEMBER)
         calls = recording_checkout(svc)
@@ -37,20 +38,110 @@ def test_a_member_found_by_touch_is_offered_points_at_the_first_spoken_pay(svc):
         await coffee(host)
         await act(host, type="member_phone", value=PHONE)  # the screen: Codex saw nothing
         held = await voice_pay(host)
-        assert held["error"] == "points_offer"
+        assert held["error"] == "points_applied"
         assert held["member"] == {"label": "Minh", "points": 1200, "usualItems": []}
-        assert held["pointsUsed"] == 0 and held["paymentMethod"] == "vietqr"
-        assert held["payableVnd"] == 30000 and "voucher" in held
+        assert held["pointsUsed"] == 1200 and held["paymentMethod"] == "vietqr"
+        assert held["payableVnd"] == 28800 and "voucher" in held
         assert PHONE not in str(held)
         assert calls == [], "nothing placed"
-        order = await voice_pay(host)  # the next yes places: the offer was made
+        order = await voice_pay(host)  # the next yes places
         assert "error" not in order and len(calls) == 1
-        assert calls[-1]["points_used"] == 0
+        assert calls[-1]["points_used"] == 1200
 
     asyncio.run(run())
 
 
-def test_a_points_decision_by_codex_is_never_held(svc):
+def test_the_same_codex_turn_cannot_place_after_the_stop(svc):
+    """Live 15:45: the stop, kiosk_points and the order ran in one Codex turn, Trend silent."""
+
+    async def run():
+        with_member(svc, MEMBER)
+        calls = recording_checkout(svc)
+        host = host_for(svc)
+        turn = ["turn-1"]
+        host.codex.running_turn = lambda thread: turn[0]
+        await coffee(host)
+        await act(host, type="member_phone", value=PHONE)
+        assert (await voice_pay(host))["error"] == "points_applied"
+        assert (await voice_pay(host))["error"] == "points_applied"
+        await host._tool("kiosk_points", {"action": "use", "all": True})  # no way round it
+        assert (await voice_pay(host))["error"] == "points_applied"
+        assert calls == [], "nothing placed before the guest could answer"
+        turn[0] = "turn-2"  # the guest answered
+        order = await voice_pay(host)
+        assert "error" not in order and calls[-1]["points_used"] == 1200
+
+    asyncio.run(run())
+
+
+def test_only_trends_own_words_count_as_told(svc):
+    async def run():
+        for said, stopped in (
+            ("Dạ, em đã thêm cà phê vào giỏ rồi ạ.", True),
+            ("Mình mở phần tích điểm giúp bạn nhé.", True),
+            ("Dạ, đã dùng một nghìn hai trăm điểm, còn 28.800 đồng ạ.", False),
+        ):
+            with_member(svc, MEMBER)
+            calls = recording_checkout(svc)
+            host = host_for(svc)
+            await coffee(host)
+            await act(host, type="member_phone", value=PHONE)
+            held = await host._tool("kiosk_checkout", {"hold": True})
+            assert held["held"] is True and held["pointsUsed"] == 1200
+            host._trend_said(said)
+            result = await voice_pay(host)
+            assert (result.get("error") == "points_applied") is stopped, said
+            assert len(calls) == (0 if stopped else 1)
+
+    asyncio.run(run())
+
+
+def test_a_guest_who_declines_keeps_their_points(svc):
+    async def run():
+        with_member(svc, MEMBER)
+        calls = recording_checkout(svc)
+        host = host_for(svc)
+        await coffee(host)
+        await act(host, type="member_phone", value=PHONE)
+        assert (await voice_pay(host))["error"] == "points_applied"
+        assert (await host._tool("kiosk_points", {"action": "cancel"}))["pointsUsed"] == 0
+        await act(host, type="member_phone", value=PHONE)  # found again: the "no" stays
+        order = await voice_pay(host)
+        assert "error" not in order and calls[-1]["points_used"] == 0
+
+    asyncio.run(run())
+
+
+def test_finding_the_member_tells_codex_the_points_used(svc):
+    async def run():
+        with_member(svc, MEMBER)
+        host = host_for(svc)
+        await coffee(host)
+        found = await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
+        assert found["points"] == 1200 and found["pointsUsed"] == 1200
+
+    asyncio.run(run())
+
+
+def test_an_order_the_merchant_may_hold_uses_no_points_again(svc):
+    """An order with no QR (merchant unreachable) may have the points: the next one spends none."""
+
+    async def run():
+        with_member(svc, MEMBER)
+        calls = recording_checkout(svc)
+        host = host_for(svc)
+        await coffee(host)
+        await act(host, type="member_phone", value=PHONE)
+        await voice_pay(host)
+        await voice_pay(host)
+        await coffee(host)
+        await voice_pay(host)
+        assert [call["points_used"] for call in calls] == [1200, 0]
+
+    asyncio.run(run())
+
+
+def test_points_codex_spends_are_still_said_and_a_refusal_is_not_held(svc):
     async def run():
         for args, spent in (({"action": "use", "all": True}, 1200), ({"action": "cancel"}, 0)):
             with_member(svc, MEMBER)
@@ -59,6 +150,8 @@ def test_a_points_decision_by_codex_is_never_held(svc):
             await coffee(host)
             await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
             await host._tool("kiosk_points", args)
+            if spent:  # Codex's own call is not the guest hearing it
+                assert (await voice_pay(host))["error"] == "points_applied" and calls == []
             order = await voice_pay(host)
             assert "error" not in order and len(calls) == 1
             assert calls[-1]["points_used"] == spent and order["points_used"] == spent
@@ -106,6 +199,7 @@ def test_the_screens_pay_button_is_never_held_for_points(svc):
         await act(host, type="fulfillment", value="takeaway")
         order = await host.command({"type": "checkout", "generation": 1})
         assert "error" not in order and len(calls) == 1
+        assert calls[-1]["points_used"] == 1200
 
     asyncio.run(run())
 
@@ -126,14 +220,14 @@ def test_a_qr_shown_again_never_spends_the_offer(svc):
     asyncio.run(run())
 
 
-def test_one_offer_per_guest_session(svc):
+def test_points_are_told_once_per_guest_session(svc):
     async def run():
         with_member(svc, MEMBER)
         calls = recording_checkout(svc)
         host = host_for(svc)
         await coffee(host)
         await act(host, type="member_phone", value=PHONE)
-        assert (await voice_pay(host))["error"] == "points_offer"
+        assert (await voice_pay(host))["error"] == "points_applied"
         await voice_pay(host)
         assert len(calls) == 1
         await coffee(host)  # a second order in the same session
@@ -143,14 +237,14 @@ def test_one_offer_per_guest_session(svc):
     asyncio.run(run())
 
 
-def test_forgetting_the_member_or_finding_another_offers_again(svc):
+def test_forgetting_the_member_or_finding_another_tells_again(svc):
     async def run():
         with_member(svc, MEMBER)
         calls = recording_checkout(svc)
         host = host_for(svc)
         await coffee(host)
         await act(host, type="member_phone", value=PHONE)
-        assert (await voice_pay(host))["error"] == "points_offer"
+        assert (await voice_pay(host))["error"] == "points_applied"
         await act(host, type="member_phone", value=PHONE)  # the same member again: no reset
         order = await voice_pay(host)
         assert len(calls) == 1
@@ -159,7 +253,7 @@ def test_forgetting_the_member_or_finding_another_offers_again(svc):
         await coffee(host)
         await act(host, type="member_forget")
         await act(host, type="member_phone", value=PHONE)
-        assert (await voice_pay(host))["error"] == "points_offer"
+        assert (await voice_pay(host))["error"] == "points_applied"
         order = await voice_pay(host)
         assert len(calls) == 2
         svc.staff_update(order["id"], payment_status="paid")
@@ -168,13 +262,13 @@ def test_forgetting_the_member_or_finding_another_offers_again(svc):
         with_member(svc, OTHER)
         await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
         held = await voice_pay(host)
-        assert held["error"] == "points_offer" and held["member"]["label"] == "Lan"
+        assert held["error"] == "points_applied" and held["member"]["label"] == "Lan"
         assert len(calls) == 2
 
     asyncio.run(run())
 
 
-def test_a_new_guest_is_offered_points_again(svc):
+def test_a_new_guest_is_told_again(svc):
     async def run():
         with_member(svc, MEMBER)
 
@@ -195,42 +289,57 @@ def test_a_new_guest_is_offered_points_again(svc):
                         "action": {"type": "member_phone", "value": PHONE},
                     }
                 )
-                assert (await voice_pay(host))["error"] == "points_offer"
+                assert (await voice_pay(host))["error"] == "points_applied"
                 await host.end("next_guest")
                 await host.begin(manual=True)
-                assert host._points_offered is False, "a new guest starts with no offer made"
+                assert host._points_offered is False, "a new guest was told nothing"
         finally:
             await host.close()
 
     asyncio.run(run())
 
 
-def test_points_offer_wins_over_total_changed_and_counts_as_told(svc):
+def test_the_points_left_after_a_qr_are_used_and_told_for_the_next_order(svc):
     async def run():
-        shop = VoucherShop(eligible=[VIP])
-        host = voucher_host(svc, shop)
+        host = voucher_host(svc, VoucherShop(eligible=[VIP]), points=50000)
         await coffee(host)
-        found = await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
-        assert found["payableVnd"] == 28000  # Trend said 28,000 đ with VIP
-        await act(host, type="voucher_off")  # the screen: 35,000 đ
-        held = await voice_pay(host)
-        assert held["error"] == "points_offer" and held["payableVnd"] == 35000
-        assert host._told_payable == 35000, "the new total was told"
+        await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
+        host._trend_said("Đã dùng 27.000 điểm, còn 1.000 đồng.")
         order = await voice_pay(host)
-        assert "error" not in order and order["payment"]["amount_vnd"] == 35000
+        assert order["points_used"] == 27000 and order["qr_available"]
+        svc.staff_update(order["id"], payment_status="paid")
+        await coffee(host)
+        held = await voice_pay(host)
+        assert held["error"] == "points_applied" and held["pointsUsed"] == 23000
 
     asyncio.run(run())
 
 
-def test_trend_is_told_what_to_say_on_points_offer():
+def test_points_applied_wins_over_total_changed_and_counts_as_told(svc):
+    async def run():
+        shop = VoucherShop(eligible=[VIP])
+        host = voucher_host(svc, shop, points=5000)
+        await coffee(host)
+        found = await host._tool("kiosk_customer", {"action": "find", "phone": PHONE})
+        used = found["pointsUsed"]
+        assert used > 0 and found["payableVnd"] == 28000 - used  # with VIP
+        await act(host, type="voucher_off")  # the screen: the voucher is off
+        held = await voice_pay(host)
+        assert held["error"] == "points_applied" and held["payableVnd"] == 35000 - used
+        assert host._told_payable == 35000 - used, "the new total was told"
+        order = await voice_pay(host)
+        assert "error" not in order
+
+    asyncio.run(run())
+
+
+def test_trend_is_told_what_to_say_on_points_applied():
     checkout = next(t for t in TOOLS if t["name"] == "kiosk_checkout")["description"]
-    assert "On points_offer nothing was placed" in checkout
-    assert (
-        "'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payableVnd> đồng. Bạn có <points>"
-        " điểm, có muốn dùng không ạ? Bạn trả bằng VietQR qua app ngân hàng hay Xu trong app"
-        " Trend ạ?'" in checkout
-    )
-    assert "drop the voucher sentence when there is none" in checkout
-    assert "kiosk_points(action=use, all=true or the amount named)" in checkout
-    assert "kiosk_points(action=cancel)" in checkout
+    points = next(t for t in TOOLS if t["name"] == "kiosk_points")["description"]
+    # The sentence itself is the host's `say` (tests/test_next_say.py).
+    assert "points_applied, total_changed, voucher_dropped: nothing was placed" in checkout
+    assert "Never ask whether to use points" in checkout
     assert "Never read the phone number." in checkout
+    assert "only when the guest" in points
+    for text in (checkout, points):
+        assert "points_offer" not in text and "có muốn dùng không" not in text

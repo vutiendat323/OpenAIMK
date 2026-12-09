@@ -291,10 +291,8 @@ def test_the_prompt_asks_before_paying_and_locks_a_placed_order():
 
     flat = " ".join(INSTRUCTIONS.split())
     assert "ASK BEFORE PAYING" in flat
-    # 2026-11-27: the pay question names both ways, so a guest who knows neither can choose.
-    assert (
-        "Bạn thanh toán luôn bằng VietQR qua app ngân hàng hay bằng Xu trong app Trend ạ?" in flat
-    )
+    # 2026-12-03: the pay question is the held cart's `say` (tests/test_next_say.py).
+    assert "Reply with its `say`, which asks the one thing still owed" in flat
     assert "never place an order without the guest's yes" in flat.lower()
     assert "PLACED ORDERS ARE LOCKED" in flat
     assert "Dạ, đơn này đã chốt rồi ạ. Bạn có muốn thanh toán đơn này trước không ạ?" in flat
@@ -315,6 +313,7 @@ def test_the_prompt_gives_each_drink_in_full_and_has_one_lookup_rule():
     assert "never clear the cart to change a quantity" in flat.lower()
     assert "resolve EACH independently with kiosk_menu" not in flat
     assert "clearly named drink in the snapshot: use its ID directly" in flat
+    assert "clearly fits only ONE item, hold that ID directly" in flat
     # 1340 since 2026-11-14: +37 words so best sellers and new items come from the menu marks.
     # +150 words for the menu knowledge rules (ingredients, staff-like suggestions, alcohol,
     # allergy), 2026-11-19; other uncommitted rules had already reached 1,350. +32 words (13:26
@@ -416,18 +415,16 @@ def test_checkout_and_payment_results_carry_the_exact_qr_reply(catalog):
     assert "qr_reply" in UNVERIFIED_PAID_NOTE
 
 
-def test_a_new_guest_is_always_asked_how_it_is_served_and_for_a_note():
-    """User request 2026-11-12: every new guest (one conversation) is asked, before the first
-    order is placed, whether it is tại quán or mang đi and whether the drinks have a note."""
+def test_the_prompt_leaves_the_fulfillment_and_note_question_to_say():
+    """User request 2026-11-12: a new guest is asked how the order is served and, once, for a note.
+    Since 2026-12-03 the host asks it in the held cart's `say` (tests/test_next_say.py); a guest
+    who already said how it is served goes straight to the pay question (the owner's table)."""
     from trendcoffee.codex_voice import INSTRUCTIONS
 
     flat = " ".join(INSTRUCTIONS.split())
-    assert "FIRST ORDER OF A NEW GUEST" in flat
-    assert "Bạn dùng tại quán hay mang đi, và có ghi chú gì cho món không ạ?" in flat
+    assert "Never guess it: `say` asks for it, and once for a note" in flat
     assert "Do not place the order until the guest answers yes to paying" in flat
-    assert "Skip a part the guest already gave" in flat
-    assert "never ask the note question again in this conversation" in flat.lower()
-    assert "call kiosk_checkout with the requested lines and hold=true" in flat
+    assert "Never ask for a note yourself" in flat
     assert "kiosk_menu(item_ids=[...]) so they stay on screen" not in flat, "the cart shows them"
 
 

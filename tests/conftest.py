@@ -3,6 +3,23 @@ from test_service import stamp
 
 from trendcoffee.service import Service
 
+GIFT_ENV = (
+    "TREND_GIFTS",
+    "TREND_GIFTS_FROM",
+    "TREND_GIFTS_UNTIL",
+    "TREND_GIFT_CUP_PRODUCT",
+    "TREND_GIFT_KEYCHAIN_PRODUCT",
+    "TREND_CAMPAIGNS",
+)
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_gift_env(monkeypatch):
+    """The receipt-gift campaign is off in every test, whatever the shell that runs them has
+    set (the kiosk's .runtime/kiosk.env switches it on); a test that wants it sets it itself."""
+    for name in GIFT_ENV:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture
 def svc(tmp_path):

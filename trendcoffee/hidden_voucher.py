@@ -13,6 +13,7 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .merchant import MAX_VOUCHER_PERCENT, VOUCHER_CODE_CHARS, MerchantError
@@ -68,9 +69,11 @@ def _problem(raw, code):
 
 
 class HiddenVoucherSetting:
-    def __init__(self, path, merchant):
+    def __init__(self, path, merchant, campaign_running: Callable[[], bool] | None = None):
         self.path = Path(path)
         self.merchant = merchant
+        # True while a reward campaign runs: its orders carry a gift, never the hidden voucher.
+        self.campaign_running = campaign_running
         self.lock = threading.Lock()
         if merchant is None or not self.path.exists():
             return
@@ -93,10 +96,17 @@ class HiddenVoucherSetting:
 
     def describe(self, raw=None):
         """{"code", "voucher", "problem"}: the code in use ("" when off), what the merchant says
-        of it, and why it cannot apply ("off", "not_found", "unreachable", see _problem)."""
+        of it, and why it cannot apply ("off", "not_found", "unreachable", "gift_campaign" while
+        a reward campaign runs, see _problem)."""
         code = self._client().voucher_code or ""
         if not code:
             return {"code": "", "voucher": None, "problem": "off"}
+        described = self._describe(code, raw)
+        if self._campaign_running():
+            described["problem"] = "gift_campaign"
+        return described
+
+    def _describe(self, code, raw):
         if raw is None:
             try:
                 raw = self.merchant.voucher_by_code(code)
@@ -107,6 +117,18 @@ class HiddenVoucherSetting:
             if raw is None:
                 return {"code": code, "voucher": None, "problem": "not_found"}
         return {"code": code, "voucher": _summary(raw), "problem": _problem(raw, code)}
+
+    def _campaign_running(self):
+        """Whether a reward campaign runs now; an unreadable answer never fails Settings."""
+        if self.campaign_running is None:
+            return False
+        try:
+            return self.campaign_running() is True
+        except Exception as error:
+            logging.getLogger(__name__).warning(
+                "Reward campaign state unreadable (%s)", type(error).__name__
+            )
+            return False
 
     def update(self, code):
         """Use `code` from now on and keep it; "" turns the hidden voucher off. A code the
@@ -148,8 +170,10 @@ class HiddenVoucherSetting:
             raise
 
 
-def for_service(service):
+def for_service(service, campaign_running=None):
     """The setting kept next to `service`'s database; applies a saved code to its merchant."""
     return HiddenVoucherSetting(
-        service.store.path.parent / FILE_NAME, getattr(service, "merchant", None)
+        service.store.path.parent / FILE_NAME,
+        getattr(service, "merchant", None),
+        campaign_running=campaign_running,
     )

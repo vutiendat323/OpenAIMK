@@ -75,6 +75,19 @@ def asd_tensorrt_cache(environ, root):
     return str(root / ".runtime/models/light_asd_trt")
 
 
+def face_tensorrt_cache(environ, root):
+    """The face models' TensorRT fp16 engines directory, or "" (CUDA EP) with
+    `TREND_FACE_TENSORRT=0`.
+
+    2026-12-06: SCRFD, the embedder and the landmark model on a frame with two faces 15.4 -> 7.4
+    ms, outputs 41-57 dB from fp32; the GPU it frees is the one the voice gate's AV separator
+    shares (519 instead of 732 ms a call beside it). First start builds the engines (~2-3 min).
+    """
+    if environ.get("TREND_FACE_TENSORRT", "").strip() == "0":
+        return ""
+    return str(root / ".runtime/models/face_trt16")
+
+
 def capture_buffer(environ):
     """The operator's ASD capture (`VISION_ASD_CAPTURE_DIR`, staff only; off by default).
 
@@ -89,11 +102,38 @@ def capture_buffer(environ):
     return RecordingAVBuffer(directory)
 
 
+def visual_config(environ, root, config_cls=None):
+    """Kiosk Visual configuration: full-width 864x480 (16:9) C920 capture at the 480p scale."""
+    if config_cls is None:
+        from Visual.config import Config
+
+        config_cls = Config
+    return config_cls(
+        ws_port=9877,
+        # 864x480 uses the C920's full horizontal sensor (~70 deg HFOV vs 54 deg at 640x480)
+        # while keeping the 480 px vertical scale (fx=fy=500, cx=432, cy=240).
+        camera_width=864,
+        camera_height=480,
+        camera_cx=432.0,
+        camera_cy=240.0,
+        asd_provider="light_asd",
+        asd_model_path=str(root / ".runtime/models/light_asd.onnx"),
+        asd_tensorrt_cache=asd_tensorrt_cache(environ, root),
+        face_tensorrt_cache=face_tensorrt_cache(environ, root),
+        # Lip sync beside ASD (2026-11-11); TREND_LIP_SYNC=0 turns it off. Optional: without the
+        # weights Visual starts without it.
+        sync_provider="none" if environ.get("TREND_LIP_SYNC", "").strip() == "0" else "syncnet",
+        sync_model_path=str(root / ".runtime/models/syncnet_v2.model"),
+        metric3d_input_size=(308, 532),
+        use_calibration=False,
+        use_undistort=False,
+    )
+
+
 def main():
     from Visual.application.camera_router import CameraRouter
     from Visual.application.read_qr import QrScan
     from Visual.application.state import SharedState
-    from Visual.config import Config
     from Visual.infrastructure.camera import open_camera
     from Visual.infrastructure.qr.zxing_reader import ZxingQrReader
     from Visual.main import build_models, start_workers
@@ -101,19 +141,7 @@ def main():
 
     root = Path(__file__).resolve().parent.parent
     logging.basicConfig(level=logging.WARNING)
-    cfg = Config(
-        ws_port=9877,
-        asd_provider="light_asd",
-        asd_model_path=str(root / ".runtime/models/light_asd.onnx"),
-        asd_tensorrt_cache=asd_tensorrt_cache(os.environ, root),
-        # Lip sync beside ASD (2026-11-11); TREND_LIP_SYNC=0 turns it off. Optional: without the
-        # weights Visual starts without it.
-        sync_provider="none" if os.environ.get("TREND_LIP_SYNC", "").strip() == "0" else "syncnet",
-        sync_model_path=str(root / ".runtime/models/syncnet_v2.model"),
-        metric3d_input_size=(308, 532),
-        use_calibration=False,
-        use_undistort=False,
-    )
+    cfg = visual_config(os.environ, root)
     state = SharedState(cfg.mouth_scale)
     capture = capture_buffer(os.environ)
     if capture is not None:

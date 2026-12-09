@@ -412,3 +412,10 @@ def test_spoken_names_for_the_voice_are_reviewed_aliases_and_old_names(tmp_path,
     names = mk.spoken_names(mk.load(reviewed, auto), rows)
     assert names == ["Trà vải đào", "yogurt đá xay", "black coffee"]  # menu order
     assert mk.spoken_names(None, rows) == []
+
+
+def test_che_is_a_synonym_of_tra_in_the_reviewed_knowledge():
+    # "Chè" is the northern word for tea (2026-12-09, owner): "món nào có chè" finds the teas.
+    knowledge = mk.load(mk.REVIEWED_PATH)
+    group = next(g for g in knowledge["synonyms"] if "trà" in g)
+    assert "chè" in group

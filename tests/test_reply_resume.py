@@ -9,6 +9,7 @@ stopped.
 """
 
 import asyncio
+import base64
 
 from test_claim_guard import voice_host
 from test_speaker import native_audio
@@ -16,10 +17,11 @@ from test_speaker import native_audio
 from trendcoffee.speaker import SpeakerTrack
 
 SPEECH = b"\x10\x00" * 960
+PCM_80MS = base64.b64encode(b"\x10\x00" * 1280).decode()
 
 
 async def speaker_host(svc):
-    host, _, _, _, on_event = await voice_host(svc)
+    host, _, events, _, on_event = await voice_host(svc)
     speaker = SpeakerTrack(lambda playing: None)
     speaker.connected = True
     host.speaker = speaker
@@ -28,7 +30,7 @@ async def speaker_host(svc):
     await on_event(
         "thread/realtime/transcript/delta", {"role": "assistant", "delta": "Dạ, em", "turnId": "a1"}
     )
-    return host, speaker, on_event
+    return host, speaker, events, on_event
 
 
 async def plays(speaker, on_event):
@@ -40,7 +42,7 @@ async def plays(speaker, on_event):
 
 def test_a_new_reply_after_a_quiet_guest_turn_plays_from_its_first_words(svc):
     async def run():
-        host, speaker, on_event = await speaker_host(svc)
+        host, speaker, _, on_event = await speaker_host(svc)
         await on_event(
             "thread/realtime/transcript/done",
             {"role": "assistant", "text": "Dạ, em chào bạn ạ.", "turnId": "a1"},
@@ -63,7 +65,7 @@ def test_a_new_reply_after_a_quiet_guest_turn_plays_from_its_first_words(svc):
 
 def test_the_rest_of_a_cut_reply_stays_stopped_under_a_new_turn_id(svc):
     async def run():
-        host, speaker, on_event = await speaker_host(svc)
+        host, speaker, _, on_event = await speaker_host(svc)
         await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})  # cuts a1
         await on_event(
             "thread/realtime/transcript/done",
@@ -77,6 +79,66 @@ def test_the_rest_of_a_cut_reply_stays_stopped_under_a_new_turn_id(svc):
         assert not await plays(speaker, on_event)
         await on_event("thread/realtime/assistantTurn/started", {"turnId": "a4"})
         assert await plays(speaker, on_event), "the next announced reply plays"
+        host.speaker = None
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_kept_barge_in_interrupts_speaker_immediately_before_user_turn(svc):
+    async def run():
+        host, speaker, events, on_event = await speaker_host(svc)
+        host.playing = True
+        assert await plays(speaker, on_event)
+        events.clear()
+        await host.fusion.callback(
+            {"type": "pcm", "accepted": True, "reason": "kept_barge_in", "data": PCM_80MS}
+        )
+        assert speaker.suspended, "kept_barge_in interrupts the speaker immediately"
+        assert speaker.buffered_ms() == 0
+        assert any(
+            e.get("type") == "voice_turn" and e.get("role") == "user" and e.get("hold") is True
+            for e in events
+        )
+        assert host.audio_metrics["reply_cuts"]["count"] == 1
+
+        # Late userTurn/started arrives after Trend's speaker already stopped.
+        host.playing = False
+        await on_event("thread/realtime/userTurn/started", {"turnId": "u2"})
+        assert host.audio_metrics["reply_cuts"]["count"] == 1, "no double-counting reply_cuts"
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "assistant", "text": "Dạ, em nghe", "turnId": "a1"},
+        )
+        await on_event(
+            "thread/realtime/transcript/delta",
+            {"role": "assistant", "delta": "phần dư cũ", "turnId": "assistant-3"},
+        )
+        assert speaker.suspended, "cut reply tail stays stopped under a new turn id"
+        assert not await plays(speaker, on_event)
+
+        await on_event("thread/realtime/assistantTurn/started", {"turnId": "a4"})
+        assert not speaker.suspended
+        assert await plays(speaker, on_event), "next announced reply resumes cleanly"
+        host.speaker = None
+        await host.close()
+
+    asyncio.run(run())
+
+
+def test_kept_barge_in_into_silence_does_not_suspend_speaker(svc):
+    async def run():
+        host, speaker, _, on_event = await speaker_host(svc)
+        await on_event(
+            "thread/realtime/transcript/done",
+            {"role": "assistant", "text": "Dạ, em chào bạn ạ.", "turnId": "a1"},
+        )
+        host.playing = False
+        assert speaker.audible_ms() == 0
+        await host.fusion.callback(
+            {"type": "pcm", "accepted": True, "reason": "kept_barge_in", "data": PCM_80MS}
+        )
+        assert not speaker.suspended
         host.speaker = None
         await host.close()
 
