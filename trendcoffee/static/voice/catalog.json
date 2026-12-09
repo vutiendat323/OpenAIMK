@@ -4,11 +4,11 @@
       "greeting": {
         "voice": null,
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "c9c4e3f365da88bbc2047fd31b5b86af0f53637fcb8ea8e143f70fbbd70d8131",
-        "seconds": 2.68
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "cb64c4091bdf07542b394773f026cc5bc0fed4c01d279c10a55c59ab554154d4",
+        "seconds": 5.98
       },
       "goodbye": {
         "voice": null,
@@ -33,11 +33,11 @@
       "greeting": {
         "voice": "maple",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "9d6c31c1aef0a16a48b5b8c3fbae0de1bf15f4120c176947926e85493234b04f",
-        "seconds": 3.24
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "2b50f79b09f4a7207e2662ad2609100f41f1a50e98d057f66a2c1f48e7e28a48",
+        "seconds": 6.54
       },
       "goodbye": {
         "voice": "maple",
@@ -62,11 +62,11 @@
       "greeting": {
         "voice": "rio",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "b2fd8fa84df3da5552286e50f423f6f35ea8c44462a50008005807114eb1cfea",
-        "seconds": 2.88
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "9629a7adad30cd2d9f241f81dc308e63ad0e887ee7b701c787ef0c989cd5d6b2",
+        "seconds": 7.94
       },
       "goodbye": {
         "voice": "rio",
@@ -91,11 +91,11 @@
       "greeting": {
         "voice": "cove",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "4182cda1429635ecfbe2a8c77fa9a849a58e38441c6dfcde38211784fbd1a8e2",
-        "seconds": 2.48
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "7649491e4141e2fd0314cad425203ee9f955202f88ab83c342b9d120fad0b7b0",
+        "seconds": 7.1
       },
       "goodbye": {
         "voice": "cove",
@@ -120,11 +120,11 @@
       "greeting": {
         "voice": "juniper",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "5a15f008829a7a95c0aca2c1c17e84a75063ec54c51f8a6692c5640258192a29",
-        "seconds": 2.66
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "62988e6ad4a647434baf56bb15b1ac1a349a096d8c83cafd9a0e2db7a3594cfe",
+        "seconds": 6.04
       },
       "goodbye": {
         "voice": "juniper",
@@ -149,11 +149,11 @@
       "greeting": {
         "voice": "spruce",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "03258270c2f7a65cbe0fac79585a8550a8d27a145d2732c378186b816ede5c69",
-        "seconds": 3.32
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "522613bde197a68edf60fe2215dfc66b41b6bb70cddfbdaff10c0263f7b62d1b",
+        "seconds": 8.28
       },
       "goodbye": {
         "voice": "spruce",
@@ -178,11 +178,11 @@
       "greeting": {
         "voice": "ember",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "8fe1b3a95b7e8ed0681d4d08780d8d7627aa9020950bc8a882eb93db91236a5c",
-        "seconds": 2.56
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "248ec1bad454488dd130013fbb6c3cc837cbf40510f818d29891a821571c59c1",
+        "seconds": 6.92
       },
       "goodbye": {
         "voice": "ember",
@@ -207,11 +207,11 @@
       "greeting": {
         "voice": "vale",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "ca2acd5f169a2029e843025006343c1163d11ee89b4521367fb900b672a94bd3",
-        "seconds": 2.86
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "d7819fd8bfb66c262f2820eebdae183414fa8eba508d6a788032750f41d22e6c",
+        "seconds": 7.68
       },
       "goodbye": {
         "voice": "vale",
@@ -236,11 +236,11 @@
       "greeting": {
         "voice": "breeze",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "dd692925cc686c45c9f0e9871f148cd527568f8543161edfeda7dc9be963bb5a",
-        "seconds": 3.32
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "e448d9e268f5ada8bf17d4cafa653b7a37b24854d8928f8b158c464ea98acddc",
+        "seconds": 7.48
       },
       "goodbye": {
         "voice": "breeze",
@@ -265,11 +265,11 @@
       "greeting": {
         "voice": "arbor",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "4955d8459e95bdbf9246f06caec0f0317c9544c27dabec4f88572ba3bd488b6a",
-        "seconds": 2.66
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "c9e984bfc047997fa3ce4bf439f92bc00f6c174ab081972bb3b7ab60f9b03288",
+        "seconds": 7.94
       },
       "goodbye": {
         "voice": "arbor",
@@ -294,11 +294,11 @@
       "greeting": {
         "voice": "sol",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "9456090eeeb736cecb856c96e5d9297eaf53c01ac20c47a8b8ffc3c16266d3a9",
-        "seconds": 3.18
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "628400e1a5e3a9ce276c52990921240be34a68591b512fa0a6caf1b912719e72",
+        "seconds": 7.4
       },
       "goodbye": {
         "voice": "sol",
@@ -323,11 +323,11 @@
       "greeting": {
         "voice": "aube",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "d3bd8bb59769694b959e79d7188fa81bb85bb361b1f15ff0d2cf0de7251ebdca",
-        "seconds": 2.92
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "d4b789929482120f1ad939fdb427c3ba6d42fa845961932b7b7b13c7dfd1410f",
+        "seconds": 6.84
       },
       "goodbye": {
         "voice": "aube",
@@ -352,11 +352,11 @@
       "greeting": {
         "voice": "bubbie",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "2e1df75589932ee92f9ce31fbe25b8c3a3952982896ff5b036b43961d7eecb89",
-        "seconds": 2.96
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "fd901eabdf7d6a20ab7881e84d160e0b1d93952bb7a63777698ef7cfa8961442",
+        "seconds": 8.74
       },
       "goodbye": {
         "voice": "bubbie",
@@ -381,11 +381,11 @@
       "greeting": {
         "voice": "haetsal",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "481489ead6295e54b01cc7a99a285966dfa9d1c650de1b783b94c660aa01728d",
-        "seconds": 3.0
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "0fda1a6e0446cbdc8e9f42c558c7a2b203ee26cb55024715db288df5ac10206f",
+        "seconds": 7.06
       },
       "goodbye": {
         "voice": "haetsal",
@@ -410,11 +410,11 @@
       "greeting": {
         "voice": "hanul",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "84d506fff4ba01ec61d22a905c3ee07a5779d42443900d053009ecb799be0eea",
-        "seconds": 2.72
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "6fc68f324cbbbba2d2b17461fbdd5c348274f3ecf2900bcf7e4eb4178cf8d8e7",
+        "seconds": 7.1
       },
       "goodbye": {
         "voice": "hanul",
@@ -439,11 +439,11 @@
       "greeting": {
         "voice": "himari",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "3cded0244deffee4b56bdb23b32cb88e99a3ec397e5503daa8606e4c6f397317",
-        "seconds": 2.74
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "b00b1a3a9fd45fefe1aa4e8728d64ed4093148aa55dc2ca7e1964bf937220fac",
+        "seconds": 6.72
       },
       "goodbye": {
         "voice": "himari",
@@ -468,11 +468,11 @@
       "greeting": {
         "voice": "leher",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "ea84cfcf6f413f6617a94493567f6cb8c9bdbdcbf3c8120efdb6618ea7f35060",
-        "seconds": 2.84
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "3c89b699f2fbc5b8f07d8c55fdb062713cf48911ac74f9fb905500f415c48a8b",
+        "seconds": 6.9
       },
       "goodbye": {
         "voice": "leher",
@@ -497,11 +497,11 @@
       "greeting": {
         "voice": "miko",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "c7ff20d1c2d93026e742f55e77d6ecbfa882e3440e13e10d5c4e3d3a27a5c5c3",
-        "seconds": 2.2
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "a44c69543de54224c8e060a7d154cdf9cd69c560bd84efa575d3fb294f67cafc",
+        "seconds": 8.08
       },
       "goodbye": {
         "voice": "miko",
@@ -526,11 +526,11 @@
       "greeting": {
         "voice": "neer",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "3a5c1e377695a0bcdc893771cb61027045abb646ec3f022beb2da4222ea773c2",
-        "seconds": 3.26
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "2f5a7c91b9bbae759cd1839517171aab469b410aac626b36bca7439808c78b80",
+        "seconds": 6.94
       },
       "goodbye": {
         "voice": "neer",
@@ -556,11 +556,11 @@
       "greeting": {
         "voice": "rindo",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "a75d399dce1ccc549508d3ec320eb9a6549c7943c866fff6e34f03333e10516a",
-        "seconds": 2.68
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "b996c6c6a90a48cd26575ca17c2350678a2030b47e368fec2bf40f61e6b15179",
+        "seconds": 7.5
       },
       "goodbye": {
         "voice": "rindo",
@@ -585,11 +585,11 @@
       "greeting": {
         "voice": "rivage",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "45187f268ba82b3968bd932030c4784d8789aba17b36cfc564376d790bda7c8b",
-        "seconds": 2.76
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "b06d95f2ec5b4a7b0956df366ae502379b907573d7819d39de8060c98444467e",
+        "seconds": 6.7
       },
       "goodbye": {
         "voice": "rivage",
@@ -615,11 +615,11 @@
       "greeting": {
         "voice": "sonna",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": " Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "60dcd70ada3ae6dfdfc00db88bb1a3361d23349cc884842db3a757c8bb035630",
-        "seconds": 3.06
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "90f0b57259a58a1fce9ec77b655564861496f29902d511259a7602616cbe8d28",
+        "seconds": 6.64
       },
       "goodbye": {
         "voice": "sonna",
@@ -644,11 +644,11 @@
       "greeting": {
         "voice": "tinta",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "e4f7fe6f86b2d95fde1f0ef25785320af239b1f135f0d378a19ab7a7c04ac4c6",
-        "seconds": 2.82
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "d3b97f3c1b0c6eea57d299b73956a13d6255b316ea0ba969490df7fd3e78d1c1",
+        "seconds": 7.66
       },
       "goodbye": {
         "voice": "tinta",
@@ -673,11 +673,11 @@
       "greeting": {
         "voice": "viola",
         "version": "v3",
-        "text": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "native_transcript": "Chào bạn, Trend có thể giúp bạn chọn món gì?",
-        "sha256": "e73dcf094a69195b709f5743182c2bb01dfaa4ea2b8d06483333c71207afa35c",
-        "seconds": 3.18
+        "text": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "transcript": "Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "native_transcript": " Trend xin chào bạn! Cứ nói với mình, mình sẽ giúp bạn gọi món nhé. Hôm nay bạn muốn uống gì nhỉ?",
+        "sha256": "05f83bd8acbc7bc7a2510c7e9a4612bc41a5703477235bfaea49c20f25918e1e",
+        "seconds": 8.2
       },
       "goodbye": {
         "voice": "viola",
