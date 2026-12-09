@@ -16,6 +16,11 @@
   let lastFeedback = "Waiting for connection.";
   const monitorToggle = byId("target-audio-toggle");
   let monitorSession = null, monitorPending = null, monitorTimer = null, monitorError = "";
+  // The backend refuses to play on the kiosk speaker (trendcoffee/gate_console.py NO_HEADPHONES):
+  // that refusal is shown as such; any other failure keeps the generic note.
+  const NO_HEADPHONES = "Plug in headphones and set TREND_TARGET_AUDIO_SINK first.";
+  const monitorFailure = (error) =>
+    error === NO_HEADPHONES ? NO_HEADPHONES : "Local playback unavailable.";
 
   function clearMonitorRequest() {
     clearTimeout(monitorTimer); monitorTimer = null; monitorPending = null;
@@ -32,7 +37,7 @@
     text("target-audio-note", !voice ? "Available during a kiosk voice session."
       : !monitor ? "Local playback unavailable."
       : monitorPending !== null ? "Applying local playback…"
-      : monitorError || (monitor.status === "error" ? "Local playback unavailable."
+      : monitorError || (monitor.status === "error" ? monitorFailure(monitor.error)
         : monitor.status === "playing" ? "Playing on the OpenJarvis machine."
         : monitor.enabled ? "Waiting for STT audio."
         : "Plays on the OpenJarvis machine."));
@@ -54,7 +59,7 @@
   function onMonitorResult(message) {
     if (!monitorPending || monitorPending.session !== monitorSession) return;
     clearMonitorRequest();
-    monitorError = message.ok ? "" : "Local playback unavailable.";
+    monitorError = message.ok ? "" : monitorFailure(message.error);
     // The switch displays telemetry, never an optimistic command value.
     render(lastSnapshot);
   }

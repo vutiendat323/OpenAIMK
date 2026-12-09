@@ -2,7 +2,7 @@
 
 ``AsdWindow``/``AsdResult`` are the typed values that cross into the model
 provider and back.  ``AVBuffer`` is the thread-safe hand-off: it accumulates
-80 ms audio packets and 15 Hz face crops for the one currently selected
+80 ms audio packets and 30 Hz face crops for the one currently selected
 track, assembles the newest complete 1 s/25-crop window on demand, and holds
 the latest published result.  It never touches the model.
 """
@@ -110,6 +110,7 @@ class AVBuffer:
         # fixed 80 ms hop. Shares the buffer lock.
         self._input = threading.Condition(self._lock)
         self._publish_listener: Callable[[AsdResult], None] | None = None
+        self._crop_listener: Callable[[int, float, np.ndarray], None] | None = None
 
     @property
     def active(self) -> bool:
@@ -175,6 +176,17 @@ class AVBuffer:
     def set_publish_listener(self, listener: Callable[[AsdResult], None] | None) -> None:
         """Called with each published result, on the publishing thread."""
         self._publish_listener = listener
+
+    def set_crop_listener(
+        self, listener: Callable[[int, float, np.ndarray], None] | None
+    ) -> None:
+        """Called with (track_id, ts, crop) for each stored crop of the selected track.
+
+        Runs on the pushing (track loop) thread, outside the buffer lock; the
+        crop is the stored copy and must not be modified.  A raising listener
+        is logged and never reaches the caller.
+        """
+        self._crop_listener = listener
 
     def push_audio(self, stream_id: str, seq: int, t0: float, pcm16: np.ndarray) -> bool:
         """Accept one 80 ms int16 packet for the current stream.
@@ -284,11 +296,18 @@ class AVBuffer:
                 # on no longer holds, so start over rather than risk an
                 # unsorted, unbounded history.
                 self._crops.clear()
-            self._crops.append((ts, np.array(crop, dtype=np.uint8, copy=True)))
+            stored = np.array(crop, dtype=np.uint8, copy=True)
+            self._crops.append((ts, stored))
             self._input.notify_all()
             cutoff = ts - HISTORY_SECS
             while len(self._crops) > 1 and self._crops[0][0] <= cutoff:
                 self._crops.pop(0)
+            listener = self._crop_listener
+        if listener is not None:
+            try:
+                listener(track_id, ts, stored)
+            except Exception:  # a listener must never stop the track loop
+                _log.exception("ASD crop listener failed")
 
     def next_window(self, *, offset_secs: float, now: float) -> AsdWindow | None:
         """The newest complete 1 s audio window with 25 matching crops, or None.

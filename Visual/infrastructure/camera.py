@@ -82,17 +82,33 @@ def camera_candidates(camera_id: int, by_id_dir: str = BY_ID_DIR) -> List[Union[
     return result
 
 
-def open_camera(camera_id: int, width: int, height: int) -> cv2.VideoCapture:
+def open_camera(camera_id: int, width: int, height: int, fps: int = 30) -> cv2.VideoCapture:
     tried = []
+    mjpg = cv2.VideoWriter_fourcc(*"MJPG")
     for cam in camera_candidates(camera_id):
-        cap = cv2.VideoCapture(cam, cv2.CAP_V4L2)
-        if cap.isOpened():
+        for fourcc in (mjpg, None):
+            cap = cv2.VideoCapture(cam, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                cap.release()
+                break
+            # MJPG first: uncompressed YUYV over USB 2.0 caps C920 widescreen at <=20 fps,
+            # whereas MJPG sustains 30 fps at 864x480 and 1280x720.
+            if fourcc is not None:
+                cap.set(cv2.CAP_PROP_FOURCC, fourcc)
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            cap.set(cv2.CAP_PROP_FPS, fps)
             # isOpened() alone accepts busy or non-capture nodes.
-            if cap.read()[0]:
-                print(f"Camera: {cam} {width}x{height}", flush=True)
+            ok, frame = cap.read()
+            if ok:
+                shape = getattr(frame, "shape", None)
+                size = (
+                    f"{shape[1]}x{shape[0]}"
+                    if shape and len(shape) >= 2
+                    else f"{width}x{height}"
+                )
+                print(f"Camera: {cam} {size}", flush=True)
                 return cap
-        cap.release()
+            cap.release()
         tried.append(str(cam))
     raise RuntimeError(f"Cannot open any camera (tried: {', '.join(tried)})")

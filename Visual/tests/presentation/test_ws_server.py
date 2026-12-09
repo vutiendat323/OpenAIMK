@@ -641,3 +641,203 @@ class TestAsdPush:
         assert asyncio.run(scenario())
         assert len(calls) == 2
         assert [e["event"] for e in owner.events()].count("asd") == 1
+
+
+# ---------------------------------------------------------------------------
+# Light-ASD face crops pushed to the v2 ASD owner (asd_crops)
+# ---------------------------------------------------------------------------
+
+import struct
+
+from Visual.presentation.ws_server import LIP_CROP_HEADER, LIP_CROP_MAGIC
+
+
+def _crops_msg(on=True, stream_id="s1"):
+    return json.dumps({"cmd": "asd_crops", "stream_id": stream_id, "on": on})
+
+
+def _crop(value):
+    return np.full((112, 112), value % 256, np.uint8)
+
+
+def _crop_server(version=2):
+    state, server = _ready_server()
+    owner = _Sock()
+    _send(server, owner, _start_msg(version=version))
+    state.asd.select_track(3)
+    return state, server, owner
+
+
+def _binary(sock):
+    return [m for m in sock.sent if isinstance(m, (bytes, bytearray))]
+
+
+def _decode(message):
+    magic, track_id, ts = LIP_CROP_HEADER.unpack_from(message)
+    return magic, track_id, ts, bytes(message[LIP_CROP_HEADER.size:])
+
+
+async def _run_crops(server, state, body):
+    """Run the crop push loop with the buffer's listener wired as _serve does."""
+    server._asd_crops_ready = asyncio.Event()
+    state.asd.set_crop_listener(server._crop_listener(asyncio.get_running_loop()))
+    task = asyncio.create_task(server._asd_crops_loop())
+    try:
+        await body()
+    finally:
+        task.cancel()
+
+
+class TestAsdCrops:
+    def test_the_wire_constants(self):
+        assert LIP_CROP_MAGIC == b"LIP1"
+        assert LIP_CROP_HEADER.format == "<4sid" and LIP_CROP_HEADER.size == 16
+
+    def test_asd_crops_only_for_the_owning_stream(self):
+        state, server, owner = _crop_server()
+        other = _Sock()
+        _send(server, other, _crops_msg())
+        _send(server, owner, _crops_msg(stream_id="other"))
+        assert other.events() == [{"event": "asd_crops_status", "stream_id": "s1",
+                                   "status": "not_owner"}]
+        assert owner.events()[-1] == {"event": "asd_crops_status", "stream_id": "other",
+                                      "status": "not_owner"}
+
+        async def body():
+            for i in range(3):
+                state.asd.push_crop(3, 100.0 + i * 0.04, _crop(i))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert _binary(other) == [] and _binary(owner) == []
+
+    def test_a_v1_owner_cannot_ask_for_crops(self):
+        state, server, owner = _crop_server(version=1)
+        _send(server, owner, _crops_msg())
+        assert owner.events()[-1]["status"] == "not_owner"
+
+    def test_asd_crops_are_off_until_asked(self):
+        state, server, owner = _crop_server()
+
+        async def body():
+            state.asd.push_crop(3, 100.0, _crop(1))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert _binary(owner) == []
+
+    def test_asd_crops_are_sent_as_binary_with_the_header(self):
+        state, server, owner = _crop_server()
+        _send(server, owner, _crops_msg())
+        assert owner.events()[-1] == {"event": "asd_crops_status", "stream_id": "s1",
+                                      "status": "ok"}
+
+        async def body():
+            for i in range(3):
+                state.asd.push_crop(3, 100.0 + i * 0.04, _crop(i + 10))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        messages = _binary(owner)
+        assert len(messages) == 3
+        for i, message in enumerate(messages):
+            assert len(message) == 16 + 112 * 112
+            magic, track_id, ts, pixels = _decode(message)
+            assert magic == b"LIP1" and track_id == 3
+            assert ts == pytest.approx(100.0 + i * 0.04)
+            assert len(pixels) == 12544 and set(pixels) == {i + 10}
+
+    def test_asd_crops_stop_when_the_owner_leaves(self):
+        state, server, owner = _crop_server()
+        _send(server, owner, _crops_msg())
+
+        async def body():
+            state.asd.push_crop(3, 100.0, _crop(1))
+            await asyncio.sleep(0.05)
+            assert len(_binary(owner)) == 1
+            await server._handler(owner)  # the owner disconnects
+            assert not server._asd_crops_on
+            state.asd.start_stream("s1")
+            state.asd.select_track(3)
+            state.asd.push_crop(3, 101.0, _crop(2))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert len(_binary(owner)) == 1
+
+    def test_a_new_stream_start_turns_crops_off(self):
+        state, server, owner = _crop_server()
+        _send(server, owner, _crops_msg())
+        assert server._asd_crops_on
+        _send(server, owner, _start_msg(version=2, stream_id="s2"))
+        assert not server._asd_crops_on
+
+        async def body():
+            state.asd.select_track(3)
+            state.asd.push_crop(3, 100.0, _crop(1))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert _binary(owner) == []
+
+    def test_asd_crops_off_stops_the_push(self):
+        state, server, owner = _crop_server()
+        _send(server, owner, _crops_msg())
+
+        async def body():
+            state.asd.push_crop(3, 100.0, _crop(1))
+            await asyncio.sleep(0.05)
+            await server._on_message(owner, _crops_msg(on=False))
+            state.asd.push_crop(3, 100.04, _crop(2))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert len(_binary(owner)) == 1
+        replies = [json.loads(m) for m in owner.sent if isinstance(m, str)]
+        assert replies[-1] == {"event": "asd_crops_status", "stream_id": "s1", "status": "ok"}
+        assert not server._asd_crops_on
+
+    def test_a_slow_owner_keeps_only_the_newest_eight_crops(self):
+        state, server, owner = _crop_server()
+        _send(server, owner, _crops_msg())
+        gate = None
+        started = None
+
+        async def slow_send(message):
+            owner.sent.append(message)
+            if isinstance(message, (bytes, bytearray)) and len(_binary(owner)) == 1:
+                started.set()
+                await gate.wait()
+
+        owner.send = slow_send
+
+        async def body():
+            nonlocal gate, started
+            gate, started = asyncio.Event(), asyncio.Event()
+            state.asd.push_crop(3, 100.0, _crop(0))
+            await started.wait()  # the first crop is in flight and the socket is stuck
+            for i in range(1, 21):
+                state.asd.push_crop(3, 100.0 + i * 0.04, _crop(i))
+            await asyncio.sleep(0.05)
+            gate.set()
+            await asyncio.sleep(0.1)
+
+        asyncio.run(_run_crops(server, state, body))
+        stamps = [_decode(m)[2] for m in _binary(owner)]
+        assert stamps[0] == pytest.approx(100.0)
+        assert stamps[1:] == pytest.approx([100.0 + i * 0.04 for i in range(13, 21)])
+        assert stamps == sorted(stamps) and len(stamps) == 9
+
+    def test_the_monitor_event_reports_the_crop_send_rate(self):
+        state, server, owner = _crop_server()
+        state.put_frame(np.zeros((4, 4, 3), dtype=np.uint8))
+        assert server._monitor_event()["asd_crops_sent_per_s"] == 0
+        _send(server, owner, _crops_msg())
+
+        async def body():
+            for i in range(5):
+                state.asd.push_crop(3, 100.0 + i * 0.04, _crop(i))
+            await asyncio.sleep(0.05)
+
+        asyncio.run(_run_crops(server, state, body))
+        assert server._monitor_event()["asd_crops_sent_per_s"] == 5

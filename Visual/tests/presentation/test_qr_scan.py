@@ -213,3 +213,37 @@ def test_a_failed_preview_encode_still_sends_the_codes(monkeypatch, caplog):
     assert _previews(owner) == []
     assert "ValueError" in caplog.text
     assert SECRET not in caplog.text
+
+
+def test_widescreen_local_frame_scans_edges_and_keeps_preview_undistorted():
+    seen_shapes = []
+
+    class WideReader:
+        def read(self, frame):
+            seen_shapes.append(frame.shape)
+            return [SECRET] if int(frame[240, 800, 1]) > 200 else []
+
+    state = SharedState()
+    router = CameraRouter(state, width=864, height=480, remote_hfov_deg=70.0, steady_frames=1)
+    qr = QrScan(WideReader())
+    server = VisionWSServer(state, host="127.0.0.1", port=9876, cfg=_cfg(), router=router, qr=qr)
+    owner = _Sock()
+    _send(server, owner, _start(), _qr_cmd(True))
+
+    frame = np.zeros((480, 864, 3), dtype=np.uint8)
+    # Marker in the outer widescreen margin (x=800, outside the 640x480 centre crop).
+    frame[220:260, 780:820, 1] = 255
+    # Exact 120x120 white square centred at (432, 240).
+    frame[180:300, 372:492] = 255
+    state.put_frame(frame)
+
+    _one_tick(server)
+
+    assert seen_shapes == [(480, 864, 3)]
+    assert {"event": "qr", "text": SECRET} in owner.events()
+    preview = _decode(_previews(owner)[0]["jpeg"])
+    assert preview.shape == (360, 480, 3)
+    ys, xs = np.where(preview.mean(axis=2) > 128)
+    square_w = int(xs.max() - xs.min() + 1)
+    square_h = int(ys.max() - ys.min() + 1)
+    assert abs(square_w - square_h) <= 3

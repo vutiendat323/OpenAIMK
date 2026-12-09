@@ -106,25 +106,30 @@ def build_models(cfg: Config) -> dict:
     """Every model the worker loops run, built once from *cfg*."""
     from Visual.infrastructure.faces.bytetrack import ByteTrack
 
+    def engines(name: str) -> str | None:
+        """The face model's own TensorRT engine directory, or None (CUDA EP)."""
+        return os.path.join(cfg.face_tensorrt_cache, name) if cfg.face_tensorrt_cache else None
+
     face_detector = SCRFDFaceDetector(
         model_path=cfg.scrfd_model,
         conf_thresh=cfg.scrfd_conf,
         nms_thresh=cfg.scrfd_nms,
         input_size=cfg.scrfd_input_size,
         device=cfg.device,
+        tensorrt_cache=engines("scrfd"),
     )
     face_detector.warmup()
 
     def _embedder():
         from Visual.infrastructure.faces.embedder import FaceEmbedder
         e = FaceEmbedder(model_path=cfg.embedder_model_path, device=cfg.embedder_device,
-                         preprocess=cfg.embedder_preprocess)
+                         preprocess=cfg.embedder_preprocess, tensorrt_cache=engines("embedder"))
         e.warmup()
         return e
 
     def _lip_reader():
         from Visual.infrastructure.faces.lips import LipReader
-        return LipReader(cfg.lip_model_path, device=cfg.device)
+        return LipReader(cfg.lip_model_path, device=cfg.device, tensorrt_cache=engines("lips"))
 
     models = {
         "face_detector": face_detector,

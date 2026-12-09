@@ -63,6 +63,7 @@
     "OFF": "TẮT",
     "Applying local playback…": "Đang chuyển chế độ nghe…",
     "Local playback unavailable.": "Chưa thể phát âm thanh trên máy.",
+    "Plug in headphones and set TREND_TARGET_AUDIO_SINK first.": "Cắm tai nghe và đặt TREND_TARGET_AUDIO_SINK trước.",
     "Playing on the OpenJarvis machine.": "Đang phát trên máy OpenJarvis.",
     "Plays on the OpenJarvis machine.": "Phát trên máy OpenJarvis.",
     "Waiting for STT audio.": "Đang chờ âm thanh gửi vào STT.",

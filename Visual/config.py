@@ -181,8 +181,9 @@ class Config:
     # (~150 fps measured), which pins a full core and starves the TTS worker
     # sharing the box.  A kiosk only needs enough rate to keep a walking
     # person's box smooth; 15 fps measured 98.7% -> ~10% of one core.
-    # 0 disables the cap.
-    track_max_fps: float = 15.0
+    # 30 since 2026-12-04: the lip-conditioned separator and Light-ASD read the same
+    # crops, one per tracked frame.  0 disables the cap.
+    track_max_fps: float = 30.0
 
     # ------------------------------------------------------------------
     # Face Embedder — ReID for appearance-based tracking
@@ -215,6 +216,10 @@ class Config:
     # A directory: run Light-ASD on TensorRT (CUDA only, fp32) and keep its built engine there;
     # "" keeps the CUDA EP. TensorRT needs the tensorrt-cu12-libs wheel (requirements.txt).
     asd_tensorrt_cache: str = ""
+    # TensorRT fp16 engines of SCRFD, the face embedder and the landmark model, one directory
+    # each under this one (CUDA only); empty: the CUDA EP. 2026-12-06: a frame with two faces
+    # 15.4 -> 7.4 ms, the GPU the voice gate's separator shares.
+    face_tensorrt_cache: str = ""
 
     # Lip sync (SyncNet) — is the audio the speech of the ASD face? Runs in the ASD worker.
     sync_provider: str = "none"            # none | syncnet

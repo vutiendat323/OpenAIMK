@@ -11,6 +11,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+from Visual.infrastructure.trt_session import input_name, tensorrt_fp16_session
+
 _SIZE = 256
 _UP, _LO, _LEFT, _RIGHT = 13, 14, 78, 308  # inner lips
 _CROP_SCALE = 1.5  # MediaPipe's face-box expansion
@@ -19,7 +21,7 @@ _CROP_SCALE = 1.5  # MediaPipe's face-box expansion
 class LipReader:
     """Inner-lip gap over inner-lip width for one face box."""
 
-    def __init__(self, model_path: str, device: str = "cpu"):
+    def __init__(self, model_path: str, device: str = "cpu", tensorrt_cache: str | None = None):
         # GPU when the service runs on CUDA (2026-11-20): on the CPU three faces took 29 ms of
         # a 34 ms camera frame, and the track loop also feeds Trend's "others talking" signal.
         if device == "cuda":
@@ -27,7 +29,14 @@ class LipReader:
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
         else:
             providers = ["CPUExecutionProvider"]
-        self._session = ort.InferenceSession(model_path, providers=providers)
+        # TensorRT fp16 with a cache (2026-12-06: 1.76 -> 1.04 ms per face); else the CUDA EP.
+        self._session = None
+        if device == "cuda" and tensorrt_cache:
+            self._session = tensorrt_fp16_session(
+                model_path, None, providers, tensorrt_cache,
+                {input_name(model_path): ((1, _SIZE, _SIZE, 3),) * 3}, "lips")
+        if self._session is None:
+            self._session = ort.InferenceSession(model_path, providers=providers)
         self.provider = self._session.get_providers()[0]
         print(f"[lips] face landmarks on {self.provider}")
         self._input = self._session.get_inputs()[0].name

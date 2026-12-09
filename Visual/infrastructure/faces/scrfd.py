@@ -21,6 +21,7 @@ import numpy as np
 import onnxruntime as ort
 
 from Visual.domain.faces import FaceDetection
+from Visual.infrastructure.trt_session import input_name, tensorrt_fp16_session
 
 
 class SCRFDFaceDetector:
@@ -39,6 +40,7 @@ class SCRFDFaceDetector:
         nms_thresh: float = 0.4,
         input_size: Tuple[int, int] = (640, 640),
         device: str = "cpu",
+        tensorrt_cache: Optional[str] = None,
     ):
         """
         Args:
@@ -47,8 +49,12 @@ class SCRFDFaceDetector:
             nms_thresh: IoU threshold for NMS.
             input_size: Model input resolution (width, height).
             device: "cpu" or "cuda".
+            tensorrt_cache: CUDA only: run on a TensorRT fp16 engine kept in this directory
+                (2026-12-06: 2.85 -> 0.93 ms at 320x320); the CUDA EP when TensorRT cannot.
         """
         self._model_path = model_path
+        self._device = device
+        self._tensorrt_cache = tensorrt_cache
         self._conf_thresh = conf_thresh
         self._nms_thresh = nms_thresh
         self._input_size = input_size  # (W, H)
@@ -80,11 +86,23 @@ class SCRFDFaceDetector:
             opts = ort.SessionOptions()
             opts.inter_op_num_threads = 1
             opts.intra_op_num_threads = 2  # limit CPU threads to avoid contention
-            self._session = ort.InferenceSession(
+            # Errors only: the model declares 640x640 output shapes, so at any other input size
+            # ONNX Runtime warned about all 9 outputs of every frame (2026-12-05: ~52 KB/s,
+            # 13 GB of kiosk-visual.log). The outputs are read by their actual shapes.
+            opts.log_severity_level = 3
+            session = None
+            if self._device == "cuda" and self._tensorrt_cache:
+                width, height = self._input_size
+                session = tensorrt_fp16_session(
+                    self._model_path, opts, self._providers, self._tensorrt_cache,
+                    {input_name(self._model_path): ((1, 3, height, width),) * 3}, "face")
+            self._session = session or ort.InferenceSession(
                 self._model_path,
                 sess_options=opts,
                 providers=self._providers,
             )
+            self.provider = self._session.get_providers()[0]
+            print(f"[face] SCRFD on {self.provider}")
         except Exception as e:
             raise RuntimeError(
                 f"Failed to load SCRFD ONNX model from '{self._model_path}'. "

@@ -243,6 +243,10 @@ class TestIntervalValidation:
         with pytest.raises(ValueError, match=field):
             dataclasses.replace(Config(), **{field: bad})
 
+    def test_track_rate_default_is_30(self):
+        from Visual.config import Config
+        assert Config().track_max_fps == 30.0
+
     def test_zero_fps_is_allowed_as_cap_disable(self):
         import dataclasses
         from Visual.config import Config

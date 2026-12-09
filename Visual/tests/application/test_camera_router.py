@@ -50,6 +50,26 @@ class TestDefaultLocal:
         assert state.frame_intrinsics() is None  # workers use the C920 calibration
         assert router.source == "local"
 
+    def test_clamped_local_fallback_frame_gets_matching_intrinsics_and_cx_norm(self):
+        from types import SimpleNamespace
+        from Visual.presentation.ws_server import VisionWSServer
+
+        state = SharedState()
+        router = CameraRouter(state, width=864, height=480, remote_hfov_deg=70.0)
+        cfg = SimpleNamespace(camera_id=0, camera_width=864, camera_height=480,
+                              face_ipd_m=0.063, distance_threshold=1.0)
+        server = VisionWSServer(state, host="127.0.0.1", port=9876, cfg=cfg, router=router)
+
+        assert router.local_frame(np.zeros((480, 864, 3), dtype=np.uint8), 100.0)
+        assert state.frame_intrinsics() is None
+
+        # Non-C920 fallback camera whose V4L2 driver clamped 864x480 to 1280x720.
+        assert router.local_frame(np.zeros((720, 1280, 3), dtype=np.uint8), 100.1)
+        assert state.frame_intrinsics() == pytest.approx(estimate_intrinsics(1280, 720, 70.0))
+        state.scene.observe_faces([(600, 100, 680, 200, 1, 0.9)], raw={1: 0.7},
+                                  landmarks={1: [[1.0, 1.0]] * 5}, t=0.0)
+        assert server._faces_event()["tracks"][0]["cx_norm"] == pytest.approx(640 / 1280)
+
     def test_remote_frames_are_ignored_until_a_session_selects_them(self):
         state, router = _router()
 

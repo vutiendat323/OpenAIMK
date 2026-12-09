@@ -9,7 +9,10 @@ the console (console/: index.html plus its css, js and any other assets).
 One voice session may stream its audio for active-speaker detection
 (asd_audio_start / asd_audio / asd_audio_stop).  Protocol v2 also lets that
 socket pin ASD to one track (asd_track) and pushes each ASD result to it as
-soon as it is published (event "asd").  The stream belongs to the
+soon as it is published (event "asd").  A v2 owner may also ask for the tracked
+face's 112x112 Light-ASD crops as binary messages (asd_crops, ``LIP_CROP_HEADER``
+plus the pixels), for a lip-conditioned separator; they stay in memory and are
+never logged or written.  The stream belongs to the
 socket that started it; packets are validated and copied into AVBuffer here,
 and the model runs in its own worker, never in this handler.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import json
 import logging
 import math
@@ -33,6 +37,7 @@ import cv2
 import numpy as np
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from Visual.application.camera_router import normalize_frame
 from Visual.domain.active_speaker import BIN_STEP_SECS, PACKET_SECS, SYNC_PACKETS
 from Visual.presentation.console_settings import save_live_values
 
@@ -50,6 +55,12 @@ PREVIEW_QUALITY = 70
 MAX_COMMAND_CHARS = 8192   # an 80 ms asd_audio packet is ~3.5 KB of JSON
 ASD_PACKET_BYTES = 2560    # 1280 int16 samples: 80 ms at 16 kHz mono
 ASD_PROTOCOL_VERSIONS = (1, 2)  # 2 adds asd_track pins and pushed asd events
+# Binary lip crop to the v2 owner: magic, track id (int32), camera time (float64), then
+# 112x112 uint8 pixels, row-major.  The listener side (VisionAudioBridge) mirrors these.
+LIP_CROP_MAGIC = b"LIP1"
+LIP_CROP_HEADER = struct.Struct("<4sid")
+LIP_CROP_SHAPE = (112, 112)
+LIP_CROP_QUEUE = 8   # a slow owner loses its oldest crops, never the track loop's time
 # Remote WebRTC video: binary messages of an 8-byte little-endian float64
 # capture time followed by one JPEG.  A 640x480 JPEG is ~40-80 KB.
 VIDEO_HEADER = struct.Struct("<d")
@@ -66,8 +77,8 @@ LIVE_KEYS = {
 
 
 def preview_jpeg(frame: np.ndarray) -> str:
-    """*frame* downscaled to ``PREVIEW_SIZE`` as a base64 ASCII JPEG."""
-    small = cv2.resize(frame, PREVIEW_SIZE, interpolation=cv2.INTER_AREA)
+    """*frame* centre-cropped and downscaled to ``PREVIEW_SIZE`` as a base64 ASCII JPEG."""
+    small = normalize_frame(frame, *PREVIEW_SIZE)
     ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_QUALITY])
     if not ok:
         raise ValueError("preview encode failed")
@@ -98,6 +109,13 @@ class VisionWSServer:
         self._asd_version: int | None = None
         self._asd_sent_t0: float | None = None
         self._asd_published: asyncio.Event | None = None
+        # Lip crops for the v2 owner: bytes ready to send, newest 8 kept.  `gen` changes with
+        # every on/off so a crop scheduled before the change is dropped when it lands.
+        self._asd_crops_on = False
+        self._asd_crops_gen = 0
+        self._asd_crops: collections.deque = collections.deque(maxlen=LIP_CROP_QUEUE)
+        self._asd_crops_ready: asyncio.Event | None = None
+        self._asd_crops_sent: collections.deque = collections.deque()  # perf_counter stamps
         self._rate_mark = (time.perf_counter(), 0)
         self._camera_fps = 0.0
         self._voice_owner = None
@@ -148,7 +166,10 @@ class VisionWSServer:
 
     def _faces_event(self) -> dict:
         """Every tracked face with its mouth activity, for the voice speaker gate."""
-        width = float(getattr(self._cfg, "camera_width", 640) or 640)
+        # The latest frame's own width: a clamped fallback camera is not the configured size.
+        frame = self._state.get_latest_frame()
+        width = (float(frame.shape[1]) if frame is not None
+                 else float(getattr(self._cfg, "camera_width", 640) or 640))
         now = time.time()
         # Only a result still within 1 s of its window's end; it keeps its own
         # audio t0 however many faces events carry it.
@@ -221,6 +242,7 @@ class VisionWSServer:
                         "dist": round(b["dist"], 3)} for b in scene.bodies],
             "voice": self._voice_event(),
             "asd": self._console_asd(),
+            "asd_crops_sent_per_s": self._crops_sent_per_s(),
         }
 
     def _voice_event(self) -> dict:
@@ -408,6 +430,8 @@ class VisionWSServer:
             self._asd_audio(websocket, data)
         elif cmd == "asd_track":
             await websocket.send(json.dumps(self._asd_track(websocket, data)))
+        elif cmd == "asd_crops":
+            await websocket.send(json.dumps(self._asd_crops_set(websocket, data)))
         elif cmd == "asd_audio_stop":
             if data.get("stream_id") == self._asd_stream:
                 self._release_asd(websocket)
@@ -509,6 +533,7 @@ class VisionWSServer:
             return reply("busy")
         self._asd_owner, self._asd_stream = websocket, stream_id
         self._asd_version, self._asd_sent_t0 = version, None
+        self._set_asd_crops(False)  # a new stream asks for crops again
         self._state.asd.start_stream(stream_id)
         return reply("ready")
 
@@ -542,6 +567,77 @@ class VisionWSServer:
             return reply("invalid")
         self._state.asd.pin_track(track_id)
         return reply("cleared" if track_id is None else "pinned")
+
+    def _asd_crops_set(self, websocket, data: dict) -> dict:
+        """Switch the lip crop push on or off (v2 owner of the current stream only)."""
+        stream_id, on = data.get("stream_id"), data.get("on")
+        reply = lambda status: {"event": "asd_crops_status",
+                                "stream_id": stream_id if isinstance(stream_id, str) else None,
+                                "status": status}
+        if (websocket is not self._asd_owner or self._asd_version != 2
+                or stream_id != self._asd_stream):
+            return reply("not_owner")
+        if type(on) is not bool:
+            return reply("invalid")
+        self._set_asd_crops(on)
+        return reply("ok")
+
+    def _set_asd_crops(self, on: bool) -> None:
+        self._asd_crops_gen += 1
+        self._asd_crops.clear()
+        self._asd_crops_on = on
+
+    def _crops_sent_per_s(self) -> int:
+        """Crops sent to the owner over the last second."""
+        self._prune_crops_sent(time.perf_counter())
+        return len(self._asd_crops_sent)
+
+    def _prune_crops_sent(self, now: float) -> None:
+        sent = self._asd_crops_sent
+        while sent and sent[0] < now - 1.0:
+            sent.popleft()
+
+    def _crop_listener(self, loop):
+        """Runs on the track thread for each stored crop: hand it to the WS loop."""
+        def listener(track_id: int, ts: float, crop: np.ndarray) -> None:
+            if self._asd_crops_on:
+                loop.call_soon_threadsafe(
+                    self._queue_crop, self._asd_crops_gen, track_id, ts, crop)
+        return listener
+
+    def _queue_crop(self, gen: int, track_id: int, ts: float, crop: np.ndarray) -> None:
+        """On the WS loop: keep one crop as wire bytes and wake the push loop."""
+        if gen != self._asd_crops_gen or not self._asd_crops_on:
+            return  # switched off (or the owner changed) while this crop was in flight
+        if crop.shape != LIP_CROP_SHAPE or crop.dtype != np.uint8:
+            return
+        self._asd_crops.append(
+            LIP_CROP_HEADER.pack(LIP_CROP_MAGIC, track_id, ts) + crop.tobytes())
+        if self._asd_crops_ready is not None:
+            self._asd_crops_ready.set()
+
+    async def _asd_crops_loop(self):
+        """Send each queued crop to the owner once, oldest first.
+
+        The queue holds the newest 8: a slow socket loses the oldest crops while
+        the track loop and this loop's event wait never block each other.
+        """
+        while True:
+            await self._asd_crops_ready.wait()
+            self._asd_crops_ready.clear()
+            while self._asd_crops:
+                owner, message = self._asd_owner, self._asd_crops.popleft()
+                if owner is None or not self._asd_crops_on:
+                    self._asd_crops.clear()
+                    break
+                try:
+                    await owner.send(message)
+                except Exception as e:  # the crop's pixels are never logged
+                    _log.debug("WS asd crop send error: %s", type(e).__name__)
+                    continue
+                now = time.perf_counter()
+                self._asd_crops_sent.append(now)
+                self._prune_crops_sent(now)
 
     def _asd_event(self) -> dict | None:
         """The newest ASD result for the v2 owner, once per window."""
@@ -598,6 +694,7 @@ class VisionWSServer:
         if websocket is self._asd_owner:
             self._state.asd.stop_stream(self._asd_stream)
             self._asd_owner, self._asd_stream, self._asd_version = None, None, None
+            self._set_asd_crops(False)
 
     def _process_request(self, connection, request):
         """Serve the console folder on plain HTTP GET; let upgrades through.
@@ -744,6 +841,9 @@ class VisionWSServer:
             self._state.asd.set_publish_listener(
                 self._publish_listener(asyncio.get_running_loop()))
             asyncio.create_task(self._asd_push_loop())
+            self._asd_crops_ready = asyncio.Event()
+            self._state.asd.set_crop_listener(self._crop_listener(asyncio.get_running_loop()))
+            asyncio.create_task(self._asd_crops_loop())
             await asyncio.Future()  # run forever
 
     def start(self):

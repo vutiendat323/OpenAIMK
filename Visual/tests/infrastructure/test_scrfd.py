@@ -39,6 +39,14 @@ class TestFaceDetector:
         assert isinstance(result, list)
         assert len(result) == 0
 
+    def test_detect_writes_no_onnxruntime_shape_warnings(self, detector, capfd):
+        # The model declares 640x640 output shapes; the kiosk runs it at another input size,
+        # and ONNX Runtime warned about every output of every frame (kiosk-visual.log grew by
+        # ~52 KB/s, 13 GB on 2026-12-05). The session logs errors only.
+        capfd.readouterr()
+        detector.detect(np.zeros((480, 640, 3), dtype=np.uint8))
+        assert "VerifyOutputSizes" not in capfd.readouterr().err
+
     def test_to_tracker_tuple(self):
         fd = FaceDetection(
             bbox=(10.0, 20.0, 100.0, 120.0),

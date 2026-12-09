@@ -13,6 +13,10 @@ import numpy as np
 import onnxruntime as ort
 
 from Visual.infrastructure.faces.align import align_arcface
+from Visual.infrastructure.trt_session import input_name, tensorrt_fp16_session
+
+# Faces per engine call: the TensorRT engine's profile ends here, so a crowd runs in chunks.
+MAX_BATCH = 8
 
 
 class FaceEmbedder:
@@ -24,12 +28,15 @@ class FaceEmbedder:
         device: str = "cpu",
         input_size: Tuple[int, int] = (112, 112),
         preprocess: str = "insightface",
+        tensorrt_cache: Optional[str] = None,
     ):
         """
         Args:
             model_path: Path to ONNX face embedding model.
             device: "cpu" or "cuda".
             input_size: Model input (width, height). Default (112, 112).
+            tensorrt_cache: CUDA only: run on a TensorRT fp16 engine kept in this directory
+                (2026-12-06: two faces 5.26 -> 1.38 ms); the CUDA EP when TensorRT cannot.
 
         Raises:
             FileNotFoundError: If model_path does not exist.
@@ -56,17 +63,26 @@ class FaceEmbedder:
         opts.inter_op_num_threads = 1
         opts.intra_op_num_threads = 2
 
-        self._session = ort.InferenceSession(
-            model_path,
-            sess_options=opts,
-            providers=self._providers,
-        )
+        self._session = None
+        if device == "cuda" and tensorrt_cache:
+            w, h = input_size
+            self._session = tensorrt_fp16_session(
+                model_path, opts, self._providers, tensorrt_cache,
+                {input_name(model_path): ((1, 3, h, w), (2, 3, h, w), (MAX_BATCH, 3, h, w))},
+                "embed")
+        if self._session is None:
+            self._session = ort.InferenceSession(
+                model_path,
+                sess_options=opts,
+                providers=self._providers,
+            )
         self._input_name = self._session.get_inputs()[0].name
         self._output_name = self._session.get_outputs()[0].name
 
         # Validate we got the expected provider
         actual_provider = self._session.get_providers()[0]
-        if device == "cuda" and "CUDA" not in actual_provider:
+        if device == "cuda" and actual_provider not in (
+                "TensorrtExecutionProvider", "CUDAExecutionProvider"):
             import logging
             logging.getLogger(__name__).warning(
                 "CUDA requested but not available for embedder, "
@@ -137,12 +153,12 @@ class FaceEmbedder:
         batch = np.stack(crops, axis=0)
         batch = np.transpose(batch, (0, 3, 1, 2))  # NHWC → NCHW
 
-        # Inference
-        outputs = self._session.run(
-            [self._output_name],
-            {self._input_name: batch},
-        )
-        embeddings = outputs[0]  # (N, D)
+        # Inference, at most MAX_BATCH faces per call
+        embeddings = np.concatenate([
+            self._session.run([self._output_name],
+                              {self._input_name: batch[i:i + MAX_BATCH]})[0]
+            for i in range(0, len(batch), MAX_BATCH)
+        ], axis=0)  # (N, D)
 
         # L2-normalize each embedding
         norms = np.linalg.norm(embeddings, axis=1, keepdims=True)

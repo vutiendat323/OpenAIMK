@@ -78,6 +78,7 @@ class CameraRouter:
                  clock: Callable[[], float] = time.monotonic, prefer_local: bool = False):
         self._state = state
         self._width, self._height = width, height
+        self._hfov_deg = remote_hfov_deg
         self._remote_intrinsics = estimate_intrinsics(width, height, remote_hfov_deg)
         self._stale = stale_after_secs
         self._steady = max(1, steady_frames)
@@ -119,14 +120,22 @@ class CameraRouter:
             self._source = source
 
     def local_frame(self, frame: np.ndarray, timestamp: float) -> bool:
-        """Publish a C920 frame unless a live remote camera is selected."""
+        """Publish a C920 frame unless a live remote camera is selected.
+
+        A frame at the configured size uses the C920 calibration (no override). A fallback
+        camera whose driver clamped the requested size (e.g. 864x480 -> 1280x720) is
+        published as is, with intrinsics estimated for its real size.
+        """
+        h, w = frame.shape[:2]
+        intrinsics = (None if (w, h) == (self._width, self._height)
+                      else estimate_intrinsics(w, h, self._hfov_deg))
         with self._lock:
             self._local_seen = self._clock()
             if self._selected_camera == "device" or self._remote_live():
                 return False
             if self._source == "remote":
                 self._switch("local", "local camera available" if self._prefer_local else "remote frames stopped")
-            self._state.put_frame(frame, timestamp=timestamp)
+            self._state.put_frame(frame, timestamp=timestamp, intrinsics=intrinsics)
         return True
 
     def select_remote(self, stream_id: str, *, prefer_remote: bool = False,

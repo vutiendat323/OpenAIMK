@@ -508,3 +508,55 @@ class TestInputSignal:
         started = time.monotonic()
         buffer.wait_for_input(0.05)
         assert 0.04 <= time.monotonic() - started < 0.5
+
+
+class TestCropListener:
+    def test_push_crop_tells_the_listener_for_the_selected_track_only(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        buffer.select_track(1)
+        seen = []
+        buffer.set_crop_listener(lambda track_id, ts, crop: seen.append((track_id, ts, crop)))
+        buffer.push_crop(2, 100.0, np.zeros((112, 112), np.uint8))  # not the selected track
+        buffer.push_crop(1, 100.04, np.full((112, 112), 7, np.uint8))
+        assert [(t, ts) for t, ts, _ in seen] == [(1, 100.04)]
+        assert seen[0][2].shape == (112, 112) and seen[0][2].dtype == np.uint8
+        assert int(seen[0][2][0, 0]) == 7
+
+    def test_the_listener_runs_outside_the_buffer_lock(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        buffer.select_track(1)
+        locked = []
+
+        def listener(track_id, ts, crop):
+            acquired = buffer._lock.acquire(blocking=False)
+            locked.append(not acquired)
+            if acquired:
+                buffer._lock.release()
+
+        buffer.set_crop_listener(listener)
+        buffer.push_crop(1, 100.0, np.zeros((112, 112), np.uint8))
+        assert locked == [False]
+
+    def test_a_failing_listener_never_breaks_push_crop(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        buffer.select_track(1)
+
+        def boom(track_id, ts, crop):
+            raise RuntimeError("socket gone")
+
+        buffer.set_crop_listener(boom)
+        buffer.push_crop(1, 100.0, np.zeros((112, 112), np.uint8))
+        assert len(buffer._crops) == 1
+
+    def test_a_cleared_listener_hears_nothing(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        buffer.select_track(1)
+        seen = []
+        buffer.set_crop_listener(lambda *args: seen.append(args))
+        buffer.set_crop_listener(None)
+        buffer.push_crop(1, 100.0, np.zeros((112, 112), np.uint8))
+        assert seen == []
