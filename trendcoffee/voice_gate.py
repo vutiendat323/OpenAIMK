@@ -164,6 +164,15 @@ BARGE_RAMP_WOBBLE_DIP = 0.10
 # Max Light-ASD quantization jitter across one consecutive playing=True packet pair inside a
 # play-end ramp (live gate-090838-18 @157..160: 0.485 -> 0.478 -> 0.582 -> 0.887).
 PLAY_END_RAMP_JITTER = 0.02
+# Extended active-lips barge-in ramp (up to 400 ms) when every packet between onset and high ASD
+# has active lips (>= BARGE_ACTIVE_RAMP_MIN_ASD, just above asd_reject) and climbs into >= asd_lips
+# (live gate-094835-36 @95..100 and gate-105544-68 @124..129).
+BARGE_ACTIVE_RAMP_MAX_PACKETS = 5
+BARGE_ACTIVE_RAMP_MIN_ASD = 0.31
+# Solo-only rising-lips wait floor (strictly above flat 0.50 plateaus): hold up to
+# RISING_ASD_WAIT_PACKETS past HOLD_MAX_PACKETS when one of the last 2 solo packets reached this
+# and the latest packet is non-vetoed (live gate-101220-50 @83..90: 0.527 -> 0.578 -> 0.431 -> 0.769).
+SOLO_RISING_ASD_WAIT_MIN = 0.55
 
 
 @dataclass(frozen=True)
@@ -669,6 +678,13 @@ class VoiceGate:
         """
         matches = self._matches(s)
         lip_sync_ok = self._lip_sync_confirmed(s)
+        onset_synced = lip_sync_ok or any(self._lip_sync_confirmed(h) for h in self._held)
+        stale_synced_solo = (
+            onset_synced
+            and not s.voice_fresh
+            and not s.others_talking
+            and self._high_asd(s)
+        )
         off_lips = self._reject_off_lips(s) and not lip_sync_ok
         # A reject does not cut words Trend plays over: the camera decides there (2026-12-07).
         rejects = (
@@ -677,6 +693,7 @@ class VoiceGate:
             and not self._stale_silent_face(s)
             and not off_lips
             and not lip_sync_ok
+            and not stale_synced_solo
             and not self._unreliable_solo_reject(s)
         )
         veto = self._vetoed(s) and not self._soft_voice_override(s)
@@ -1109,9 +1126,10 @@ class VoiceGate:
         )
 
     def _sustained_moving_lips(self, speech: list[tuple[Signals, list[Signals]]]) -> bool:
-        """Sustained solo moving lips (`>= 4` non-pause packets, `>= 3` at/above `asd_lips`,
-        peak `>= asd_sustained_peak`, none while Trend plays): rescues oblique-angle solo
-        utterances where Light-ASD plateaus in 0.50-0.69 without touching `asd_accept` (0.70)."""
+        """Sustained solo moving lips (`>= 4` non-pause packets, none while Trend plays):
+        either `>= 3` at/above `asd_lips` with peak `>= asd_sustained_peak`, OR `>= 2` strong
+        packets `>= asd_sustained_peak` with every active packet above `asd_reject`
+        (live gate-101715-55 @67..73: 0.444 -> 0.446 -> 0.628 -> 0.695)."""
         if any(h.playing for h, _ in speech):
             return False
         active = [h for h, _ in speech if not self._paused(h)]
@@ -1122,9 +1140,18 @@ class VoiceGate:
             for h in active
             if h.guest_asd is not None and h.guest_asd >= self.thresholds.asd_lips
         ]
-        return (
+        if (
             len(moving) >= SUSTAINED_LIPS_MOVING_PACKETS
             and max(moving) >= self.thresholds.asd_sustained_peak
+        ):
+            return True
+        strong = [
+            h.guest_asd
+            for h in active
+            if h.guest_asd is not None and h.guest_asd >= self.thresholds.asd_sustained_peak
+        ]
+        return len(strong) >= 2 and all(
+            h.guest_asd is not None and h.guest_asd > self.thresholds.asd_reject for h in active
         )
 
     def _lips_moved(self) -> bool:
@@ -1142,6 +1169,7 @@ class VoiceGate:
                 and not h.playing
                 and not self._stale_silent_face(h)
                 and not self._lip_sync_confirmed(h)
+                and not (synced and not h.voice_fresh and not h.others_talking and self._high_asd(h))
                 and not (synced and self._reject_off_lips(h))
                 and not self._unreliable_solo_reject(h)
             )
@@ -1178,6 +1206,34 @@ class VoiceGate:
             and not self._high_asd(s)
             and s.guest_asd is not None
             and s.guest_asd >= self.thresholds.asd_sustained_peak
+        )
+
+    def _solo_rising_asd_wait(self) -> bool:
+        """Solo-only extension: latest held packet is active, non-vetoed, below high ASD, and
+        one of the last 2 non-paused solo packets already reached `SOLO_RISING_ASD_WAIT_MIN`
+        (0.55, strictly above flat 0.50 plateaus; live gate-101220-50 @83..90)."""
+        if not self._held:
+            return False
+        last = self._held[-1]
+        if (
+            last.playing
+            or not last.speech
+            or self._paused(last)
+            or last.others_talking
+            or self._is_bot_echo(last)
+            or self._high_asd(last)
+            or last.guest_asd is None
+            or last.guest_asd <= self.thresholds.asd_reject
+        ):
+            return False
+        return any(
+            h.speech
+            and not h.playing
+            and not self._paused(h)
+            and not h.others_talking
+            and h.guest_asd is not None
+            and h.guest_asd >= SOLO_RISING_ASD_WAIT_MIN
+            for h in list(self._held)[-2:]
         )
 
     def _barge_ramp_triple_ok(
@@ -1235,10 +1291,10 @@ class VoiceGate:
             ):
                 return  # short-window solo match over oblique face: wait one embed stride for voice_match
             if (
-                self._rising_asd_wait(self._held[-1])
+                (self._rising_asd_wait(self._held[-1]) or self._solo_rising_asd_wait())
                 and len(self._held) - first <= HOLD_MAX_PACKETS + RISING_ASD_WAIT_PACKETS
             ):
-                return  # lips already >= 0.60 under heard words: wait up to 160 ms for >= 0.70
+                return  # lips already rising strongly under heard words: wait up to 160 ms for >= 0.70
             self._settle(outs, "kept_hold_limit")
 
     def _barge_in_passes(
@@ -1273,6 +1329,40 @@ class VoiceGate:
             )
         ):
             return True
+        if (
+            h.guest_asd is not None
+            and h.guest_asd >= BARGE_ACTIVE_RAMP_MIN_ASD
+            and not self._is_bot_echo(h)
+        ):
+            for k in range(
+                BARGE_RAMP_MAX_PACKETS, min(len(future), BARGE_ACTIVE_RAMP_MAX_PACKETS)
+            ):
+                target = future[k]
+                if not target.playing or not self._high_asd(target):
+                    continue
+                bridge = future[:k]
+                if (
+                    all(
+                        x.playing
+                        and not self._paused(x)
+                        and not self._is_bot_echo(x)
+                        and x.guest_asd is not None
+                        and x.guest_asd >= BARGE_ACTIVE_RAMP_MIN_ASD
+                        for x in bridge
+                    )
+                    and sum(
+                        1
+                        for x in bridge
+                        if x.guest_asd is not None and x.guest_asd >= self.thresholds.asd_lips
+                    )
+                    >= 2
+                    and (
+                        h.guest_asd >= self.thresholds.asd_sustained_peak
+                        or max(x.guest_asd for x in bridge if x.guest_asd is not None)
+                        >= h.guest_asd + BARGE_RAMP_MIN_STEP
+                    )
+                ):
+                    return True
         return self._play_end_ramp_passes(
             h, after[:BARGE_RAMP_MAX_PACKETS], prev_asd, prev_accepted=prev_accepted
         )

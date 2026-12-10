@@ -3706,3 +3706,184 @@ def test_play_end_ramp_tolerates_single_quantization_jitter_pair_only():
             (False, "silenced_echo")
         ] * 3
         assert res[3].accepted and res[4].accepted
+
+
+def test_barge_in_active_lips_ramp_keeps_five_packet_word_start():
+    # Live gate-094835-36 @95..100: 0.429 -> 0.456 -> 0.581 -> 0.579 -> 0.589 -> 0.932 (all P=1).
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(
+        gate,
+        [
+            sig(0, guest_asd=0.429, vad=0.96, playing=True),
+            sig(1, guest_asd=0.456, vad=1.00, playing=True),
+            sig(2, guest_asd=0.581, vad=1.00, playing=True),
+            sig(3, guest_asd=0.579, vad=0.99, playing=True),
+            sig(4, guest_asd=0.589, vad=0.98, playing=True),
+            sig(5, guest_asd=0.932, vad=0.86, playing=True),
+        ],
+    )
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in outs] == [
+        (i, True, "kept_barge_in") for i in range(6)
+    ]
+
+    # Live gate-105544-68 @124..129 ("hãy cho dừng lại giúp tôi"): brief dip to 0.395 (> 0.31)
+    # and an already-high 0.680 (>= 0.60) packet must both stay kept_barge_in before 0.983.
+    gate2 = VoiceGate()
+    gate2.reset(7)
+    ready(gate2)
+    outs2 = run(
+        gate2,
+        [
+            sig(0, guest_asd=0.335, vad=0.996, playing=True),
+            sig(1, guest_asd=0.680, vad=0.999, playing=True),
+            sig(2, guest_asd=0.395, vad=0.999, playing=True),
+            sig(3, guest_asd=0.621, vad=0.998, playing=True),
+            sig(4, guest_asd=0.695, vad=1.000, playing=True),
+            sig(5, guest_asd=0.983, vad=0.930, playing=True),
+        ],
+    )
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in outs2] == [
+        (i, True, "kept_barge_in") for i in range(6)
+    ]
+
+    # Safety: flat 0.45 plateau before 0.90 silences packets 0..1; flat 0.50 silences packet 0
+    # (4 before 0.90 is not rescued by the extended active-lips rule without a +0.05 climb).
+    for flat_asd, silenced_idxs in ((0.45, (0, 1)), (0.50, (0,))):
+        flat = VoiceGate()
+        flat.reset(7)
+        ready(flat)
+        res = by_packet(
+            run(
+                flat,
+                [
+                    *(sig(i, guest_asd=flat_asd, vad=0.95, playing=True) for i in range(4)),
+                    sig(4, guest_asd=0.90, vad=0.95, playing=True),
+                ],
+            )
+        )
+        assert [(res[i].accepted, res[i].reason) for i in silenced_idxs] == [
+            (False, "silenced_echo")
+        ] * len(silenced_idxs)
+        kept_idxs = [i for i in range(5) if i not in silenced_idxs]
+        assert [(res[i].accepted, res[i].reason) for i in kept_idxs] == [
+            (True, "kept_barge_in")
+        ] * len(kept_idxs)
+
+
+def test_lip_sync_confirmed_solo_onset_ignores_subsequent_stale_reject():
+    # Live gate-101220-50 @500..503: @500 confirmed by SyncNet (sy=3.321 >= 2.5), followed by
+    # stale carried reject (vf=False, v=0.093) over asd=1.00 -> must release all 4 packets.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(
+        gate,
+        [
+            sig(0, guest_asd=0.998, vad=1.0, guest_voice=0.093, voice_fresh=False, guest_sync=3.321),
+            sig(1, guest_asd=1.000, vad=1.0, guest_voice=0.093, voice_fresh=False, guest_sync=1.746),
+            sig(2, guest_asd=0.999, vad=1.0, guest_voice=0.094, voice_fresh=False, guest_sync=1.746),
+            sig(3, guest_asd=0.999, vad=1.0, guest_voice=0.094, voice_fresh=False, guest_sync=1.746),
+        ],
+    )
+    assert [(round(o.t / 0.08), o.accepted) for o in outs] == [(i, True) for i in range(4)]
+
+    # Safety 1: without SyncNet confirmation (sy=1.0), stale reject still drops silenced_other_voice.
+    un = VoiceGate()
+    un.reset(7)
+    ready(un)
+    outs_un = run(
+        un,
+        [
+            sig(0, guest_asd=0.998, vad=1.0, guest_voice=0.093, voice_fresh=False, guest_sync=1.0),
+            sig(1, guest_asd=1.000, vad=1.0, guest_voice=0.093, voice_fresh=False, guest_sync=1.0),
+        ],
+    )
+    assert [o.reason for o in outs_un] == ["silenced_other_voice"] * 2
+
+    # Safety 2: a fresh reject on packet 1 (vf=True) still cuts (or enters TSE if tse_ready).
+    fresh = VoiceGate()
+    fresh.reset(7)
+    ready(fresh)
+    outs_fr = run(
+        fresh,
+        [
+            sig(0, guest_asd=0.998, vad=1.0, guest_voice=0.093, voice_fresh=False, guest_sync=3.321),
+            sig(1, guest_asd=1.000, vad=1.0, guest_voice=0.093, voice_fresh=True, guest_sync=1.746),
+        ],
+    )
+    assert [o.reason for o in outs_fr] == ["silenced_other_voice"] * 2
+
+
+def test_sustained_solo_moving_lips_rescues_two_strong_packets_over_moving_base():
+    # Live gate-101715-55 @67..73: 4 active solo packets (0.444, 0.446, 0.628, 0.695) + 3 paused
+    # tail packets -> 2 strong packets >= 0.60 over all-moving base (> 0.30) must release.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    outs = run(
+        gate,
+        [
+            sig(0, guest_asd=0.444, vad=0.78),
+            sig(1, guest_asd=0.446, vad=0.88),
+            sig(2, guest_asd=0.628, vad=0.78),
+            sig(3, guest_asd=0.695, vad=0.51),
+            sig(4, guest_asd=0.639, vad=0.13),
+            sig(5, guest_asd=0.500, vad=0.01),
+            sig(6, guest_asd=0.415, vad=0.01, guest_voice=0.133, voice_fresh=True, voice_short=True),
+        ],
+    )
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in outs] == [
+        (i, True, "kept_hold_limit") for i in range(7)
+    ]
+
+    # Safety: vetoed base (0.20) or flat 0.50 plateau still drops as silenced_unconfirmed.
+    vetoed = VoiceGate()
+    vetoed.reset(7)
+    ready(vetoed)
+    v_outs = run(
+        vetoed,
+        [
+            sig(0, guest_asd=0.20, vad=0.90),
+            sig(1, guest_asd=0.20, vad=0.90),
+            sig(2, guest_asd=0.63, vad=0.90),
+            sig(3, guest_asd=0.69, vad=0.90),
+            sig(4, speech=False, vad=0.01),
+            *[sig(5 + i, speech=False, vad=0.01) for i in range(PHRASE_GAP_PACKETS)],
+        ],
+    )
+    v_speech = [o for o in v_outs if round(o.t / 0.08) < 4]
+    assert v_speech and not any(o.accepted for o in v_speech)
+
+
+def test_solo_rising_asd_wait_holds_across_brief_dip_into_high_asd():
+    # Live gate-101220-50 @83..90: solo onset climbed to 0.578 then dipped briefly to 0.431 at
+    # packet 6 (HOLD_MAX_PACKETS + 1), right before packet 7 hit 0.769 (P=1) -> must wait & rescue.
+    gate = VoiceGate()
+    gate.reset(7)
+    ready(gate)
+    seq = [
+        sig(0, guest_asd=0.135, vad=0.98),
+        sig(1, guest_asd=0.097, vad=1.00),
+        sig(2, guest_asd=0.166, vad=1.00),
+        sig(3, guest_asd=0.375, vad=1.00),
+        sig(4, guest_asd=0.527, vad=1.00),
+        sig(5, guest_asd=0.578, vad=1.00),
+        sig(6, guest_asd=0.431, vad=1.00),
+        sig(7, guest_asd=0.769, vad=1.00, playing=True),
+    ]
+    assert run(gate, seq[:7]) == []
+    outs = gate.step(seq[7])
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in outs] == [
+        (i, True, "kept_barge_in") for i in range(8)
+    ]
+
+    # Safety: if packets 7..8 stay at 0.43 without reaching 0.70, onset still drops after wait.
+    stuck = VoiceGate()
+    stuck.reset(7)
+    ready(stuck)
+    stuck_seq = [*seq[:7], sig(7, guest_asd=0.43, vad=1.00), sig(8, guest_asd=0.43, vad=1.00)]
+    assert run(stuck, stuck_seq[:7]) == []
+    dropped = stuck.step(stuck_seq[7])
+    assert len(dropped) == 8 and not any(o.accepted for o in dropped)
