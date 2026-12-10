@@ -164,10 +164,17 @@ def test_customer_navigation_sidebar(svc, width, tmp_path, merchant_connected):
                 expect(header_cart.locator(".checkout-dock-count")).to_have_text("1")
                 header_cart.click()
                 expect(panel.locator(".kfc-cart")).to_be_visible()
-                page.locator(".checkout-dock-action").click()
-                expect(panel.get_by_role("alert")).to_contain_text(
-                    "Bạn chọn dùng tại quán hoặc mang đi"
-                )
+                # Dine-in is lit before any tap (owner 2026-12-10). With no shop to pick a table
+                # an unanswered cart still asks for one; with the shop it would be placed at once.
+                expect(
+                    panel.get_by_role("combobox", name="Tại quán", exact=True)
+                ).to_have_attribute("aria-pressed", "true")
+                if not merchant_connected:
+                    page.locator(".checkout-dock-action").click()
+                    expect(panel.get_by_role("alert")).to_contain_text("Bạn nhập số bàn")
+                    page.keyboard.press("Escape")  # the focused control may have opened its list
+                    if not panel.is_visible():
+                        header_cart.click()
                 panel.get_by_role("combobox", name="Tại quán", exact=True).click()
                 if merchant_connected:
                     page.get_by_role("option", name="Bàn 2 - Bàn trống", exact=True).click()

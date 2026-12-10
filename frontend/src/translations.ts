@@ -88,7 +88,6 @@ const english: Record<string, string> = {
     'Unable to open this device’s camera. Check camera permissions and try again.',
   'Mỗi yêu cầu tối đa 20 dòng và 100 món. Bạn giảm số lượng nhé.':
     'Each order allows up to 20 lines and 100 items. Please reduce the quantity.',
-  'Bạn chọn dùng tại quán hoặc mang đi trước nhé.': 'Please choose dine in or take out first.',
 
   'Cài đặt': 'Settings',
   Chung: 'General',

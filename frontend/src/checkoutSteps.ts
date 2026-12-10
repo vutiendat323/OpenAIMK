@@ -1,5 +1,5 @@
 import type { SidebarView } from './navigation'
-import type { MenuItem, Options, Order, PaymentMethod } from './types'
+import type { Fulfillment, MenuItem, Options, Order, PaymentMethod } from './types'
 
 // The three checkout steps, in order (design 2026-11-28: Xem lại giỏ → Thanh toán → Hoàn tất).
 export const STEP_LABELS: Record<SidebarView, string> = {
@@ -33,6 +33,19 @@ export const isDoneOrder = (o: Order) => o.payment_status === 'paid' || !o.merch
 export function doneOrders(orders: Order[]): { latest: Order | null; earlier: Order[] } {
   const done = orders.filter(isDoneOrder)
   return { latest: done[0] ?? null, earlier: done.slice(1) }
+}
+
+// Tại quán is lit until the guest says otherwise, and an unanswered order is placed as dine-in
+// (owner 2026-12-10). `autoTable`: the shop's order system picks the table, so none is needed here.
+export const shownFulfillment = (fulfillment: Fulfillment) => fulfillment || 'at_table'
+
+export function fulfillmentReady(
+  fulfillment: Fulfillment,
+  tableLabel: string,
+  autoTable: boolean,
+): boolean {
+  if (fulfillment === 'takeaway') return true
+  return Boolean(tableLabel.trim()) || (fulfillment === '' && autoTable)
 }
 
 export type DockAction =

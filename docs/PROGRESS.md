@@ -5071,3 +5071,30 @@ Superseded by the campaigns entry below: the gift is now chosen from a campaign,
      (e) Each item-tier checkout adds one staff-menu read (cached 60 s; failures not cached): while the staff menu is
      slow but `POST /orders` works, a checkout of 100,000 đ or more can wait up to 3 s (`GIFT_MENU_TIMEOUT`) before the
      fallback voucher; gate (c) times one read only.
+
+## Dine-in is the default; Trend still asks (live) — 2026-12-10
+
+- Owner request (option 1 of two offered): "Tại quán" lit before the guest answers, Trend still asks
+  "tại quán hay mang đi", and a yes with no answer is placed as dine-in.
+- Host (`kiosk.py`, `kiosk_checkout`): a checkout without `hold` and no fulfillment now selects
+  `at_table` through `kiosk_fulfillment` (first free table) instead of `fulfillment_required`; only with
+  the merchant connection. `fulfillment` stays "" until then, so `held_say` still asks. No free table:
+  `no_available_tables`, nothing placed, the cart stays. Rules in `kiosk_agents.md` (1685 words) and the
+  tool description say so; "Fulfillment must be explicit" is gone.
+- Screen: `shownFulfillment` / `fulfillmentReady` (`checkoutSteps.ts`); Cart lights Tại quán, the dock
+  pays an unanswered cart, a touch order sends `at_table` with no table label.
+- Tests: `tests/test_dine_in_default.py` (5), `checkoutSteps.test.ts` (+3); frontend 411 passed. Backend
+  full run 1946 passed, 9 failed, 13 collection errors: the 4 known failures, 4 av-worker/TSE ones and
+  `test_open_turn::test_the_kiosk_does_not_act_while_trend_is_speaking` (fails with HEAD `kiosk.py`
+  too, so not from this change); another session was editing `voice_gate.py` during the run.
+- Browser: the Playwright suite fails on its own fixtures (menu items without `category`; the page
+  crashes the same way on the HEAD frontend), so the two assertions updated in `test_browser.py` /
+  `test_navigation_browser.py` are unverified. A throwaway check on a scratch build confirmed Tại quán
+  lit by default, an unanswered touch checkout sending `at_table` with no label, Mang đi sending
+  `takeaway` (checkout intercepted, no order).
+- Side effect: a yes that ends in `points_applied` / `total_changed` / `voucher_dropped` has already
+  chosen dine-in, so Trend does not ask again for that guest.
+- Live: the API restarted at 11:05 (after `db71d26`) with this code; the page was built with
+  `npx vite build` at about 11:10 (previous pages in `.runtime/static-rollback-2026-12-10-dine-in/`).
+  The open kiosk screen shows it only after a reload. `npm run build` would delete the assets and then
+  fail type checks in other tests.

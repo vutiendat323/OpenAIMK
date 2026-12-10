@@ -8,6 +8,7 @@ import type { Dispatch } from 'react'
 import { Button } from '@/components/ui/button'
 import type { Action, KioskState } from '../state'
 import { voucherScanReady } from '../state'
+import { shownFulfillment } from '../checkoutSteps'
 import { money } from '../api'
 import { ProductImage } from './ProductImage'
 import { MemberOffers } from './MemberOffers'
@@ -151,7 +152,7 @@ export function Cart({
                     variant="outline"
                     className="kfc-cart-mode"
                     aria-label={t(mode === 'takeaway' ? 'Mang đi' : 'Tại quán')}
-                    aria-pressed={state.fulfillment === mode}
+                    aria-pressed={shownFulfillment(state.fulfillment) === mode}
                     aria-description={
                       mode === 'at_table' && state.tableLabel
                         ? t('Bàn') + ' ' + state.tableLabel

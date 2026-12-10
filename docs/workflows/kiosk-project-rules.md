@@ -82,6 +82,10 @@ and test counts describe their recorded runs, not current runtime state.
   of fulfillment (tại quán/mang đi) and a drink note (user, 2026-11-12), then asks about paying;
   later orders reuse the fulfillment. “chọn giúp/chọn cho mình …” authorizes choosing a fitting real
   item; advice-only/view-only stays read-only.
+- Dine-in default (owner 2026-12-10): the screen lights "Tại quán" before the guest answers. Trend
+  still asks; a yes (or a tap on Đặt đơn) with no answer places the order as `at_table`, the kiosk
+  picking the table. The host keeps `fulfillment` empty until the guest chooses, so the question stays
+  owed. Without the merchant connection nothing can pick a table, so the choice is still required.
 - `kiosk_checkout` lines name each drink in full (2026-11-13): a drink already waiting in the cart is
   replaced (new total quantity, note), other drinks stay; resends no longer order a drink twice.
   When the requested order has a pending QR, final speech is only the tool's `qr_reply`

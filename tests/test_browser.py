@@ -267,7 +267,7 @@ def test_customer_and_staff_browser_journey(tmp_path):
             dialog.get_by_role("button", name="Thêm vào giỏ (70.000đ)", exact=True).click()
             page.get_by_role("button", name="Thanh toán", exact=True).click()
             page.get_by_role("alert").get_by_text(
-                "Bạn chọn dùng tại quán hoặc mang đi trước nhé."
+                "Bạn nhập số bàn để phục vụ đúng chỗ nhé."
             ).wait_for()
             page.get_by_role("button", name="Mang đi", exact=True).click()
             page.get_by_role("button", name="Thanh toán", exact=True).click()

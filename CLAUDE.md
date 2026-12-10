@@ -33,7 +33,7 @@
 - Codex setup (2026-11-23): service rules in `trendcoffee/kiosk_agents.md` (sent as thread/start
   `developerInstructions`, `TREND_CODEX_RULES` default `developer`); `agents.enabled=false`, goals and
   sleep_tool off; the repo is forced untrusted for the kiosk app-server (its `.codex` MCP server leaked in).
-  `kiosk_agents.md` must stay under 1700 words (`tests/test_voice_checkout.py`; 1675 on 2026-12-07, 24 to spare):
+  `kiosk_agents.md` must stay under 1700 words (`tests/test_voice_checkout.py`; 1685 on 2026-12-10, 14 to spare):
   put new agent guidance in the tool descriptions in `kiosk.py` `TOOLS`, or trim the rules first.
 - Voice gate (`TREND_VOICE_GATE=gate`): `voice_gate.py` decides per 80 ms packet, `gate_session.py` drives it.
   Overlap: AV-MossFormer2 (lips), after the TSE enrolment with a 2 s voice check (pick ③, 2026-12-05, live since the API

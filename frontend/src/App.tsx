@@ -35,6 +35,8 @@ import {
   isDoneOrder,
   stepStatus,
   selectMethod,
+  fulfillmentReady,
+  shownFulfillment,
 } from './checkoutSteps'
 import type { MethodTap } from './checkoutSteps'
 import { ProgressPanel } from './components/ProgressPanel'
@@ -585,21 +587,12 @@ export default function App() {
     setError('')
     dispatch({ type: 'add', item, quantity, options })
   }
-  // No way to serve the drinks yet: say so and focus the control that is missing.
+  // Dine-in with no table (none free, or no shop to pick one): say so and focus the control.
   function fulfillmentMissing(snapshot = stateRef.current) {
-    if (snapshot.fulfillment && (snapshot.fulfillment !== 'at_table' || snapshot.tableLabel.trim()))
-      return false
-    setError(
-      snapshot.fulfillment === 'at_table'
-        ? 'Bạn nhập số bàn để phục vụ đúng chỗ nhé.'
-        : 'Bạn chọn dùng tại quán hoặc mang đi trước nhé.',
-    )
+    if (fulfillmentReady(snapshot.fulfillment, snapshot.tableLabel, merchantConnected)) return false
+    setError('Bạn nhập số bàn để phục vụ đúng chỗ nhé.')
     showView('cart')
-    requestAnimationFrame(() =>
-      document
-        .getElementById(snapshot.fulfillment === 'at_table' ? 'table-label' : 'fulfillment')
-        ?.focus(),
-    )
+    requestAnimationFrame(() => document.getElementById('table-label')?.focus())
     return true
   }
   // "Đặt lại đơn": the order's drinks still on the menu go back in the cart (owner 2026-11-28).
@@ -632,8 +625,12 @@ export default function App() {
           ),
           note: (line.note || '').trim(),
         })),
-      fulfillment: snapshot.fulfillment,
-      table_label: snapshot.fulfillment === 'at_table' ? snapshot.tableLabel.trim() : null,
+      fulfillment: shownFulfillment(snapshot.fulfillment),
+      // No label for an unanswered dine-in: the service picks the table.
+      table_label:
+        shownFulfillment(snapshot.fulfillment) === 'at_table'
+          ? snapshot.tableLabel.trim() || null
+          : null,
       order_note: snapshot.orderNote.trim(),
     }
     const signature = JSON.stringify(payload)
@@ -816,9 +813,7 @@ export default function App() {
     0,
   )
   const cartReady =
-    cartCount > 0 &&
-    Boolean(state.fulfillment) &&
-    (state.fulfillment !== 'at_table' || Boolean(state.tableLabel.trim()))
+    cartCount > 0 && fulfillmentReady(state.fulfillment, state.tableLabel, merchantConnected)
   // An earlier order still waiting for payment while the guest builds the next cart.
   const earlierUnpaid = success?.merchant && !isDoneOrder(success) ? success : null
   const dock = dockAction({ voiceActive: voice.active, cartCount, cartReady, success })

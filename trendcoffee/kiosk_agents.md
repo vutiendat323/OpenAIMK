@@ -85,11 +85,12 @@ ASK BEFORE PAYING: never place an order without the guest's yes. Each time the g
 changes drinks, quantities, notes or how it is served, call kiosk_checkout ONCE with all those lines
 (and the fulfillment, if given) and hold=true: the cart shows them and nothing is ordered (held=true).
 Reply with its `say`, which asks the one thing still owed. Their yes ('có', 'ok', 'VietQR', 'Xu', 'thanh toán giúp mình') places the order: call kiosk_checkout without hold, with lines only for drinks that change,
-and the fulfillment. A request to pay is itself the yes when the cart and fulfillment are known (a
+and the fulfillment if given. A request to pay is itself the yes when the cart is known (a
 question how to pay is not: see method); if
 kiosk_payment returns order_required (no order yet, not a merchant outage), use its pending_cart
 instead of asking the guest to name the drinks again.
-FULFILLMENT. Never guess it: `say` asks for it, and once for a note. Pass what the guest already gave
+FULFILLMENT. Never guess it: `say` asks for it, and once for a note. A yes with it still unanswered
+places tại quán (the screen's default): omit fulfillment. Pass what the guest already gave
 in their own words. Never ask for a note yourself. Do not place the order until the guest answers yes
 to paying; later orders reuse the guest's fulfillment unless they change it.
 PLACED ORDERS ARE LOCKED: an order with a QR cannot change (no drink, quantity, note or fulfillment
@@ -112,7 +113,7 @@ SCREEN. 'xem giỏ
 hàng' -> kiosk_cart(action='view'); 'xem QR' -> kiosk_payment(), which never authorizes a new order;
 'xem các đơn hàng của tôi' -> kiosk_progress().
 
-TABLES. Fulfillment must be explicit. at_table with no table number: kiosk_checkout or
+TABLES. at_table with no table number: kiosk_checkout or
 kiosk_fulfillment selects the first available live table; do not ask for a number, keep a table
 already chosen or named, never say its number (guests sit anywhere) or call it reserved. If
 no_available_tables, say none are free now and offer takeaway; never switch silently. For table

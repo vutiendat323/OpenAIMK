@@ -4,7 +4,9 @@ import {
   acceptsView,
   dockAction,
   doneOrders,
+  fulfillmentReady,
   hostStateArrived,
+  shownFulfillment,
   initialMethodTap,
   markPaid,
   stepStatus,
@@ -201,5 +203,24 @@ describe('reorderLines', () => {
     )
     expect(r.lines.map((l) => l.item.id)).toEqual(['coffee'])
     expect(r.missing).toEqual(['sold', 'gone'])
+  })
+})
+
+describe('dine-in is the default (owner 2026-12-10)', () => {
+  it('lights Tại quán until the guest says otherwise', () => {
+    expect(shownFulfillment('')).toBe('at_table')
+    expect(shownFulfillment('at_table')).toBe('at_table')
+    expect(shownFulfillment('takeaway')).toBe('takeaway')
+  })
+
+  it('lets an unanswered cart be paid when the shop picks the table', () => {
+    expect(fulfillmentReady('', '', true)).toBe(true)
+    expect(fulfillmentReady('', '', false)).toBe(false)
+    expect(fulfillmentReady('takeaway', '', false)).toBe(true)
+  })
+
+  it('still wants a table for a chosen dine-in', () => {
+    expect(fulfillmentReady('at_table', ' ', true)).toBe(false)
+    expect(fulfillmentReady('at_table', '3', false)).toBe(true)
   })
 })
