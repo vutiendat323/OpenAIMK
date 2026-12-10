@@ -29,20 +29,26 @@ CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each
 MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
 AV_MOSSFORMER2_MODEL = ".runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt"
 BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
+# Speech-level RMS (~-38 dBFS on 16-bit PCM) used only for activity/idle bookkeeping in
+# `passthrough` A/B mode; 100% of raw PCM is still forwarded unmodified to NativePeer.
+PASSTHROUGH_SPEECH_RMS = 412.5
 # Named, not __name__: run as `python -m`, this module is __main__.
 logger = logging.getLogger("trendcoffee.av_worker")
 
 
 def voice_gate_mode():
-    """`TREND_VOICE_GATE`: "fusion" (today's gate, the default) or "gate" (the kiosk voice gate).
+    """`TREND_VOICE_GATE`: "fusion" (today's gate, the default), "gate" (the kiosk voice gate),
+    or "passthrough" (A/B test mode: forwards raw post-EasyEffects PCM directly to native voice
+    without gating).
 
     Rollback is setting it back and restarting the API; any other value keeps Fusion and says so.
     """
     value = os.environ.get("TREND_VOICE_GATE", "").strip()
-    if value in ("", "fusion", "gate"):
+    if value in ("", "fusion", "gate", "passthrough"):
         return value or "fusion"
     print(
-        f"[av_worker] TREND_VOICE_GATE={value[:32]!r} is neither 'fusion' nor 'gate'; using fusion",
+        f"[av_worker] TREND_VOICE_GATE={value[:32]!r} is not one of 'fusion', 'gate', "
+        "'passthrough'; using fusion",
         file=sys.stderr,
         flush=True,
     )
@@ -81,6 +87,19 @@ def av_after_enrol():
     Default off: once enrolled, MossFormer2 serves immediately with 0 look-ahead (~250 ms vs
     ~630 ms for AV + look-ahead), while AV still handles pre-enrolment overlap."""
     return os.environ.get("TREND_AV_AFTER_ENROL", "").strip() == "1"
+
+
+def solo_fast_enabled():
+    """`TREND_GATE_SOLO_FAST`: "0" forces strict fail-closed VoiceGate even when solo;
+    default enabled ("1") uses Solo Pass-Through / Multi-Face Gate inside `gate` mode."""
+    return os.environ.get("TREND_GATE_SOLO_FAST", "").strip() != "0"
+
+
+def echo_gate_enabled():
+    """`TREND_GATE_ECHO`: "1" re-enables legacy `silenced_echo` playback gating;
+    default disabled ("0") relies on hardware/OS AEC + Realtime while keeping immediate
+    local speaker stop (`kept_barge_in`) on confirmed guest speech."""
+    return os.environ.get("TREND_GATE_ECHO", "").strip() == "1"
 
 
 def embedder_choice():
@@ -196,6 +215,13 @@ class Worker:
         return self.bot.embedding if self.bot is not None else None
 
     def load(self):
+        if self.mode == "passthrough":
+            self.diarizer = self.vad = self.embedder = self.separator = self.av_separator = None
+            logger.warning(
+                "voice gate: PASSTHROUGH A/B mode active (TREND_VOICE_GATE=passthrough); "
+                "forwarding raw PCM directly to native voice without gating"
+            )
+            return
         if av_compile():
             # Before torch is imported (inductor reads them once): the compiled kernels survive
             # reboots under .runtime/ (a cold compile is about 2 min), and four compile processes,
@@ -368,6 +394,30 @@ class Worker:
         return separator
 
     async def begin(self, message):
+        if self.mode == "passthrough":
+            await self.end()
+            self.generation = message["generation"]
+            self.track_id = message.get("track_id")
+            self.offer(
+                {
+                    "type": "fusion",
+                    "generation": self.generation,
+                    "locked": True,
+                    "verdict": "ACCEPT",
+                    "source": "passthrough",
+                    "tse_ready": False,
+                    "diagnostics": {
+                        "input_rms": 0.0,
+                        "asd_probability": None,
+                        "mouth": None,
+                        "labels": [],
+                        "echo_rejects": 0,
+                        "asd_late": 0,
+                        "asd_wait_timed_out": False,
+                    },
+                }
+            )
+            return
         if self.mode == "gate":
             await self.begin_gate(message)
             return
@@ -575,6 +625,8 @@ class Worker:
             monitor=TargetAudioMonitor(),
             tse_pool=self.tse_pool,
             av_after_enrol=av_after_enrol(),
+            solo_fast=solo_fast_enabled(),
+            echo_gate=echo_gate_enabled(),
             **embed_kwargs,
             **({"av_separator": self.av_separator, **av_kwargs} if av_kwargs else {}),
         )
@@ -590,6 +642,8 @@ class Worker:
 
     def media_missing(self, now):
         """The conditions that keep the voice session from starting (empty when ready)."""
+        if self.mode == "passthrough":
+            return [] if self.generation is not None else ["no_session"]
         if self.mode == "gate":
             return self.session.media_missing(now) if self.session else ["no_session"]
         missing = []
@@ -763,6 +817,22 @@ class Worker:
             if track is None or type(track) is int:
                 self.track_id = track
                 self.session.set_owner(track)
+        elif kind == "audio" and self.mode == "passthrough":
+            pcm = base64.b64decode(message["data"], validate=True)
+            if len(pcm) != 2560:
+                return
+            samples = memoryview(pcm).cast("h")
+            self.last_level = math.sqrt(sum(s * s for s in samples) / len(samples))
+            speech_level = self.last_level >= PASSTHROUGH_SPEECH_RMS
+            await self.offer_pcm(
+                {
+                    "type": "pcm",
+                    "generation": self.generation,
+                    "data": message["data"],
+                    "accepted": speech_level,
+                    "reason": "passthrough" if speech_level else "silenced_no_voice",
+                }
+            )
         elif kind == "audio" and self.session:
             pcm = base64.b64decode(message["data"], validate=True)
             if len(pcm) != 2560:

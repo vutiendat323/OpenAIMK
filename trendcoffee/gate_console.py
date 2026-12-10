@@ -37,6 +37,8 @@ EVIDENCE = {
     "kept_hold_limit": "asd",
     "kept_phrase_end": "asd",
     "kept_barge_in": "asd",
+    "kept_solo_fast": "asd",
+    "kept_solo_barge": "asd",
     "kept_voice": "voice",
     "kept_confirmed": "voice",
     "kept_mix_tse_failed": "voice",

@@ -123,7 +123,7 @@ class Separator:
         return mix * 0.5
 
 
-def session(faces=None, log_dir=None, owner=7):
+def session(faces=None, log_dir=None, owner=7, solo_fast=False, echo_gate=True):
     outs, decisions = [], []
 
     async def on_pcm(pcm, accepted, reason):
@@ -140,6 +140,8 @@ def session(faces=None, log_dir=None, owner=7):
         on_decision=decisions.append,
         log_dir=log_dir,
         min_speech_dbfs=None,
+        solo_fast=solo_fast,
+        echo_gate=echo_gate,
     )
     return s, outs, decisions
 
@@ -3465,3 +3467,110 @@ asyncio.run(run())
     ]
     assert report["echo_decisions"] == []
     assert report["echo_dropped"] == 0
+
+
+def test_solo_fast_session_streams_raw_ambient_without_fader_cut_and_switches_strict_when_other_near():
+    report = _run(
+        """
+class SceneFaces(Faces):
+    def __init__(self, asd=0.9, tracks=None):
+        super().__init__(asd=asd)
+        self.tracks = tracks or [{'track_id': 7, 'distance_m': 0.6}]
+
+    def tracks_at(self, t):
+        return list(self.tracks)
+
+
+class ThresholdVad(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v <= 50:
+            self.last_probability = 0.01
+            return False
+        self.last_probability = 0.95
+        return True
+
+
+async def run():
+    # Solo guest + distant seated guest at 2.5 m (> OTHER_NEAR_M 1.5 m) stays in solo_fast:
+    # ambient packet keeps raw audio untouched (EdgeFader must NOT zero it after speech!),
+    # and speech opens immediately at 0 ms hold.
+    faces = SceneFaces(
+        asd=0.85,
+        tracks=[{'track_id': 7, 'distance_m': 0.6}, {'track_id': 9, 'distance_m': 2.5}],
+    )
+    s, outs, decs = session(faces=faces, solo_fast=True)
+    s.vad = ThresholdVad()
+    await s.start()
+    s.push_audio(packet(30))  # ambient before speech
+    s.push_audio(packet(2000))  # solo speech -> kept_solo_fast immediately
+    s.push_audio(packet(30))  # ambient right after speech -> raw PCM untouched (no fade-to-zero!)
+    await until(lambda: len(outs) >= 3)
+    # Close the solo phrase cleanly (PHRASE_GAP_PACKETS = 10 quiet packets total).
+    for _ in range(9):
+        s.push_audio(packet(30))
+    await until(lambda: len(outs) >= 12)
+    # Now a second person steps within 1.2 m (<= OTHER_NEAR_M) with low guest ASD -> strict hold!
+    faces.tracks = [{'track_id': 7, 'distance_m': 0.6}, {'track_id': 3, 'distance_m': 1.2}]
+    faces.asd = 0.45
+    s.push_audio(packet(2000))
+    await until(lambda: s._inbox.empty())
+    held_len = len(s.gate._held)
+    await s.close()
+    report({
+        'outs': [
+            (int(np.frombuffer(p, dtype='<i2')[-1]), a, r)
+            for p, a, r in outs[:3]
+        ],
+        'decisions': [(d['reason'], d['others_near']) for d in decs],
+        'held_len': held_len,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["outs"] == [
+        [30, False, "silenced_no_voice"],
+        [2000, True, "kept_solo_fast"],
+        [30, False, "silenced_no_voice"],
+    ]
+    assert report["decisions"] == [["kept_solo_fast", False]]
+    assert report["held_len"] == 1
+
+
+def test_echo_gate_disabled_skips_playback_tail_and_never_emits_silenced_echo():
+    report = _run(
+        """
+class SoloFaces(Faces):
+    def tracks_at(self, t):
+        return [{'track_id': 7, 'distance_m': 0.6}]
+
+
+async def run():
+    faces = SoloFaces(asd=0.03)
+    s, outs, decs = session(faces=faces, solo_fast=True, echo_gate=False)
+    await s.start()
+    s.playback(True)
+    playing_on = s.playing
+    s.playback(False)
+    playing_after_off = s.playing
+    s.playback(True)
+    for _ in range(5):
+        s.push_audio(packet(2000))
+    await until(lambda: len(outs) >= 5)
+    faces.asd = 0.90
+    s.push_audio(packet(2000))
+    await until(lambda: len(outs) >= 6)
+    await s.close()
+    report({
+        'playing_on': playing_on,
+        'playing_after_off': playing_after_off,
+        'outs': [(a, r) for _, a, r in outs[:6]],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["playing_on"] is True
+    assert report["playing_after_off"] is False
+    assert report["outs"] == [[True, "kept_solo_barge"]] * 5 + [[True, "kept_barge_in"]]

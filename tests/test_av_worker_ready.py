@@ -172,6 +172,8 @@ def test_voice_gate_mode_defaults_to_fusion_and_rejects_unknown_values(monkeypat
     assert worker_module.voice_gate_mode() == "fusion"
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     assert worker_module.voice_gate_mode() == "gate"
+    monkeypatch.setenv("TREND_VOICE_GATE", "passthrough")
+    assert worker_module.voice_gate_mode() == "passthrough"
     monkeypatch.setenv("TREND_VOICE_GATE", "fusion")
     assert worker_module.voice_gate_mode() == "fusion"
     assert capsys.readouterr().err == ""
@@ -543,3 +545,75 @@ def test_fusion_process_sends_owner_only_during_a_session():
         assert sent == []
 
     asyncio.run(run())
+
+
+def test_passthrough_mode_skips_models_and_forwards_unmodified_pcm(monkeypatch):
+    import base64
+    import struct
+
+    worker_module = _worker_module()
+    monkeypatch.setenv("TREND_VOICE_GATE", "passthrough")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.diarizer is None
+    assert worker.vad is None
+    assert worker.embedder is None
+    assert worker.separator is None
+    assert worker.av_separator is None
+
+    async def run():
+        await worker.begin({"type": "begin", "generation": 1, "session_id": "s1", "track_id": 7})
+        assert worker.media_ready() is True
+        fusion_event = worker.output.get_nowait()
+        assert fusion_event["type"] == "fusion"
+        assert fusion_event["locked"] is True
+        assert fusion_event["source"] == "passthrough"
+
+        quiet_pcm = struct.pack("<1280h", *([20] * 1280))
+        speech_pcm = struct.pack("<1280h", *([2000] * 1280))
+        await worker.command(
+            {
+                "type": "audio",
+                "generation": 1,
+                "data": base64.b64encode(quiet_pcm).decode("ascii"),
+            }
+        )
+        await worker.command(
+            {
+                "type": "audio",
+                "generation": 1,
+                "data": base64.b64encode(speech_pcm).decode("ascii"),
+            }
+        )
+        quiet_out = worker.output.get_nowait()
+        speech_out = worker.output.get_nowait()
+        assert quiet_out["type"] == "pcm"
+        assert base64.b64decode(quiet_out["data"]) == quiet_pcm
+        assert quiet_out["accepted"] is False
+        assert quiet_out["reason"] == "silenced_no_voice"
+        assert speech_out["type"] == "pcm"
+        assert base64.b64decode(speech_out["data"]) == speech_pcm
+        assert speech_out["accepted"] is True
+        assert speech_out["reason"] == "passthrough"
+
+    asyncio.run(run())
+
+
+def test_solo_fast_enabled_defaults_true_and_respects_zero_rollback(monkeypatch):
+    worker_module = _worker_module()
+    monkeypatch.delenv("TREND_GATE_SOLO_FAST", raising=False)
+    assert worker_module.solo_fast_enabled() is True
+    monkeypatch.setenv("TREND_GATE_SOLO_FAST", "1")
+    assert worker_module.solo_fast_enabled() is True
+    monkeypatch.setenv("TREND_GATE_SOLO_FAST", "0")
+    assert worker_module.solo_fast_enabled() is False
+
+
+def test_echo_gate_enabled_defaults_false_and_respects_one_rollback(monkeypatch):
+    worker_module = _worker_module()
+    monkeypatch.delenv("TREND_GATE_ECHO", raising=False)
+    assert worker_module.echo_gate_enabled() is False
+    monkeypatch.setenv("TREND_GATE_ECHO", "0")
+    assert worker_module.echo_gate_enabled() is False
+    monkeypatch.setenv("TREND_GATE_ECHO", "1")
+    assert worker_module.echo_gate_enabled() is True

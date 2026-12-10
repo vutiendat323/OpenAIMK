@@ -63,3 +63,7 @@ class EdgeFader:
             out = pcm
         self._last_t, self._last_voice = t, voice
         return out
+
+    def passthrough(self, t: float) -> None:
+        """Record an un-gated continuous packet so a following silence fades out smoothly."""
+        self._last_t, self._last_voice = t, True

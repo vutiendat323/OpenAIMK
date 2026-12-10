@@ -79,6 +79,9 @@ HISTORY_PACKETS = 64  # raw microphone audio kept for TSE context (≈5 s)
 CAPTURE_ENV = "TREND_VOICE_GATE_CAPTURE"
 CAPTURE_MAX_SESSIONS = 12  # sessions one worker process records; also the capture files kept
 NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
+# Another live face within this distance holds strict multi-face gating instead of `solo_fast`
+# pass-through, while ignoring distant seated guests in the background (> 1.5 m).
+OTHER_NEAR_M = 1.5
 SYNC_WINDOW_S = 1.52  # the lip-sync window Vision scores (19 packets)
 SYNC_FRESH_S = 0.6  # a lip-sync result may end this long before the packet it is used for
 SYNC_MIN_SPEECH = 0.7  # speech share of its window below which a confidence is not a score
@@ -144,6 +147,8 @@ class GateSession:
         crops: LipCrops | None = None,
         min_speech_dbfs: float | None = ENROL_MIN_DBFS,
         av_after_enrol: bool = False,
+        solo_fast: bool = False,
+        echo_gate: bool = True,
         thresholds: Thresholds | None = None,
         min_score_packets: int = MIN_SCORE_PACKETS,
         embed_every_packets: int = EMBED_EVERY_PACKETS,
@@ -172,10 +177,18 @@ class GateSession:
         self.on_pcm = on_pcm
         self.on_decision = on_decision
         self.log_dir = log_dir
+        self.echo_gate = echo_gate
         self.gate = (
-            VoiceGate(thresholds=thresholds, av_after_enrol=av_after_enrol)
+            VoiceGate(
+                thresholds=thresholds,
+                av_after_enrol=av_after_enrol,
+                solo_fast=solo_fast,
+                echo_gate=echo_gate,
+            )
             if thresholds is not None
-            else VoiceGate(av_after_enrol=av_after_enrol)
+            else VoiceGate(
+                av_after_enrol=av_after_enrol, solo_fast=solo_fast, echo_gate=echo_gate
+            )
         )
         self.dropped = 0  # silent packets dropped to pay back released packets' delay
         self._fader = EdgeFader()  # smooths the forwarded audio where the gate opens and closes
@@ -314,7 +327,7 @@ class GateSession:
         return self._playing or time.monotonic() <= self._playing_until
 
     def playback(self, playing: bool) -> None:
-        if not playing and self._playing:
+        if not playing and self._playing and self.echo_gate:
             self._playing_until = time.monotonic() + PLAYBACK_TAIL_S
         self._playing = playing
 
@@ -391,7 +404,7 @@ class GateSession:
                 self.faces, span.start, span.end, timeout=ASD_WAIT_S, track_id=owner
             )
             owner = self.gate.owner
-        guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
+        guest_asd, guest_visible, others_talking, others_near = self._face_signals(owner, span)
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         gate_speech = speech
         if (
@@ -479,7 +492,7 @@ class GateSession:
             voice_played=voice_played,
             loud_onset=(
                 not gate_speech
-                and not playing
+                and (not playing or not self.echo_gate)
                 and not others_talking
                 and rms >= LOUD_ONSET_DBFS
             ),
@@ -499,6 +512,7 @@ class GateSession:
                     or (probability >= th.lead_vad and rms >= ONSET_SPEECH_DBFS)
                 )
             ),
+            others_near=others_near,
         )
         self._record(signals)
         self._history.append(pcm)
@@ -534,7 +548,9 @@ class GateSession:
         for request in self.gate.take_tse_requests():
             self._request_tse(request)
 
-    def _face_signals(self, owner: int | None, span: Any) -> tuple[float | None, bool, bool]:
+    def _face_signals(
+        self, owner: int | None, span: Any
+    ) -> tuple[float | None, bool, bool, bool]:
         from audio.domain.evidence import VISION_WINDOW_SECS
 
         now = time.time()
@@ -548,16 +564,21 @@ class GateSession:
         fresh = self.faces.fresh(now)
         guest_visible = owner is not None and fresh and self.faces.present(owner, t0, t1)
         others_talking = False
+        others_near = False
         if fresh:
             for track in self.faces.tracks_at(span.start):
                 other = track.get("track_id")
                 if other is None or other == owner:
                     continue
+                dist = track.get("distance_m")
+                if dist is None or dist <= OTHER_NEAR_M:
+                    others_near = True
                 mouth = self.faces.mouth(other, t0, t1)
                 if mouth is not None and mouth >= MOUTH_ACTIVE:
                     others_talking = True
-                    break
-        return guest_asd, bool(guest_visible), others_talking
+                    if others_near:
+                        break
+        return guest_asd, bool(guest_visible), others_talking, others_near
 
     def _trace_onset(self, speech: bool, probability: float, rms: float) -> dict | None:
         """The packets just before a run's first speech packet (VAD probability and level).
@@ -1064,7 +1085,11 @@ class GateSession:
             if out.forward:
                 # The packet's microphone audio is the source of a fade-out tail (gate_fade).
                 original = pending.signals.pcm if pending is not None else None
-                pcm = self._fader.shape(out.t, out.pcm, out.accepted, original)
+                if not out.accepted and any(out.pcm):
+                    pcm = out.pcm
+                    self._fader.passthrough(out.t)
+                else:
+                    pcm = self._fader.shape(out.t, out.pcm, out.accepted, original)
                 await self.on_pcm(pcm, out.accepted, out.reason)
                 try:
                     self.console.forwarded(pcm, out.accepted)
@@ -1086,6 +1111,7 @@ class GateSession:
             "guest_asd": _round(s.guest_asd),
             "guest_visible": s.guest_visible,
             "others_talking": s.others_talking,
+            "others_near": s.others_near,
             "playing": s.playing,
             "guest_voice": _round(s.guest_voice),
             "bot_voice": _round(s.bot_voice),

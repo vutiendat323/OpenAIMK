@@ -161,6 +161,26 @@ BARGE_RAMP_MIN_STEP = 0.05
 # cleanly into high ASD (live gate-090838-18 @96..99: 0.227 -> 0.149 -> 0.297 -> 0.812).
 BARGE_RAMP_WOBBLE_MIN_ASD = 0.20
 BARGE_RAMP_WOBBLE_DIP = 0.10
+# Sharp 3-packet barge-in surge from low lagged ASD directly into an unmistakable peak
+# (live gate-130455-100 @178..181 "Dừng lại giùm tôi": 0.090 -> 0.078 -> 0.409 -> 0.976):
+# rescues packet 0 only when packet 2 clears `BARGE_SURGE_MID_ASD` (0.35) and the opening
+# packet hits `BARGE_SURGE_PEAK_ASD` (0.90), keeping low-peak echo `[0.10, 0.11, 0.55, 0.85]` out.
+BARGE_SURGE_MID_ASD = 0.35
+BARGE_SURGE_PEAK_ASD = 0.90
+BARGE_SURGE_MIN_JUMP = 0.20
+# Solo Pass-Through / Multi-Face Gate (`solo_fast=True`):
+# - Mute an off-camera bystander after 6 consecutive speech packets (480 ms) of hard-silent guest
+#   face (`<= asd_hard_reject`) without a voice match.
+# - Mute sustained speaker echo while Trend plays after 2 lagged speech packets (160 ms) of
+#   hard-silent guest face (`<= asd_hard_reject`).
+# - Hold strict multi-face gating for 19 packets (~1.52 s) after a nearby/talking 2nd face leaves.
+SOLO_FAST_SILENT_MUTE_PACKETS = 6
+SOLO_FAST_PLAY_ECHO_PACKETS = 2
+MULTI_FACE_HOLD_PACKETS = 19
+_BARGE_CONFIRM_REASONS = frozenset({"kept_asd", "kept_confirmed", "kept_voice"})
+_BARGE_UPGRADE_REASONS = frozenset(
+    {"kept_asd", "kept_confirmed", "kept_voice", "kept_lead_in", "kept_phrase_end"}
+)
 # Max Light-ASD quantization jitter across one consecutive playing=True packet pair inside a
 # play-end ramp (live gate-090838-18 @157..160: 0.485 -> 0.478 -> 0.582 -> 0.887).
 PLAY_END_RAMP_JITTER = 0.02
@@ -271,6 +291,9 @@ class Signals:
     # `_barge_lead` (at most `LEAD_IN_PACKETS` = 160 ms) and leaves as `kept_barge_in` ONLY when
     # a confirmed barge-in follows immediately; otherwise drops silently as `silenced_no_voice`.
     barge_lead: bool = False
+    # Another live face stands near the kiosk (within `OTHER_NEAR_M`, even while not yet moving
+    # their mouth): holds strict fail-closed gating instead of `solo_fast` pass-through.
+    others_near: bool = False
 
 
 @dataclass(frozen=True)
@@ -310,10 +333,17 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 class VoiceGate:
     def __init__(
-        self, thresholds: Thresholds = DEFAULT_THRESHOLDS, *, av_after_enrol: bool = False
+        self,
+        thresholds: Thresholds = DEFAULT_THRESHOLDS,
+        *,
+        av_after_enrol: bool = False,
+        solo_fast: bool = False,
+        echo_gate: bool = True,
     ) -> None:
         self.thresholds = thresholds
         self.av_after_enrol = av_after_enrol
+        self.solo_fast = solo_fast
+        self.echo_gate = echo_gate
         self.owner: int | None = None
         self.voiceprint_ready = False
         self.tse_ready = False
@@ -346,6 +376,10 @@ class VoiceGate:
         self._barge_lead_onset: float | None = None  # t of the playing speech packet after them
         self._barge_lead_budget: int = LEAD_IN_PACKETS
         self._after_play = 0  # cooldown packets after `playing=True` for post-playback echo tails
+        self._solo_silent_run = 0
+        self._solo_muted = False
+        self._solo_play_silent = 0
+        self._multi_cooldown = 0
 
     @property
     def turn_open(self) -> bool:
@@ -370,6 +404,10 @@ class VoiceGate:
         self._ramp.clear()
         self._play_prev_asd = None
         self._after_play = 0
+        self._solo_silent_run = 0
+        self._solo_muted = False
+        self._solo_play_silent = 0
+        self._multi_cooldown = 0
 
     def set_owner(self, owner: int | None) -> list[Out]:
         if owner == self.owner:
@@ -390,6 +428,10 @@ class VoiceGate:
             self._silence(outs, held, "silenced_owner_changed")
         self._held.clear()
         self._play_prev_asd = None
+        self._solo_silent_run = 0
+        self._solo_muted = False
+        self._solo_play_silent = 0
+        self._multi_cooldown = 0
         self._end_state()
         self.owner = owner
         return outs
@@ -401,13 +443,38 @@ class VoiceGate:
     def step(self, s: Signals) -> list[Out]:
         outs: list[Out] = []
         self._step_t = s.t
-        if s.playing:
+        real_playing = s.playing
+        if self.echo_gate and s.playing:
             self._after_play = PLAYBACK_COOLDOWN_PACKETS
         elif self._after_play > 0:
             self._after_play -= 1
+        if s.others_talking or s.others_near:
+            self._multi_cooldown = MULTI_FACE_HOLD_PACKETS
+        elif self._multi_cooldown > 0:
+            self._multi_cooldown -= 1
+        if not s.playing or (
+            s.guest_asd is not None and s.guest_asd > self.thresholds.asd_hard_reject
+        ):
+            self._solo_play_silent = 0
         try:
-            self._decide(outs, s)
+            if not self.echo_gate and not (self.owner is not None and self._can_solo_fast(s)):
+                self._decide(
+                    outs, replace(s, playing=False, barge_onset=False, barge_lead=False)
+                )
+            else:
+                self._decide(outs, s)
             self._give_up_waiting(outs)
+            if not self.echo_gate and real_playing and outs:
+                confirmed_barge = self._high_asd(s) or any(
+                    o.accepted and o.reason in _BARGE_CONFIRM_REASONS for o in outs
+                )
+                if confirmed_barge:
+                    outs[:] = [
+                        Out(o.t, o.pcm, True, "kept_barge_in", o.late, o.forward)
+                        if o.accepted and o.reason in _BARGE_UPGRADE_REASONS
+                        else o
+                        for o in outs
+                    ]
         finally:
             self._step_t = None
         for e in self._queue:  # a packet after a closed stretch: one of its look-ahead packets
@@ -416,9 +483,115 @@ class VoiceGate:
         self._debt = max(0, self._debt - 1)  # the native input played one packet meanwhile
         return outs
 
+    def _can_solo_fast(self, s: Signals) -> bool:
+        return (
+            self.solo_fast
+            and self.owner is not None
+            and s.guest_visible
+            and not s.others_talking
+            and not s.others_near
+            and self._multi_cooldown == 0
+            and not self._held
+            and not self._ramp
+            and not self._lead_in
+            and not self._barge_lead
+            and self._open is None
+            and not self._queue
+        )
+
+    def _decide_solo_fast(self, outs: list[Out], s: Signals) -> None:
+        """Solo Pass-Through mode: zero-hold continuous audio while only the guest is visible,
+        keeping local barge-in stop on high ASD, muting sustained hard-silent echo during playback,
+        and muting off-camera speakers via prolonged hard-silent face or CAM++ voice_reject."""
+        if not s.speech:
+            self._solo_silent_run = 0
+            self._solo_muted = False
+            self._play_prev_asd = None
+            if self._confirmed:
+                self._gap += 1
+                if self._gap >= PHRASE_GAP_PACKETS or (s.playing and self.echo_gate):
+                    self._end_state()
+            self._kept_last = False
+            self._send(outs, Out(s.t, s.pcm, False, "silenced_no_voice"))
+            return
+        self._gap = 0
+        if not self._confirmed:
+            self._known = self.voiceprint_ready
+        if s.playing:
+            dip = (self._barge_open or self._confirmed) and self._open_lips_dip(s)
+            goes_on = (self._barge_open or self._confirmed) and (self._open_lips(s) or dip)
+            if goes_on or self._high_asd(s):
+                self._barge_open = True
+                self._confirmed = True
+                self._barge_dip = 1 if (dip and not self._high_asd(s)) else 0
+                self._play_prev_asd = s.guest_asd
+                self._solo_play_silent = 0
+                self._solo_silent_run = 0
+                self._solo_muted = False
+                self._accept(outs, s, "kept_barge_in")
+                return
+            if self.echo_gate:
+                if self._is_bot_echo(s):
+                    self._play_prev_asd = s.guest_asd
+                    self._silence(outs, s, "silenced_echo")
+                    return
+                if s.guest_asd is not None and s.guest_asd <= self.thresholds.asd_hard_reject:
+                    self._solo_play_silent += 1
+                    if self._solo_play_silent > SOLO_FAST_PLAY_ECHO_PACKETS:
+                        self._play_prev_asd = s.guest_asd
+                        self._silence(outs, s, "silenced_echo")
+                        return
+            self._play_prev_asd = s.guest_asd
+            self._accept(outs, s, "kept_solo_barge")
+            return
+        self._barge_open = False
+        self._barge_dip = 0
+        self._play_prev_asd = None
+        stale_solo = self._high_asd(s) and not s.voice_fresh
+        rejects_here = (
+            self._rejects(s)
+            and not self._stale_silent_face(s)
+            and not self._reject_off_lips(s)
+            and not self._lip_sync_confirmed(s)
+            and not stale_solo
+            and not self._unreliable_solo_reject(s)
+        )
+        if rejects_here:
+            self._solo_muted = True
+            self._end_state()
+            self._silence(outs, s, "silenced_other_voice")
+            return
+        matches = self._matches(s)
+        hard_silent = (
+            s.guest_asd is not None
+            and s.guest_asd <= self.thresholds.asd_hard_reject
+            and not matches
+        )
+        if hard_silent:
+            self._solo_silent_run += 1
+            if self._solo_silent_run >= SOLO_FAST_SILENT_MUTE_PACKETS or self._solo_muted:
+                self._solo_muted = True
+                self._end_state()
+                self._silence(outs, s, "silenced_guest_silent")
+                return
+        else:
+            self._solo_silent_run = 0
+            if (
+                s.guest_asd is not None and s.guest_asd > self.thresholds.asd_reject
+            ) or matches:
+                self._solo_muted = False
+        if self._solo_muted:
+            self._silence(outs, s, "silenced_guest_silent")
+            return
+        self._confirmed = True
+        self._accept(outs, s, "kept_solo_fast")
+
     def _decide(self, outs: list[Out], s: Signals) -> None:
         if self.owner is None:
             self._silence(outs, s, "silenced_no_guest")
+            return
+        if self._can_solo_fast(s):
+            self._decide_solo_fast(outs, s)
             return
         if not s.speech:
             self._release_ramp(outs, accepted=False)  # a pause: no barge-in followed
@@ -496,7 +669,7 @@ class VoiceGate:
                 # Up to `ASD_LAG_PACKETS` (or `BARGE_RAMP_MAX_PACKETS` when strictly rising) heard
                 # words right before the lips' first high score over Trend are Light-ASD's ramp-up,
                 # kept as with a voiceprint (`_barge_in_passes`).
-                self._release_ramp(outs, accepted=True)
+                self._release_ramp(outs, accepted=True, peak_asd=s.guest_asd)
                 self._accept(outs, s, "kept_barge_in")
                 self._barge_open = True
                 self._barge_dip = 1 if (dip and not self._high_asd(s)) else 0
@@ -507,7 +680,10 @@ class VoiceGate:
                 limit = (
                     BARGE_RAMP_MAX_PACKETS
                     if len(self._ramp) == BARGE_RAMP_MAX_PACKETS
-                    and self._ramp_is_strictly_rising(list(self._ramp))
+                    and (
+                        self._ramp_is_strictly_rising(list(self._ramp))
+                        or self._ramp_has_surge(list(self._ramp))
+                    )
                     else ASD_LAG_PACKETS
                 )
                 while len(self._ramp) > limit:
@@ -769,7 +945,11 @@ class VoiceGate:
             and (
                 (
                     s.others_talking
-                    and (self._high_asd(s) or (self._known and not (matches or rejects)))
+                    and (
+                        self._high_asd(s)
+                        or self._overlap_lips_tse(s)
+                        or (self._known and not (matches or rejects))
+                    )
                 )
                 or (rejects and s.voice_fresh and self._high_asd(s) and self.tse_ready)
             )
@@ -881,7 +1061,7 @@ class VoiceGate:
             and not stale_solo
             and not self._unreliable_solo_reject(s)
         )
-        if s.others_talking and self._high_asd(s):
+        if s.others_talking and (self._high_asd(s) or self._overlap_lips_tse(s)):
             self._overlap(outs, s)
         elif rejects_here and s.voice_fresh and self._high_asd(s) and self.tse_ready:
             self._overlap(outs, s)
@@ -1115,6 +1295,16 @@ class VoiceGate:
     def _high_asd(self, s: Signals) -> bool:
         return s.guest_asd is not None and s.guest_asd >= self.thresholds.asd_accept
 
+    def _overlap_lips_tse(self, s: Signals) -> bool:
+        """True when TSE is enrolled and the guest's lips are clearly active (`>= asd_lips`),
+        routing simultaneous overlap to MossFormer2 instead of letting a raw-mix CAM++ reject
+        drop mid-utterance words before separation (live gate-150238-236 15:03:58)."""
+        return (
+            self.tse_ready
+            and s.guest_asd is not None
+            and s.guest_asd >= self.thresholds.asd_lips
+        )
+
     def _matches(self, s: Signals) -> bool:
         """With a voiceprint: the voice heard is the guest's (a carried score counts here)."""
         threshold = (
@@ -1335,6 +1525,25 @@ class VoiceGate:
             seq[-3].guest_asd, seq[-2].guest_asd, seq[-1].guest_asd
         )
 
+    def _barge_surge_ok(self, b: float | None, c: float | None) -> bool:
+        return (
+            b is not None
+            and b <= self.thresholds.asd_reject
+            and c is not None
+            and c >= BARGE_SURGE_MID_ASD
+            and c >= b + BARGE_SURGE_MIN_JUMP
+        )
+
+    def _ramp_has_surge(self, seq: Sequence[Signals]) -> bool:
+        """True when the 3rd packet of a 3-packet playing ramp surges from a silent-face score
+        above `BARGE_SURGE_MID_ASD`, allowing a tentative 240 ms hold that releases packet 0 only
+        if the next packet hits `BARGE_SURGE_PEAK_ASD`."""
+        if len(seq) < BARGE_RAMP_MAX_PACKETS:
+            return False
+        return not self._is_bot_echo(seq[-3]) and self._barge_surge_ok(
+            seq[-2].guest_asd, seq[-1].guest_asd
+        )
+
     def _hold_limit(self, outs: list[Out]) -> None:
         """`HOLD_MAX_PACKETS` count from the first held packet with evidence; before any, the onset
         waits as the old core did (controller ruling 2026-11-16: no case worse than before), the
@@ -1390,8 +1599,16 @@ class VoiceGate:
             and not self._paused(future[0])
             and future[1].playing
             and not self._paused(future[1])
-            and self._barge_ramp_triple_ok(
-                h.guest_asd, future[0].guest_asd, future[1].guest_asd, allow_active_lips=True
+            and (
+                self._barge_ramp_triple_ok(
+                    h.guest_asd, future[0].guest_asd, future[1].guest_asd, allow_active_lips=True
+                )
+                or (
+                    not self._is_bot_echo(h)
+                    and self._barge_surge_ok(future[0].guest_asd, future[1].guest_asd)
+                    and future[2].guest_asd is not None
+                    and future[2].guest_asd >= BARGE_SURGE_PEAK_ASD
+                )
             )
         ):
             return True
@@ -1528,10 +1745,11 @@ class VoiceGate:
             if m.speech and m.voice_fresh and m.voice_from is not None and self._matches(m)
         ]
         prev_play_accepted = False
-        first_high = next(
-            (i for i, h in enumerate(held) if h.speech and self._high_asd(h)), len(held)
+        speech_before_high = next(
+            (idx for idx, h in enumerate(x for x in held if x.speech) if self._high_asd(h)),
+            LEAD_IN_PACKETS,
         )
-        self._barge_lead_budget = max(0, LEAD_IN_PACKETS - first_high)
+        self._barge_lead_budget = max(0, LEAD_IN_PACKETS - speech_before_high)
         try:
             for i, h in enumerate(held):
                 if not h.speech:  # a pause held inside the phrase
@@ -1613,9 +1831,21 @@ class VoiceGate:
         self._barge_open = False
         self._barge_dip = 0
 
-    def _release_ramp(self, outs: list[Out], *, accepted: bool) -> None:
+    def _release_ramp(
+        self, outs: list[Out], *, accepted: bool, peak_asd: float | None = None
+    ) -> None:
         """The waiting ASD ramp (`_ramp`) leaves in order, as the barge-in's first words or as
         Trend's echo."""
+        if (
+            accepted
+            and len(self._ramp) == BARGE_RAMP_MAX_PACKETS
+            and not self._ramp_is_strictly_rising(list(self._ramp))
+            and (peak_asd is None or peak_asd < BARGE_SURGE_PEAK_ASD)
+        ):
+            old = self._ramp.popleft()
+            self._play_prev_asd = old.guest_asd
+            self._barge_lead_budget = 0
+            self._silence(outs, old, "silenced_echo")
         self._barge_lead_budget = max(0, LEAD_IN_PACKETS - len(self._ramp)) if accepted else 0
         try:
             while self._ramp:
