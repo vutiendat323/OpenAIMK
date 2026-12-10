@@ -87,6 +87,10 @@ ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS,
 # Strictly above the measured kiosk room-noise floor (max -35.3 dBFS across 151 pre-onset
 # silence packets): loud unvoiced Vietnamese word starts Silero scores < lead_vad (0.03).
 LOUD_ONSET_DBFS = -34.0
+# Strictly above measured AEC speaker echo (-33..-42 dBFS in gate-112320-72 / gate-112735-75):
+# passive 160 ms pre-roll catches double-talk word starts whose Silero VAD drops to 0.001
+# under AEC+DFN3 (live 11:29:30.059: -28.2 dBFS, 11:23:41.017: -26.4 dBFS).
+BARGE_LEAD_DBFS = -30.0
 ONSET_NEAR_DB = 10.0  # a pre-onset packet this close to the onset's level sounds like the word
 # Split-role VAD thresholds (2026-12-08): exclude quiet Silero hangover tails from TitaNet's 1 s
 # window (`_voice_scores`), and keep audible mid-turn syllables when Silero dips below 0.5 while
@@ -484,6 +488,16 @@ class GateSession:
                 and gate_speech
                 and playing
                 and rms >= LOUD_ONSET_DBFS
+            ),
+            barge_lead=(
+                not gate_speech
+                and playing
+                and guest_visible
+                and not others_talking
+                and (
+                    rms >= BARGE_LEAD_DBFS
+                    or (probability >= th.lead_vad and rms >= ONSET_SPEECH_DBFS)
+                )
             ),
         )
         self._record(signals)

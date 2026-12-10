@@ -2653,32 +2653,43 @@ class AttenuatedBargeInVad(Vad):
 
 
 async def run():
+    # Echo (low ASD) and non-speech impulse without a following barge-in stay silent.
+    faces_neg = Faces(asd=0.1)
+    sn, outsn, _ = session(faces=faces_neg)
+    sn.vad = AttenuatedBargeInVad()
+    sn.playback(True)
+    await sn.start()
+    sn.push_audio(packet(2500))  # low-ASD echo (-22 dBFS, vad=0.06)
+    await asyncio.sleep(0.05)
+    faces_neg.asd = 0.95
+    sn.push_audio(packet(2600))  # high-ASD impulse (-22 dBFS, vad=0.002)
+    sn.push_audio(packet(0))  # silence: neither enters a barge-in
+    await until(lambda: len(outsn) >= 1 and sn._inbox.empty() and not sn._pending)
+    await sn.close()
+
+    # High-ASD attenuated barge-in onset passes immediately as kept_barge_in.
     faces = Faces(asd=0.95)
     s, outs, _ = session(faces=faces)
     s.vad = AttenuatedBargeInVad()
     s.playback(True)
     await s.start()
-    # Echo (low ASD) + non-speech impulse must stay silence; high-ASD barge-in onset passes.
-    faces.asd = 0.1
-    s.push_audio(packet(2500))
-    await asyncio.sleep(0.05)
-    faces.asd = 0.95
-    s.push_audio(packet(2600))
     s.push_audio(packet(2500))
     s.push_audio(packet(2500))
     s.push_audio(packet(3000))
-    await until(lambda: len(outs) >= 5)
+    await until(lambda: len(outs) >= 3)
     await s.close()
     report({
-        'outs': [(a, r) for _, a, r in outs[:5]],
+        'neg_accepted': any(a for _, a, _ in outsn),
+        'neg_dropped': sn.dropped,
+        'outs': [(a, r) for _, a, r in outs[:3]],
     })
 
 asyncio.run(run())
 """
     )
+    assert report["neg_accepted"] is False
+    assert report["neg_dropped"] == 0
     assert report["outs"] == [
-        [False, "silenced_no_voice"],
-        [False, "silenced_no_voice"],
         [True, "kept_barge_in"],
         [True, "kept_barge_in"],
         [True, "kept_barge_in"],
@@ -3281,14 +3292,16 @@ async def run():
     await until(lambda: len(outs) >= 3)
     await s.close()
 
-    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued.
+    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued (buffers passively in
+    # _barge_lead and drops silently once quiet audio follows with no barge-in).
     faces_low = Faces(asd=0.55)
     s_low, outs_low, _ = session(faces=faces_low)
     s_low.vad = MidDipVad()
     s_low.playback(True)
     await s_low.start()
     s_low.push_audio(packet(2500))
-    await until(lambda: len(outs_low) >= 1)
+    s_low.push_audio(packet(100))
+    await until(lambda: len(outs_low) >= 1 and s_low._inbox.empty() and not s_low._pending)
     await s_low.close()
 
     # Safety 2: vad=0.026 with quiet RMS (packet 100) over asd=0.90 is NOT rescued.
@@ -3317,3 +3330,138 @@ asyncio.run(run())
     ]
     assert report["low_asd"] == [[False, "silenced_no_voice"]]
     assert report["quiet"] == [[False, "silenced_no_voice"]]
+
+
+def test_barge_lead_recovers_word_start_for_live_112701_and_112930_without_echo_leak():
+    # Live gate-112320-72 @566..568 (11:27:01 "Dừng lại giúp tôi" -> "lại giúp tôi"):
+    # pre[0] (-18.3 dBFS, vad=0.262) & pre[1] (-35.6 dBFS, vad=0.085) arrive while playing=True
+    # before Light-ASD climbs (0.15 -> 0.35 -> 0.896).
+    # Live gate-112735-75 @242..244 (11:29:30 "Tạm dừng lại"):
+    # pre[0..1] (-28.0 dBFS, vad=0.001) arrive while playing=True before asd=0.859 / vad=0.200.
+    # Both must leave in microphone order as kept_barge_in (pre- and post-voiceprint), while
+    # unconfirmed echo (-18.3 dBFS / vad=0.262 or -28.0 dBFS / vad=0.001) never leaks and
+    # AEC-level echo (-33.9 dBFS / vad=0.001 < BARGE_LEAD_DBFS -30) is not even buffered.
+    report = _run(
+        """
+class LiveBargePreRollVad(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v == 4000:  # ~-18.3 dBFS, Silero 0.262 (11:27:01 pre[0])
+            self.last_probability = 0.262
+            return False
+        if v == 540:  # ~-35.6 dBFS, Silero 0.085 (11:27:01 pre[1])
+            self.last_probability = 0.085
+            return False
+        if v == 1300:  # ~-28.0 dBFS, Silero 0.001 (11:29:30 pre[0..1])
+            self.last_probability = 0.001
+            return False
+        if v == 660:  # ~-33.9 dBFS, Silero 0.001 (AEC echo below BARGE_LEAD_DBFS)
+            self.last_probability = 0.001
+            return False
+        if v == 2500:  # ~-22.4 dBFS, Silero 0.466 (11:27:01 @566)
+            self.last_probability = 0.466
+            return False
+        if v == 4100:  # ~-18.1 dBFS, Silero 0.200 (11:29:30 @242)
+            self.last_probability = 0.200
+            return False
+        if v == 0:
+            self.last_probability = 0.0
+            return False
+        self.last_probability = 0.95
+        return True
+
+
+async def run():
+    # 1. Live 11:27:01 (both pre-voiceprint and post-voiceprint)
+    kept_1127 = {}
+    for label, vp in (('pre_vp', False), ('post_vp', True)):
+        faces = Faces(asd=0.15)
+        s, outs, _ = session(faces=faces)
+        s.vad = LiveBargePreRollVad()
+        if vp:
+            s.gate.set_enrolment(True, False)
+        s.playback(True)
+        await s.start()
+        s.push_audio(packet(4000))
+        await asyncio.sleep(0.05)
+        faces.asd = 0.35
+        s.push_audio(packet(540))
+        await asyncio.sleep(0.05)
+        faces.asd = 0.896
+        s.push_audio(packet(2500))
+        s.push_audio(packet(3000))
+        await until(lambda: len(outs) >= 4)
+        await s.close()
+        kept_1127[label] = {
+            'outs': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs[:4]],
+            'dropped': s.dropped,
+        }
+
+    # 2. Live 11:29:30 (vad=0.001 at -28.0 dBFS, post-voiceprint)
+    faces2 = Faces(asd=0.15)
+    s2, outs2, _ = session(faces=faces2)
+    s2.vad = LiveBargePreRollVad()
+    s2.gate.set_enrolment(True, False)
+    s2.playback(True)
+    await s2.start()
+    s2.push_audio(packet(1300))
+    await asyncio.sleep(0.05)
+    faces2.asd = 0.35
+    s2.push_audio(packet(1300))
+    await asyncio.sleep(0.05)
+    faces2.asd = 0.859
+    s2.push_audio(packet(4100))
+    await until(lambda: len(outs2) >= 3)
+    await s2.close()
+
+    # 3. Safety: unconfirmed loud echo (-18.3 / vad=0.262 and -28.0 / vad=0.001) drops silently
+    # and AEC-level echo (-33.9 dBFS / vad=0.001) leaves immediately on-time without buffering.
+    faces_e = Faces(asd=0.05)
+    se, outse, dece = session(faces=faces_e)
+    se.vad = LiveBargePreRollVad()
+    se.gate.set_enrolment(True, False)
+    se.playback(True)
+    await se.start()
+    se.push_audio(packet(660))  # below BARGE_LEAD_DBFS (-30): immediate on-time silence
+    await until(lambda: len(outse) >= 1)
+    aec_immediate = len(outse)
+    se.push_audio(packet(4000))
+    se.push_audio(packet(1300))
+    se.push_audio(packet(0))  # silence drops both buffered pre-roll packets without forwarding
+    await until(lambda: len(outse) >= 2 and se._inbox.empty() and not se._pending)
+    await se.close()
+
+    report({
+        'kept_1127': kept_1127,
+        'kept_1129': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs2[:3]],
+        'dropped_1129': s2.dropped,
+        'aec_immediate': aec_immediate,
+        'echo_outs': [(a, r) for _, a, r in outse],
+        'echo_decisions': dece,
+        'echo_dropped': se.dropped,
+    })
+
+asyncio.run(run())
+"""
+    )
+    for label in ("pre_vp", "post_vp"):
+        assert report["kept_1127"][label]["outs"] == [
+            [4000, True, "kept_barge_in"],
+            [540, True, "kept_barge_in"],
+            [2500, True, "kept_barge_in"],
+            [3000, True, "kept_barge_in"],
+        ]
+        assert report["kept_1127"][label]["dropped"] == 0
+    assert report["kept_1129"] == [
+        [1300, True, "kept_barge_in"],
+        [1300, True, "kept_barge_in"],
+        [4100, True, "kept_barge_in"],
+    ]
+    assert report["dropped_1129"] == 0
+    assert report["aec_immediate"] == 1
+    assert report["echo_outs"] == [
+        [False, "silenced_no_voice"],
+        [False, "silenced_no_voice"],
+    ]
+    assert report["echo_decisions"] == []
+    assert report["echo_dropped"] == 0

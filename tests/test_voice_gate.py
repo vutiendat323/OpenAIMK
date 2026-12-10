@@ -3887,3 +3887,163 @@ def test_solo_rising_asd_wait_holds_across_brief_dip_into_high_asd():
     assert run(stuck, stuck_seq[:7]) == []
     dropped = stuck.step(stuck_seq[7])
     assert len(dropped) == 8 and not any(o.accepted for o in dropped)
+
+
+def test_barge_lead_recovers_160ms_preroll_for_pre_and_post_voiceprint_barge_in():
+    # Live 11:27:01 (-18.0 dBFS / vad=0.262, -35.6 dBFS / vad=0.085 -> asd=0.896) and
+    # live 11:29:30 (-28.2/-28.1 dBFS / vad=0.001 -> asd=0.859): up to LEAD_IN_PACKETS (2)
+    # playing pre-roll packets leave in microphone order as kept_barge_in once high ASD opens.
+    for with_vp in (False, True):
+        gate = VoiceGate()
+        gate.reset(7)
+        if with_vp:
+            ready(gate)
+        assert (
+            run(
+                gate,
+                [
+                    quiet(0, 0.001, playing=True, guest_asd=0.15, barge_lead=True),
+                    quiet(1, 0.001, playing=True, guest_asd=0.35, barge_lead=True),
+                ],
+            )
+            == []
+        )
+        outs = gate.step(sig(2, guest_asd=0.896, vad=0.20, playing=True, barge_onset=True))
+        assert [o.pcm for o in outs] == [pcm(0), pcm(1), pcm(2)]
+        assert [(o.accepted, o.reason, o.late, o.forward) for o in outs] == [
+            (True, "kept_barge_in", True, True),
+            (True, "kept_barge_in", True, True),
+            (True, "kept_barge_in", False, True),
+        ]
+
+    # At most LEAD_IN_PACKETS (2) pre-roll packets are buffered: a 3rd evicts the oldest silently.
+    cap = VoiceGate()
+    cap.reset(7)
+    evicted = run(
+        cap,
+        [
+            quiet(0, 0.001, playing=True, barge_lead=True),
+            quiet(1, 0.001, playing=True, barge_lead=True),
+            quiet(2, 0.001, playing=True, barge_lead=True),
+        ],
+    )
+    assert [(o.t, o.accepted, o.reason, o.late, o.forward) for o in evicted] == [
+        (0.0, False, "silenced_no_voice", True, False)
+    ]
+    outs_cap = cap.step(sig(3, guest_asd=0.90, playing=True))
+    assert [o.pcm for o in outs_cap] == [pcm(1), pcm(2), pcm(3)]
+    assert [o.reason for o in outs_cap] == ["kept_barge_in"] * 3
+
+
+def test_barge_lead_budget_caps_total_pre_high_asd_release_across_ramp_and_held():
+    # Total pre-high-ASD release across _barge_lead + _ramp/_held stays capped at 160 ms (2 pkts):
+    # 2 barge_lead + 1 ramp packet (asd=0.45) + high ASD keeps only 1 newest barge_lead + ramp.
+    for with_vp in (False, True):
+        gate = VoiceGate()
+        gate.reset(7)
+        if with_vp:
+            ready(gate)
+        assert (
+            run(
+                gate,
+                [
+                    quiet(0, 0.001, playing=True, barge_lead=True),
+                    quiet(1, 0.001, playing=True, barge_lead=True),
+                    sig(2, guest_asd=0.45, vad=0.80, playing=True),
+                ],
+            )
+            == []
+        )
+        outs = gate.step(sig(3, guest_asd=0.90, vad=0.95, playing=True))
+        assert [(round(o.t / 0.08), o.accepted, o.reason, o.forward) for o in outs] == [
+            (0, False, "silenced_no_voice", False),
+            (1, True, "kept_barge_in", True),
+            (2, True, "kept_barge_in", True),
+            (3, True, "kept_barge_in", True),
+        ]
+
+        # With 2 ramp/held packets already before high ASD, both barge_lead packets drop silently.
+        full = VoiceGate()
+        full.reset(7)
+        if with_vp:
+            ready(full)
+        assert (
+            run(
+                full,
+                [
+                    quiet(0, 0.001, playing=True, barge_lead=True),
+                    quiet(1, 0.001, playing=True, barge_lead=True),
+                    sig(2, guest_asd=0.35, vad=0.80, playing=True),
+                    sig(3, guest_asd=0.50, vad=0.85, playing=True),
+                ],
+            )
+            == []
+        )
+        outs_full = full.step(sig(4, guest_asd=0.90, vad=0.95, playing=True))
+        assert [(round(o.t / 0.08), o.accepted, o.reason, o.forward) for o in outs_full] == [
+            (0, False, "silenced_no_voice", False),
+            (1, False, "silenced_no_voice", False),
+            (2, True, "kept_barge_in", True),
+            (3, True, "kept_barge_in", True),
+            (4, True, "kept_barge_in", True),
+        ]
+
+
+def test_barge_lead_never_leaks_on_silence_echo_play_end_overlap_or_owner_change():
+    # 1. Followed by silence -> drops silently (0 accepted, late forward=False).
+    g_sil = VoiceGate()
+    g_sil.reset(7)
+    run(g_sil, [quiet(0, 0.001, playing=True, barge_lead=True)])
+    out_sil = g_sil.step(quiet(1, 0.0, playing=True))
+    assert [(round(o.t / 0.08), o.accepted, o.reason, o.forward) for o in out_sil] == [
+        (0, False, "silenced_no_voice", False),
+        (1, False, "silenced_no_voice", True),
+    ]
+
+    # 2. Followed by silenced_echo (both pre- and post-voiceprint) -> 0 accepted.
+    for with_vp in (False, True):
+        g_echo = VoiceGate()
+        g_echo.reset(7)
+        if with_vp:
+            ready(g_echo)
+        run(
+            g_echo,
+            [
+                quiet(0, 0.20, playing=True, guest_asd=0.05, barge_lead=True),
+                sig(1, guest_asd=0.05, vad=0.75, playing=True),
+                sig(2, guest_asd=0.05, vad=0.75, playing=True),
+            ],
+        )
+        out_echo = g_echo.step(quiet(3, 0.0, playing=True))
+        assert not any(o.accepted for o in out_echo)
+        assert [o.reason for o in out_echo if round(o.t / 0.08) == 0] == ["silenced_no_voice"]
+
+    # 3. Followed by playing=False solo speech (playback end) -> drops so echo tail never leaks.
+    g_end = VoiceGate()
+    g_end.reset(7)
+    run(g_end, [quiet(0, 0.001, playing=True, barge_lead=True)])
+    out_end = run(g_end, [sig(1, guest_asd=0.90, playing=False), sig(2, guest_asd=0.90)])
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in out_end] == [
+        (0, False, "silenced_no_voice"),
+        (1, True, "kept_asd"),
+        (2, True, "kept_asd"),
+    ]
+
+    # 4. Followed by others_talking=True overlap -> drops silently before overlap.
+    g_ov = VoiceGate()
+    g_ov.reset(7)
+    ready(g_ov, tse=True)
+    run(g_ov, [quiet(0, 0.001, playing=True, barge_lead=True)])
+    out_ov = g_ov.step(sig(1, guest_asd=0.90, playing=True, others_talking=True))
+    assert [(round(o.t / 0.08), o.accepted, o.reason) for o in out_ov[:1]] == [
+        (0, False, "silenced_no_voice")
+    ]
+
+    # 5. Owner change clears pre-roll silently.
+    g_own = VoiceGate()
+    g_own.reset(7)
+    run(g_own, [quiet(0, 0.001, playing=True, barge_lead=True)])
+    out_own = g_own.set_owner(9)
+    assert [(round(o.t / 0.08), o.accepted, o.reason, o.forward) for o in out_own] == [
+        (0, False, "silenced_no_voice", False)
+    ]
