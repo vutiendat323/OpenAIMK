@@ -52,7 +52,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
-PLAYBACK_TAIL_S = 0.15  # + SPEAKER_STOP_DELAY (0.15 s) = 0.30 s tail with AEC/DFN3 + BotVoiceprint
 ASD_WAIT_S = 0.12  # one bounded chance for the guest's ASD window to cover a speech packet
 EMBED_WINDOW_S = 1.0  # voice scores use TitaNet on the newest second of the utterance
 EMBED_EVERY_PACKETS = 4  # ≈0.32 s between voice-score embeddings
@@ -82,18 +81,11 @@ NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
 # Another live face within this distance holds strict multi-face gating instead of `solo_fast`
 # pass-through, while ignoring distant seated guests in the background (> 1.5 m).
 OTHER_NEAR_M = 1.5
-SYNC_WINDOW_S = 1.52  # the lip-sync window Vision scores (19 packets)
-SYNC_FRESH_S = 0.6  # a lip-sync result may end this long before the packet it is used for
-SYNC_MIN_SPEECH = 0.7  # speech share of its window below which a confidence is not a score
 ONSET_PRE_PACKETS = 4  # non-speech packets traced before the first speech packet of a run
 ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS, speech -18..-30)
 # Strictly above the measured kiosk room-noise floor (max -35.3 dBFS across 151 pre-onset
 # silence packets): loud unvoiced Vietnamese word starts Silero scores < lead_vad (0.03).
 LOUD_ONSET_DBFS = -34.0
-# Strictly above measured AEC speaker echo (-33..-42 dBFS in gate-112320-72 / gate-112735-75):
-# passive 160 ms pre-roll catches double-talk word starts whose Silero VAD drops to 0.001
-# under AEC+DFN3 (live 11:29:30.059: -28.2 dBFS, 11:23:41.017: -26.4 dBFS).
-BARGE_LEAD_DBFS = -30.0
 ONSET_NEAR_DB = 10.0  # a pre-onset packet this close to the onset's level sounds like the word
 # Split-role VAD thresholds (2026-12-08): exclude quiet Silero hangover tails from TitaNet's 1 s
 # window (`_voice_scores`), and keep audible mid-turn syllables when Silero dips below 0.5 while
@@ -116,7 +108,6 @@ class _Pending:
     arrival: float  # time.monotonic() in push_audio
     vad: float
     owner: int | None
-    sync_raw: float | None = None  # Vision's newest lip-sync confidence, unfiltered
     rms_dbfs: float | None = None  # the packet's level as it arrived
     onset: dict | None = None  # first speech packet of a run: the packets just before it
     coverage: float | None = None  # crops over the newest LIPS_RECENT_S (None: AV off)
@@ -148,11 +139,9 @@ class GateSession:
         min_speech_dbfs: float | None = ENROL_MIN_DBFS,
         av_after_enrol: bool = False,
         solo_fast: bool = False,
-        echo_gate: bool = True,
         thresholds: Thresholds | None = None,
         min_score_packets: int = MIN_SCORE_PACKETS,
         embed_every_packets: int = EMBED_EVERY_PACKETS,
-        bot_voiceprint: Callable[[], Any] | None = None,
     ) -> None:
         self.owner = owner
         self.bridge = bridge
@@ -163,7 +152,6 @@ class GateSession:
         self._min_speech_dbfs = min_speech_dbfs
         self._min_score_packets = min_score_packets
         self._embed_every_packets = embed_every_packets
-        self._bot_voiceprint = bot_voiceprint
         # The lip-conditioned separator (AV-MossFormer2) and the guest's face crops (memory only,
         # never logged, written or captured). `av_off` says why AV does not serve (None: it may).
         self.av_separator = av_separator
@@ -177,18 +165,14 @@ class GateSession:
         self.on_pcm = on_pcm
         self.on_decision = on_decision
         self.log_dir = log_dir
-        self.echo_gate = echo_gate
         self.gate = (
             VoiceGate(
                 thresholds=thresholds,
                 av_after_enrol=av_after_enrol,
                 solo_fast=solo_fast,
-                echo_gate=echo_gate,
             )
             if thresholds is not None
-            else VoiceGate(
-                av_after_enrol=av_after_enrol, solo_fast=solo_fast, echo_gate=echo_gate
-            )
+            else VoiceGate(av_after_enrol=av_after_enrol, solo_fast=solo_fast)
         )
         self.dropped = 0  # silent packets dropped to pay back released packets' delay
         self._fader = EdgeFader()  # smooths the forwarded audio where the gate opens and closes
@@ -197,15 +181,11 @@ class GateSession:
         self._pending: deque[_Pending] = deque()
         self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
         self._history_spans: deque[Any] = deque(maxlen=HISTORY_PACKETS)  # each one's AudioSpan
-        self._speech_log: deque[tuple[float, bool]] = deque(maxlen=HISTORY_PACKETS)
-        self._lip_sync_failed = False
-        self._lip_sync_seen = False  # Vision scored lip sync in this session
         # VAD onset trace: (probability, level) of the latest non-speech packets.
         self._pre_onset: deque[tuple[float, float]] = deque(maxlen=ONSET_PRE_PACKETS)
         self._in_speech = False
         self._last_t = -math.inf
         self._playing = False
-        self._playing_until = -math.inf
         # Voice scores: the current phrase's newest second of speech and its newest embedding.
         # A phrase runs on through pauses of up to PHRASE_GAP_PACKETS, as in the gate core.
         self._window: deque[bytes] = deque(
@@ -290,8 +270,7 @@ class GateSession:
         span = self.bridge.offer(pcm, SAMPLE_RATE, 1)
         self._check_clock(span.end - time.time())  # wall clock, not `arrival` (monotonic)
         arrival = time.monotonic()
-        playing = self._playing or arrival <= self._playing_until
-        self._inbox.put_nowait((pcm, span, arrival, playing))
+        self._inbox.put_nowait((pcm, span, arrival, self._playing))
         try:
             self.console.audio(pcm)
         except Exception:  # noqa: BLE001 - telemetry must not stop the audio
@@ -323,12 +302,10 @@ class GateSession:
 
     @property
     def playing(self) -> bool:
-        """Trend is speaking now, or its echo tail has not passed."""
-        return self._playing or time.monotonic() <= self._playing_until
+        """Trend is speaking now."""
+        return self._playing
 
     def playback(self, playing: bool) -> None:
-        if not playing and self._playing and self.echo_gate:
-            self._playing_until = time.monotonic() + PLAYBACK_TAIL_S
         self._playing = playing
 
     def set_owner(self, track_id: int | None) -> None:
@@ -462,10 +439,7 @@ class GateSession:
         ) = self._voice_scores(
             pcm, gate_speech, guest_asd, t, vad=vad_prob, rms=rms, playing=playing
         )
-        bot_voice = self._bot_score(gate_speech)
-        self._speech_log.append((span.start, speech))
         onset = self._trace_onset(speech, probability, rms)
-        guest_sync, sync_raw, sync_short_phrase = self._lip_sync(owner, span)
         coverage = None
         if self.av_off is None and self.crops is not None:
             coverage = self.crops.coverage(span.end - LIPS_RECENT_S, span.end)
@@ -479,51 +453,25 @@ class GateSession:
             others_talking=others_talking,
             playing=playing,
             guest_voice=guest_voice,
-            guest_sync=guest_sync,
             voice_fresh=voice_fresh,
             voice_silent_face=voice_silent_face,
             voice_from=voice_from,
             voice_lips=voice_lips,
-            sync_short_phrase=sync_short_phrase,
             vad=vad_prob,  # a non-speech packet may still be a word's start (`lead_vad`)
             lips=coverage is not None and coverage >= CROPS_MIN_COVERAGE,
-            bot_voice=bot_voice,
             voice_short=voice_short,
             voice_played=voice_played,
-            loud_onset=(
-                not gate_speech
-                and (not playing or not self.echo_gate)
-                and not others_talking
-                and rms >= LOUD_ONSET_DBFS
-            ),
-            barge_onset=(
-                not speech
-                and gate_speech
-                and playing
-                and rms >= LOUD_ONSET_DBFS
-            ),
-            barge_lead=(
-                not gate_speech
-                and playing
-                and guest_visible
-                and not others_talking
-                and (
-                    rms >= BARGE_LEAD_DBFS
-                    or (probability >= th.lead_vad and rms >= ONSET_SPEECH_DBFS)
-                )
-            ),
+            loud_onset=(not gate_speech and not others_talking and rms >= LOUD_ONSET_DBFS),
             others_near=others_near,
         )
         self._record(signals)
         self._history.append(pcm)
         self._history_spans.append(span)
         self._pending.append(
-            _Pending(signals, arrival, probability, owner, sync_raw, rms, onset, coverage)
+            _Pending(signals, arrival, probability, owner, rms, onset, coverage)
         )
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
-        if sync_raw is not None:
-            self._lip_sync_seen = True
-        if self.gate.may_enroll(signals, lip_sync_running=self._lip_sync_seen) and (
+        if self.gate.may_enroll(signals) and (
             self._min_speech_dbfs is None or rms >= self._min_speech_dbfs
         ):
             self._enrol(pcm)
@@ -531,10 +479,6 @@ class GateSession:
             self._contradictions += 1
             if self._contradictions >= CONTRADICTION_PACKETS:
                 self._reset_enrolment("it matches while the guest's face is silent")
-        elif self.gate.contradicts_speaking_guest(signals):
-            self._contradictions += 1
-            if self._contradictions >= CONTRADICTION_PACKETS:
-                self._reset_enrolment("the speaking guest contradicts the voiceprint")
         elif (
             signals.voice_fresh
             and not signals.playing
@@ -602,50 +546,7 @@ class GateSession:
         self._in_speech = speech
         return onset
 
-    def _lip_sync(self, owner: int | None, span: Any) -> tuple[float | None, float | None, bool]:
-        """(enrolment score, Vision's newest confidence for the log, short phrase).
-
-        The gate core reads the score only to enrol the voiceprint (`may_enroll`); no decision
-        uses lip sync. The score is Vision's confidence when its window ends at or shortly before
-        this packet and at least `SYNC_MIN_SPEECH` of the window is speech (a window of mostly
-        pause says little about the voice); otherwise there is no score. "Short phrase" is that
-        last case only (a fresh window, mostly pause): then a packet may enrol without a score
-        (`Signals.sync_short_phrase`); a stale result, a failed read or a window over audio this
-        session never heard keeps blocking it (re-review, 2026-12-05).
-        """
-        stream_id = self.bridge.stream_id
-        if (
-            self._lip_sync_failed
-            or owner is None
-            or stream_id is None
-            or span.stream_id != stream_id
-        ):
-            return None, None, False
-        try:
-            result = self.faces.lip_sync(owner, stream_id=stream_id, now=time.time())
-        except Exception:  # noqa: BLE001 - a logged-only signal must never stop the audio
-            if not self._lip_sync_failed:
-                self._lip_sync_failed = True
-                logger.exception("voice gate lip-sync read failed; logging it stops")
-            return None, None, False
-        if result is None:
-            return None, None, False
-        end, confidence = result
-        if not span.end - SYNC_FRESH_S <= end <= span.end + 1e-3:
-            return None, confidence, False
-        inside = [s for t, s in self._speech_log if end - SYNC_WINDOW_S - 1e-3 <= t < end - 1e-3]
-        if not inside:  # a window over audio this session never heard says nothing about it
-            return None, confidence, False
-        if sum(inside) / len(inside) < SYNC_MIN_SPEECH:
-            return None, confidence, True
-        return confidence, confidence, False
-
     # Voice scores ------------------------------------------------------------------------------
-
-    def _bot_score(self, speech: bool) -> float | None:
-        if not speech or self._recent is None or self._bot_voiceprint is None:
-            return None
-        return _cosine(self._recent, self._bot_voiceprint())
 
     def _recent_scores(
         self,
@@ -1114,7 +1015,6 @@ class GateSession:
             "others_near": s.others_near,
             "playing": s.playing,
             "guest_voice": _round(s.guest_voice),
-            "bot_voice": _round(s.bot_voice),
             # the score was taken mostly on this speech run's audio / over the guest's silent face;
             # a stale reject drops or cuts the run only when it was not taken over a silent face
             "voice_fresh": s.voice_fresh,
@@ -1124,10 +1024,6 @@ class GateSession:
             "voice_lips": _round(s.voice_lips),
             "voice_short": s.voice_short,
             "voice_played": s.voice_played,
-            "guest_sync": _round(s.guest_sync),
-            "sync_raw": _round(pending.sync_raw),
-            # no score because Vision's fresh window was mostly pause: the packet may enrol on ASD
-            "sync_short_phrase": s.sync_short_phrase,
             "voiceprint_ready": self.gate.voiceprint_ready,
             "tse_ready": self.gate.tse_ready,
             "enrol_resets": self.enrol_resets,

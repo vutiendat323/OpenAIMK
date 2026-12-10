@@ -123,7 +123,7 @@ class Separator:
         return mix * 0.5
 
 
-def session(faces=None, log_dir=None, owner=7, solo_fast=False, echo_gate=True):
+def session(faces=None, log_dir=None, owner=7, solo_fast=False):
     outs, decisions = [], []
 
     async def on_pcm(pcm, accepted, reason):
@@ -141,7 +141,6 @@ def session(faces=None, log_dir=None, owner=7, solo_fast=False, echo_gate=True):
         log_dir=log_dir,
         min_speech_dbfs=None,
         solo_fast=solo_fast,
-        echo_gate=echo_gate,
     )
     return s, outs, decisions
 
@@ -850,78 +849,6 @@ asyncio.run(run())
     assert report["closed"] is True  # the privacy boundary: playback ends with the guest
 
 
-STEPPER = """
-def stepper(s, faces):
-    # Steps packets one by one on a contiguous 80 ms clock; each packet's lip-sync window ends
-    # with it. Returns what the gate core saw and what enrolment saw for every packet.
-    clock = [1000.0]
-    seen, enrol = [], []
-    core_step, core_enroll = s.gate.step, s.gate.may_enroll
-
-    def watch_step(signals):
-        seen.append(signals.guest_sync)
-        return core_step(signals)
-
-    def watch_enroll(signals, **kw):
-        enrol.append(signals.guest_sync)
-        return core_enroll(signals, **kw)
-
-    s.gate.step, s.gate.may_enroll = watch_step, watch_enroll
-
-    async def step(value, playing=False, confidence=1.0):
-        start = clock[0]
-        clock[0] += 0.08
-        faces.sync = (clock[0], confidence)
-        await s._step(packet(value), AudioSpan(start, clock[0], 's1'), 0.0, playing)
-        return seen[-1]
-
-    return step, seen, enrol
-"""
-
-
-def test_a_lip_sync_window_reaching_into_trends_playback_still_scores_enrolment_only():
-    # The gate core reads the lip-sync score only to enrol the voiceprint (`may_enroll`), so the
-    # session scores a fresh window with enough speech whatever the phrase onset or the end of
-    # Trend's playback inside it; only freshness and the speech share make it no score.
-    report = _run(
-        STEPPER
-        + """
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    await s.start()
-    step, seen, enrol = stepper(s, faces)
-    trend = [await step(3000, playing=True) for _ in range(24)]  # Trend speaking: echo is speech
-    guest = [await step(3000, confidence=4.0) for _ in range(24)]  # the guest answers at once
-    for _ in range(5):
-        await step(0)  # a pause longer than a phrase gap (4 packets)
-    after_pause = [await step(3000, confidence=2.0) for _ in range(6)]  # a new phrase
-    # A window ending after the packet or more than SYNC_FRESH_S before it is no score.
-    spans = []
-    for end_offset in (0.2, -0.7):
-        start = 1000.0 + 0.08 * 60
-        faces.sync = (start + 0.08 + end_offset, 4.0)
-        await s._step(packet(3000), AudioSpan(start, start + 0.08, 's1'), 0.0, False)
-        spans.append(seen[-1])
-    # A window of mostly pause (speech share below 70 %) is no score, but is still logged.
-    for _ in range(20):
-        await step(0)
-    quiet = await step(0, confidence=3.0)
-    await s.close()
-    report({'trend': trend, 'guest': guest, 'after_pause': after_pause, 'enrol': enrol,
-            'seen': seen, 'spans': spans, 'quiet': quiet})
-
-asyncio.run(run())
-"""
-    )
-    assert report["trend"] == [1.0] * 24  # playback does not change the score
-    assert report["guest"] == [4.0] * 24  # no phrase-onset or playback-end rule
-    assert report["after_pause"] == [2.0] * 6
-    assert report["spans"] == [None, None]
-    assert report["quiet"] is None
-    assert report["enrol"][: len(report["seen"])] == report["seen"]  # one score for both
-
-
 def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
     # The log holds only speech packets, so a word whose start Silero scored below 0.5 left no
     # trace: its first syllable went to Trend as silence. The first speech packet of a run now
@@ -1478,92 +1405,6 @@ asyncio.run(run())
     assert report["resets"] == 1
 
 
-def test_the_decision_log_carries_the_lip_sync_confidence_of_mostly_spoken_windows():
-    # Shadow step (2026-11-11): the confidence is logged, it does not decide yet. A 1.52 s window
-    # with speech in less than 70 % of it says little about the speech, so it is not a score.
-    report = _run(
-        """
-async def run():
-    out = {}
-    for name, quiet in (('spoken', 0), ('mostly_quiet', 10)):
-        s, outs, decisions = session()
-        await s.start()
-        s.faces.sync = (1000.0 + (quiet + 19 - quiet) * 0.08, 4.2) if not quiet else (1000.0 + 19 * 0.08, 4.2)
-        for i in range(19):
-            s.push_audio(packet(0 if i < quiet else 5))
-        await until(lambda: s._inbox.empty())
-        await s.close()  # held packets leave as decisions
-        await asyncio.sleep(0)
-        last = [d for d in decisions if d['t'] >= 1000.0 + 18 * 0.08 - 1e-6][-1] if decisions else None
-        first = decisions[0] if decisions else None
-        out[name] = {'last': None if last is None else [last['guest_sync'], last['sync_raw']],
-                     'first': None if first is None else [first['guest_sync'], first['sync_raw']],
-                     'n': len(decisions)}
-    report(out)
-
-asyncio.run(run())
-"""
-    )
-    assert report["spoken"]["last"] == [4.2, 4.2]
-    assert report["spoken"]["first"] == [None, 4.2]  # not usable: the window ends after this packet
-    assert report["mostly_quiet"]["last"] == [None, 4.2]
-
-
-def test_once_lip_sync_runs_the_voiceprint_learns_only_from_good_lip_sync():
-    report = _run(
-        """
-async def run():
-    out = {}
-    for name, sync in (('no_lip_sync', None), ('low', 1.0), ('good', 4.0)):
-        s, outs, decisions = session()
-        s.faces.lip_sync = lambda track, *, stream_id, now: (
-            None if sync is None else (s._last_t + 0.08, sync))
-        await s.start()
-        for i in range(40):
-            s.push_audio(packet(5))
-        await until(lambda: s._inbox.empty())
-        await asyncio.sleep(0.2)
-        out[name] = [s.gate.voiceprint_ready, round(s.enrolled_s, 2)]
-        await s.close()
-    report(out)
-
-asyncio.run(run())
-"""
-    )
-    assert report["no_lip_sync"][0] is True  # lip sync off: enrolment as before
-    # A low score blocks; only the first packet enrols, read before lip sync counted as running in
-    # the session (`_lip_sync_seen`): no voiceprint.
-    assert report["low"][0] is False and report["low"][1] <= 0.08
-    assert report["good"][0] is True
-
-
-def test_only_a_window_of_mostly_pause_marks_a_short_phrase_for_enrolment():
-    # Review of D (2026-12-05): a missing lip-sync score enrols only when Vision's fresh window
-    # was mostly pause; a stale result (older than SYNC_FRESH_S) keeps blocking enrolment.
-    report = _run(
-        """
-async def run():
-    out = {}
-    for name, age in (('fresh_pause', 0.0), ('stale', 2.0)):
-        s, outs, decisions = session()
-        s.faces.lip_sync = lambda track, *, stream_id, now, age=age: (s._last_t + 0.08 - age, 1.0)
-        seen, step = [], s.gate.step
-        s.gate.step = lambda signals: seen.append(signals) or step(signals)
-        await s.start()
-        for p in [packet(0)] * 3 + [packet(5)]:  # pauses, then a word: a window of mostly pause
-            s.push_audio(p)
-        await until(lambda: len(seen) >= 4)
-        out[name] = [seen[3].guest_sync, seen[3].sync_short_phrase]
-        await s.close()
-    report(out)
-
-asyncio.run(run())
-"""
-    )
-    assert report["fresh_pause"] == [None, True]
-    assert report["stale"] == [None, False]
-
-
 def test_a_voice_score_says_from_which_packet_its_window_heard():
     # Second re-review M1 (2026-12-05): a match vouches only for the unscored packets its window
     # heard; the window is the phrase's newest second of speech when the embedding started.
@@ -1593,59 +1434,6 @@ asyncio.run(run())
     )
     assert report["none_before"] == [None] * 12
     assert report["first"] and report["later"] and report["logged"]
-
-
-def test_a_failed_missing_or_unheard_lip_sync_read_is_no_short_phrase():
-    # Re-review of D (2026-12-05): only a fresh window of mostly pause marks a short phrase. A read
-    # that fails, a Vision with no result, and a fresh window over audio the session never heard
-    # (it ends before the first packet) keep blocking enrolment.
-    report = _run(
-        """
-def failing(track, *, stream_id, now):
-    raise RuntimeError('vision gone')
-
-async def run():
-    out = {}
-    for name, read in (
-        ('failed', failing),
-        ('none', lambda track, *, stream_id, now: None),
-        ('unheard', lambda track, *, stream_id, now: (999.9, 1.0)),
-    ):
-        s, outs, decisions = session()
-        s.faces.lip_sync = read
-        seen, step = [], s.gate.step
-        s.gate.step = lambda signals: seen.append(signals) or step(signals)
-        await s.start()
-        s.push_audio(packet(5))
-        await until(lambda: len(seen) >= 1)
-        out[name] = [seen[0].guest_sync, seen[0].sync_short_phrase]
-        await s.close()
-    report(out)
-
-asyncio.run(run())
-"""
-    )
-    assert report == {"failed": [None, False], "none": [None, False], "unheard": [None, False]}
-
-
-def test_the_decision_log_says_when_a_packet_had_no_lip_sync_score_for_a_short_phrase():
-    report = _run(
-        """
-async def run():
-    s, outs, decisions = session()
-    s.faces.lip_sync = lambda track, *, stream_id, now: (s._last_t + 0.08, 1.0)
-    await s.start()
-    for p in [packet(0)] * 3 + [packet(5)] + [packet(0)] * 8:  # a word inside mostly pause
-        s.push_audio(p)
-    await until(lambda: len(decisions) >= 12)
-    report([d.get('sync_short_phrase') for d in decisions[:4]])
-    await s.close()
-
-asyncio.run(run())
-"""
-    )
-    assert report[-1] is True
-    assert set(report) <= {True, False}
 
 
 # AV-MossFormer2: the guest's lips pick their words out of an overlap (2026-12-04) ----------------
@@ -2698,28 +2486,6 @@ asyncio.run(run())
     ]
 
 
-def test_playback_tail_expires_after_150ms():
-    report = _run(
-        """
-from trendcoffee.gate_session import PLAYBACK_TAIL_S
-
-async def run():
-    s, _, _ = session(Faces(asd=0.9))
-    s.playback(True)
-    s.playback(False)
-    during = s.playing
-    await asyncio.sleep(0.18)
-    after = s.playing
-    report({'tail_s': PLAYBACK_TAIL_S, 'during': during, 'after': after})
-
-asyncio.run(run())
-"""
-    )
-    assert report["tail_s"] == 0.15
-    assert report["during"] is True
-    assert report["after"] is False
-
-
 def test_silence_not_sent_to_pay_back_a_late_release_is_still_logged():
     # 2026-12-08: on-time silence the native input does not need (it still plays the late onset)
     # left no decision record, so a turn's silenced tail was invisible to the log and the replay.
@@ -2826,49 +2592,6 @@ asyncio.run(run())
     assert all(set(vals) == {3000} for vals in report["embedded_values"])
 
 
-def test_lip_synced_speaking_owner_contradicting_voiceprint_resets_enrolment():
-    # Defense-in-depth for cross-lock: if a new speaking owner's lip-synced solo speech repeatedly
-    # rejects the stored voiceprint, enrolment resets so the real speaker can enrol cleanly.
-    report = _run(
-        """
-class TwoVoiceEmbedder(Embedder):
-    def embed(self, pcm):
-        arr = np.asarray(pcm, dtype=np.int16)
-        self.calls.append((arr.dtype.name, len(arr)))
-        if int(arr[-1]) >= 2000:
-            return np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)  # orthogonal voice
-        return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-
-
-async def run():
-    faces = Faces(asd=0.95)
-    s, outs, decisions = session(faces)
-    s.embedder = TwoVoiceEmbedder()
-    await s.start()
-    faces.lip_sync = lambda track, *, stream_id, now: (s._last_t + 0.08, 3.5)
-    # Enrol first speaker (value 500).
-    for _ in range(20):
-        s.push_audio(packet(500))
-    await until(lambda: s.gate.voiceprint_ready)
-    s.push_audio(packet(0))
-    for _ in range(5):
-        s.push_audio(packet(0))
-    await until(lambda: s._inbox.empty())
-    # Now second speaker (value 2500, orthogonal embedding) speaks solo with SyncNet 3.5.
-    for _ in range(28):
-        s.push_audio(packet(2500))
-        await asyncio.sleep(0.005)
-    await until(lambda: s.enrol_resets >= 1)
-    resets = s.enrol_resets
-    await s.close()
-    report({'enrol_resets': resets})
-
-asyncio.run(run())
-"""
-    )
-    assert report["enrol_resets"] >= 1
-
-
 def test_enrolled_stretch_routes_to_mossformer2_without_lookahead_by_default():
     # Step 4 (2026-12-09): once TSE enrolment exists, stretches go straight to MossFormer2
     # (voiceprint, lookahead=0, av_skip='enrolled') for lower latency; before enrolment AV serves.
@@ -2910,16 +2633,12 @@ asyncio.run(run())
     assert report["av_skip"] == ["enrolled"] * 6
 
 
-def test_short_window_scoring_and_bot_voiceprint_log_numeric_scores_at_six_packets():
-    # Phase 2 (2026-12-09): CAM++ configures min_score_packets=6 (0.48 s), embed_every_packets=2,
-    # and bot_voiceprint. A 6-packet short phrase immediately gets a fresh voice score and logs
-    # numeric bot_voice.
+def test_short_window_scoring_produces_fresh_score_at_six_packets():
+    # Phase 2 (2026-12-09): CAM++ configures min_score_packets=6 (0.48 s) and
+    # embed_every_packets=2. A 6-packet short phrase immediately gets a fresh voice score.
     report = _run(
         """
-import numpy as np
-
 async def run():
-    bot_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
     outs, decisions = [], []
 
     async def on_pcm(pcm, accepted, reason):
@@ -2938,7 +2657,6 @@ async def run():
         min_speech_dbfs=None,
         min_score_packets=6,
         embed_every_packets=2,
-        bot_voiceprint=lambda: bot_vec,
     )
     await s.start()
     seen, step = [], s.gate.step
@@ -2949,21 +2667,13 @@ async def run():
         await until(lambda: s._inbox.empty() and not s._embedding)
         await asyncio.sleep(0.02)
     await until(lambda: len(decisions) >= 7)
-    report({
-        'fresh_at_6': seen[6].voice_fresh,
-        'bot_voice_at_6': seen[6].bot_voice,
-        'logged_bot_voice': decisions[6].get('bot_voice'),
-        'none_before_6': [x.bot_voice for x in seen[:6]],
-    })
+    report({'fresh_at_6': seen[6].voice_fresh})
     await s.close()
 
 asyncio.run(run())
 """
     )
-    assert report["none_before_6"] == [None] * 6
     assert report["fresh_at_6"] is True
-    assert isinstance(report["bot_voice_at_6"], float)
-    assert isinstance(report["logged_bot_voice"], float)
 
 
 def test_quiet_hangover_while_playing_does_not_fire_false_barge_in():
@@ -3201,68 +2911,6 @@ asyncio.run(run())
     assert report["lead"] == [[True, "kept_lead_in"], [True, "kept_lead_in"]]
 
 
-def test_loud_low_vad_barge_in_ramping_asd_is_rescued_into_barge_in():
-    # Live gate-083305-6 @95 pre[3] ("Cho mình 2 nước dừa" #1): loud low-VAD barge-in onset
-    # (playing=True, rms=-22.7 dBFS, vad=0.062) while ASD is ramping (0.55 -> 0.80) must enter
-    # the barge-in ramp and leave as kept_barge_in once high ASD follows, or silenced_echo if not.
-    report = _run(
-        """
-class RampingBargeVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 2500:  # ~-22 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.062
-            self.last_probability = 0.062
-            return False
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.95
-        return True
-
-
-async def run():
-    faces = Faces(asd=0.55)
-    s, outs, _ = session(faces=faces)
-    s.vad = RampingBargeVad()
-    s.playback(True)
-    await s.start()
-    s.push_audio(packet(2500))
-    await asyncio.sleep(0.05)
-    faces.asd = 0.80
-    s.push_audio(packet(3000))
-    s.push_audio(packet(3000))
-    await until(lambda: len(outs) >= 3)
-    await s.close()
-
-    # Safety: without following high ASD, packet(2500) at asd=0.55 is silenced_echo (not accepted).
-    faces2 = Faces(asd=0.55)
-    s2, outs2, decisions2 = session(faces=faces2)
-    s2.vad = RampingBargeVad()
-    s2.playback(True)
-    await s2.start()
-    s2.push_audio(packet(2500))
-    await asyncio.sleep(0.05)
-    s2.push_audio(packet(0))
-    await until(lambda: len(decisions2) >= 1 and len(outs2) >= 1)
-    await s2.close()
-    report({
-        'rescued': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs[:3]],
-        'unconfirmed_decisions': [(d['accepted'], d['reason']) for d in decisions2],
-        'unconfirmed_outs': [(a, r) for _, a, r in outs2],
-    })
-
-asyncio.run(run())
-"""
-    )
-    assert report["rescued"] == [
-        [2500, True, "kept_barge_in"],
-        [3000, True, "kept_barge_in"],
-        [3000, True, "kept_barge_in"],
-    ]
-    assert report["unconfirmed_decisions"][0] == [False, "silenced_echo"]
-    assert not any(a for a, _ in report["unconfirmed_outs"])
-
-
 def test_loud_high_asd_barge_in_survives_sub_lead_vad_dip_without_hole():
     # Live gate-090838-18 09:09:36.173 (between @114 and @115): playing=True, rms=-24.6 dBFS,
     # asd>=0.70, vad=0.026 (in [OPEN_TURN_VAD_MIN 0.01, lead_vad 0.03)) must pass as kept_barge_in
@@ -3294,8 +2942,8 @@ async def run():
     await until(lambda: len(outs) >= 3)
     await s.close()
 
-    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued (buffers passively in
-    # _barge_lead and drops silently once quiet audio follows with no barge-in).
+    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued into speech (buffers passively
+    # in _lead_in and drops silently once quiet audio follows).
     faces_low = Faces(asd=0.55)
     s_low, outs_low, _ = session(faces=faces_low)
     s_low.vad = MidDipVad()
@@ -3332,141 +2980,6 @@ asyncio.run(run())
     ]
     assert report["low_asd"] == [[False, "silenced_no_voice"]]
     assert report["quiet"] == [[False, "silenced_no_voice"]]
-
-
-def test_barge_lead_recovers_word_start_for_live_112701_and_112930_without_echo_leak():
-    # Live gate-112320-72 @566..568 (11:27:01 "Dừng lại giúp tôi" -> "lại giúp tôi"):
-    # pre[0] (-18.3 dBFS, vad=0.262) & pre[1] (-35.6 dBFS, vad=0.085) arrive while playing=True
-    # before Light-ASD climbs (0.15 -> 0.35 -> 0.896).
-    # Live gate-112735-75 @242..244 (11:29:30 "Tạm dừng lại"):
-    # pre[0..1] (-28.0 dBFS, vad=0.001) arrive while playing=True before asd=0.859 / vad=0.200.
-    # Both must leave in microphone order as kept_barge_in (pre- and post-voiceprint), while
-    # unconfirmed echo (-18.3 dBFS / vad=0.262 or -28.0 dBFS / vad=0.001) never leaks and
-    # AEC-level echo (-33.9 dBFS / vad=0.001 < BARGE_LEAD_DBFS -30) is not even buffered.
-    report = _run(
-        """
-class LiveBargePreRollVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 4000:  # ~-18.3 dBFS, Silero 0.262 (11:27:01 pre[0])
-            self.last_probability = 0.262
-            return False
-        if v == 540:  # ~-35.6 dBFS, Silero 0.085 (11:27:01 pre[1])
-            self.last_probability = 0.085
-            return False
-        if v == 1300:  # ~-28.0 dBFS, Silero 0.001 (11:29:30 pre[0..1])
-            self.last_probability = 0.001
-            return False
-        if v == 660:  # ~-33.9 dBFS, Silero 0.001 (AEC echo below BARGE_LEAD_DBFS)
-            self.last_probability = 0.001
-            return False
-        if v == 2500:  # ~-22.4 dBFS, Silero 0.466 (11:27:01 @566)
-            self.last_probability = 0.466
-            return False
-        if v == 4100:  # ~-18.1 dBFS, Silero 0.200 (11:29:30 @242)
-            self.last_probability = 0.200
-            return False
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.95
-        return True
-
-
-async def run():
-    # 1. Live 11:27:01 (both pre-voiceprint and post-voiceprint)
-    kept_1127 = {}
-    for label, vp in (('pre_vp', False), ('post_vp', True)):
-        faces = Faces(asd=0.15)
-        s, outs, _ = session(faces=faces)
-        s.vad = LiveBargePreRollVad()
-        if vp:
-            s.gate.set_enrolment(True, False)
-        s.playback(True)
-        await s.start()
-        s.push_audio(packet(4000))
-        await asyncio.sleep(0.05)
-        faces.asd = 0.35
-        s.push_audio(packet(540))
-        await asyncio.sleep(0.05)
-        faces.asd = 0.896
-        s.push_audio(packet(2500))
-        s.push_audio(packet(3000))
-        await until(lambda: len(outs) >= 4)
-        await s.close()
-        kept_1127[label] = {
-            'outs': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs[:4]],
-            'dropped': s.dropped,
-        }
-
-    # 2. Live 11:29:30 (vad=0.001 at -28.0 dBFS, post-voiceprint)
-    faces2 = Faces(asd=0.15)
-    s2, outs2, _ = session(faces=faces2)
-    s2.vad = LiveBargePreRollVad()
-    s2.gate.set_enrolment(True, False)
-    s2.playback(True)
-    await s2.start()
-    s2.push_audio(packet(1300))
-    await asyncio.sleep(0.05)
-    faces2.asd = 0.35
-    s2.push_audio(packet(1300))
-    await asyncio.sleep(0.05)
-    faces2.asd = 0.859
-    s2.push_audio(packet(4100))
-    await until(lambda: len(outs2) >= 3)
-    await s2.close()
-
-    # 3. Safety: unconfirmed loud echo (-18.3 / vad=0.262 and -28.0 / vad=0.001) drops silently
-    # and AEC-level echo (-33.9 dBFS / vad=0.001) leaves immediately on-time without buffering.
-    faces_e = Faces(asd=0.05)
-    se, outse, dece = session(faces=faces_e)
-    se.vad = LiveBargePreRollVad()
-    se.gate.set_enrolment(True, False)
-    se.playback(True)
-    await se.start()
-    se.push_audio(packet(660))  # below BARGE_LEAD_DBFS (-30): immediate on-time silence
-    await until(lambda: len(outse) >= 1)
-    aec_immediate = len(outse)
-    se.push_audio(packet(4000))
-    se.push_audio(packet(1300))
-    se.push_audio(packet(0))  # silence drops both buffered pre-roll packets without forwarding
-    await until(lambda: len(outse) >= 2 and se._inbox.empty() and not se._pending)
-    await se.close()
-
-    report({
-        'kept_1127': kept_1127,
-        'kept_1129': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs2[:3]],
-        'dropped_1129': s2.dropped,
-        'aec_immediate': aec_immediate,
-        'echo_outs': [(a, r) for _, a, r in outse],
-        'echo_decisions': dece,
-        'echo_dropped': se.dropped,
-    })
-
-asyncio.run(run())
-"""
-    )
-    for label in ("pre_vp", "post_vp"):
-        assert report["kept_1127"][label]["outs"] == [
-            [4000, True, "kept_barge_in"],
-            [540, True, "kept_barge_in"],
-            [2500, True, "kept_barge_in"],
-            [3000, True, "kept_barge_in"],
-        ]
-        assert report["kept_1127"][label]["dropped"] == 0
-    assert report["kept_1129"] == [
-        [1300, True, "kept_barge_in"],
-        [1300, True, "kept_barge_in"],
-        [4100, True, "kept_barge_in"],
-    ]
-    assert report["dropped_1129"] == 0
-    assert report["aec_immediate"] == 1
-    assert report["echo_outs"] == [
-        [False, "silenced_no_voice"],
-        [False, "silenced_no_voice"],
-    ]
-    assert report["echo_decisions"] == []
-    assert report["echo_dropped"] == 0
 
 
 def test_solo_fast_session_streams_raw_ambient_without_fader_cut_and_switches_strict_when_other_near():
@@ -3538,7 +3051,7 @@ asyncio.run(run())
     assert report["held_len"] == 1
 
 
-def test_echo_gate_disabled_skips_playback_tail_and_never_emits_silenced_echo():
+def test_playback_has_no_tail_and_never_emits_silenced_echo():
     report = _run(
         """
 class SoloFaces(Faces):
@@ -3548,7 +3061,7 @@ class SoloFaces(Faces):
 
 async def run():
     faces = SoloFaces(asd=0.03)
-    s, outs, decs = session(faces=faces, solo_fast=True, echo_gate=False)
+    s, outs, decs = session(faces=faces, solo_fast=True)
     await s.start()
     s.playback(True)
     playing_on = s.playing

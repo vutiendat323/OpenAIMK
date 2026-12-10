@@ -607,13 +607,3 @@ def test_solo_fast_enabled_defaults_true_and_respects_zero_rollback(monkeypatch)
     assert worker_module.solo_fast_enabled() is True
     monkeypatch.setenv("TREND_GATE_SOLO_FAST", "0")
     assert worker_module.solo_fast_enabled() is False
-
-
-def test_echo_gate_enabled_defaults_false_and_respects_one_rollback(monkeypatch):
-    worker_module = _worker_module()
-    monkeypatch.delenv("TREND_GATE_ECHO", raising=False)
-    assert worker_module.echo_gate_enabled() is False
-    monkeypatch.setenv("TREND_GATE_ECHO", "0")
-    assert worker_module.echo_gate_enabled() is False
-    monkeypatch.setenv("TREND_GATE_ECHO", "1")
-    assert worker_module.echo_gate_enabled() is True

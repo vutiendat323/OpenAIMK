@@ -61,7 +61,7 @@ def test_signals_from_log_maps_every_logged_field():
     assert s.playing is False
     assert s.guest_voice is None
     assert not hasattr(s, "trend_voice")  # dropped signals in older logs are ignored cleanly
-    assert s.guest_sync == 3.1
+    assert not hasattr(s, "guest_sync")
     assert len(s.pcm) == 2560
 
 

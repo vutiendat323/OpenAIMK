@@ -1382,8 +1382,7 @@ class InteractionHost:
 
     def _stop_playback_now(self):
         """Drop playback state at once after a hard interrupt (skipping `SPEAKER_STOP_DELAY`,
-        since the browser also mutes immediately; `GateSession.PLAYBACK_TAIL_S` still covers
-        residual room echo)."""
+        since the browser also mutes immediately)."""
         if self._speaker_stop is not None:
             self._speaker_stop.cancel()
             self._speaker_stop = None

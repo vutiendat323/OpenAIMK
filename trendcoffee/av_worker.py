@@ -95,13 +95,6 @@ def solo_fast_enabled():
     return os.environ.get("TREND_GATE_SOLO_FAST", "").strip() != "0"
 
 
-def echo_gate_enabled():
-    """`TREND_GATE_ECHO`: "1" re-enables legacy `silenced_echo` playback gating;
-    default disabled ("0") relies on hardware/OS AEC + Realtime while keeping immediate
-    local speaker stop (`kept_barge_in`) on confirmed guest speech."""
-    return os.environ.get("TREND_GATE_ECHO", "").strip() == "1"
-
-
 def embedder_choice():
     """`TREND_SPEAKER_EMBEDDER`: "campp" (default, ONNX CPU ~7 ms / 0 VRAM) or "titanet" (NeMo).
 
@@ -626,7 +619,6 @@ class Worker:
             tse_pool=self.tse_pool,
             av_after_enrol=av_after_enrol(),
             solo_fast=solo_fast_enabled(),
-            echo_gate=echo_gate_enabled(),
             **embed_kwargs,
             **({"av_separator": self.av_separator, **av_kwargs} if av_kwargs else {}),
         )
