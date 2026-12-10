@@ -3069,3 +3069,251 @@ asyncio.run(run())
     assert report["at_12"] == [False, False]
     assert report["after_play_sig"] == [True, True]
     assert report["after_play_log"] == [True, True]
+
+
+def test_barge_in_low_vad_waits_for_asd_evidence_before_deciding():
+    # Live gate-174849-165 @146 ("Thanh toán") and gate-175733-166 @35/@357/@493: non-speech
+    # low-VAD barge-in packets (vad >= lead_vad, rms >= -38 dBFS) skipped wait_for_evidence, so
+    # guest_asd stayed None and the barge-in onset rescue never fired.
+    report = _run(
+        """
+class DelayedBridge(Bridge):
+    async def wait_for_evidence(self, faces, t0, t1, *, timeout, track_id=None):
+        self.waits += 1
+        faces.asd = 0.95
+        await asyncio.sleep(0)
+
+
+class LowVadBarge(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v == 2000:  # ~-24 dBFS attenuated barge-in onset (Silero 0.12)
+            self.last_probability = 0.12
+            return False
+        if v == 0:
+            self.last_probability = 0.0
+            return False
+        self.last_probability = 0.9
+        return True
+
+
+async def run():
+    faces = Faces(asd=None)
+    bridge = DelayedBridge()
+    outs, decisions = [], []
+
+    async def on_pcm(pcm, accepted, reason):
+        outs.append((int(np.frombuffer(pcm, dtype='<i2')[-1]), accepted, reason))
+
+    s = GateSession(
+        owner=7,
+        bridge=bridge,
+        faces=faces,
+        vad=LowVadBarge(),
+        embedder=Embedder(),
+        separator=Separator(),
+        on_pcm=on_pcm,
+        on_decision=decisions.append,
+        log_dir=None,
+    )
+    s.playback(True)
+    await s.start()
+    # Room silence must NOT call wait_for_evidence.
+    s.push_audio(packet(0))
+    await until(lambda: len(outs) >= 1)
+    waits_after_silence = bridge.waits
+    # Reset ASD to None so only wait_for_evidence can populate it for the low-VAD barge-in packet.
+    faces.asd = None
+    s.push_audio(packet(2000))
+    await until(lambda: len(outs) >= 2)
+    waits_after_low_vad = bridge.waits
+    faces.asd = None
+    s.push_audio(packet(3000))
+    await until(lambda: len(outs) >= 3)
+    await s.close()
+    report({
+        'waits_after_silence': waits_after_silence,
+        'waits_after_low_vad': waits_after_low_vad,
+        'waits_total': bridge.waits,
+        'outs': outs,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["waits_after_silence"] == 0
+    assert report["waits_after_low_vad"] == 1
+    assert report["waits_total"] >= 2
+    assert report["outs"] == [
+        [0, False, "silenced_no_voice"],
+        [2000, True, "kept_barge_in"],
+        [3000, True, "kept_barge_in"],
+    ]
+
+
+def test_loud_low_vad_solo_word_start_is_kept_as_lead_in():
+    # Live gate-174849-165 @193 ("đơn mới"): loud solo word start (-19.5..-24.1 dBFS) scored
+    # vad=0.002 (< lead_vad=0.03) must still enter VoiceGate lead-in as kept_lead_in.
+    report = _run(
+        """
+class UnvoicedStartVad(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v == 2000:  # ~-24 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.002
+            self.last_probability = 0.002
+            return False
+        if v == 0:
+            self.last_probability = 0.0
+            return False
+        self.last_probability = 0.95
+        return True
+
+
+async def run():
+    s, outs, decisions = session(Faces(asd=0.95))
+    s.vad = UnvoicedStartVad()
+    await s.start()
+    for value in (0, 2000, 2000, 3000, 3000, 3000):
+        s.push_audio(packet(value))
+    await until(lambda: len([d for d in decisions if d['reason'] != 'kept_lead_in']) >= 3)
+    await asyncio.sleep(0.05)
+    await s.close()
+    report({
+        'lead': [(a, r) for p, a, r in outs if int(np.frombuffer(p, dtype='<i2')[-1]) == 2000],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["lead"] == [[True, "kept_lead_in"], [True, "kept_lead_in"]]
+
+
+def test_loud_low_vad_barge_in_ramping_asd_is_rescued_into_barge_in():
+    # Live gate-083305-6 @95 pre[3] ("Cho mình 2 nước dừa" #1): loud low-VAD barge-in onset
+    # (playing=True, rms=-22.7 dBFS, vad=0.062) while ASD is ramping (0.55 -> 0.80) must enter
+    # the barge-in ramp and leave as kept_barge_in once high ASD follows, or silenced_echo if not.
+    report = _run(
+        """
+class RampingBargeVad(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v == 2500:  # ~-22 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.062
+            self.last_probability = 0.062
+            return False
+        if v == 0:
+            self.last_probability = 0.0
+            return False
+        self.last_probability = 0.95
+        return True
+
+
+async def run():
+    faces = Faces(asd=0.55)
+    s, outs, _ = session(faces=faces)
+    s.vad = RampingBargeVad()
+    s.playback(True)
+    await s.start()
+    s.push_audio(packet(2500))
+    await asyncio.sleep(0.05)
+    faces.asd = 0.80
+    s.push_audio(packet(3000))
+    s.push_audio(packet(3000))
+    await until(lambda: len(outs) >= 3)
+    await s.close()
+
+    # Safety: without following high ASD, packet(2500) at asd=0.55 is silenced_echo (not accepted).
+    faces2 = Faces(asd=0.55)
+    s2, outs2, decisions2 = session(faces=faces2)
+    s2.vad = RampingBargeVad()
+    s2.playback(True)
+    await s2.start()
+    s2.push_audio(packet(2500))
+    await asyncio.sleep(0.05)
+    s2.push_audio(packet(0))
+    await until(lambda: len(decisions2) >= 1 and len(outs2) >= 1)
+    await s2.close()
+    report({
+        'rescued': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs[:3]],
+        'unconfirmed_decisions': [(d['accepted'], d['reason']) for d in decisions2],
+        'unconfirmed_outs': [(a, r) for _, a, r in outs2],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["rescued"] == [
+        [2500, True, "kept_barge_in"],
+        [3000, True, "kept_barge_in"],
+        [3000, True, "kept_barge_in"],
+    ]
+    assert report["unconfirmed_decisions"][0] == [False, "silenced_echo"]
+    assert not any(a for a, _ in report["unconfirmed_outs"])
+
+
+def test_loud_high_asd_barge_in_survives_sub_lead_vad_dip_without_hole():
+    # Live gate-090838-18 09:09:36.173 (between @114 and @115): playing=True, rms=-24.6 dBFS,
+    # asd>=0.70, vad=0.026 (in [OPEN_TURN_VAD_MIN 0.01, lead_vad 0.03)) must pass as kept_barge_in
+    # without punching an 80 ms silence hole; sub-0.70 ASD or quiet RMS stays blocked.
+    report = _run(
+        """
+class MidDipVad(Vad):
+    def packet(self, pcm):
+        v = int(np.frombuffer(pcm, dtype='<i2')[0])
+        if v == 2500:  # ~-22 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.026
+            self.last_probability = 0.026
+            return False
+        if v == 100:  # quiet hangover < ONSET_SPEECH_DBFS
+            self.last_probability = 0.026
+            return False
+        self.last_probability = 0.95
+        return True
+
+
+async def run():
+    faces = Faces(asd=0.90)
+    s, outs, _ = session(faces=faces)
+    s.vad = MidDipVad()
+    s.playback(True)
+    await s.start()
+    s.push_audio(packet(3000))
+    s.push_audio(packet(2500))  # loud vad=0.026 dip over asd=0.90 -> must pass!
+    s.push_audio(packet(3000))
+    await until(lambda: len(outs) >= 3)
+    await s.close()
+
+    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued.
+    faces_low = Faces(asd=0.55)
+    s_low, outs_low, _ = session(faces=faces_low)
+    s_low.vad = MidDipVad()
+    s_low.playback(True)
+    await s_low.start()
+    s_low.push_audio(packet(2500))
+    await until(lambda: len(outs_low) >= 1)
+    await s_low.close()
+
+    # Safety 2: vad=0.026 with quiet RMS (packet 100) over asd=0.90 is NOT rescued.
+    faces_q = Faces(asd=0.90)
+    s_q, outs_q, _ = session(faces=faces_q)
+    s_q.vad = MidDipVad()
+    s_q.playback(True)
+    await s_q.start()
+    s_q.push_audio(packet(100))
+    await until(lambda: len(outs_q) >= 1)
+    await s_q.close()
+
+    report({
+        'barge': [(int(np.frombuffer(p, dtype='<i2')[-1]), a, r) for p, a, r in outs[:3]],
+        'low_asd': [(a, r) for _, a, r in outs_low[:1]],
+        'quiet': [(a, r) for _, a, r in outs_q[:1]],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["barge"] == [
+        [3000, True, "kept_barge_in"],
+        [2500, True, "kept_barge_in"],
+        [3000, True, "kept_barge_in"],
+    ]
+    assert report["low_asd"] == [[False, "silenced_no_voice"]]
+    assert report["quiet"] == [[False, "silenced_no_voice"]]

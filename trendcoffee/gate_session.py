@@ -84,6 +84,9 @@ SYNC_FRESH_S = 0.6  # a lip-sync result may end this long before the packet it i
 SYNC_MIN_SPEECH = 0.7  # speech share of its window below which a confidence is not a score
 ONSET_PRE_PACKETS = 4  # non-speech packets traced before the first speech packet of a run
 ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS, speech -18..-30)
+# Strictly above the measured kiosk room-noise floor (max -35.3 dBFS across 151 pre-onset
+# silence packets): loud unvoiced Vietnamese word starts Silero scores < lead_vad (0.03).
+LOUD_ONSET_DBFS = -34.0
 ONSET_NEAR_DB = 10.0  # a pre-onset packet this close to the onset's level sounds like the word
 # Split-role VAD thresholds (2026-12-08): exclude quiet Silero hangover tails from TitaNet's 1 s
 # window (`_voice_scores`), and keep audible mid-turn syllables when Silero dips below 0.5 while
@@ -92,6 +95,10 @@ HANGOVER_VAD_MAX = 0.5
 HANGOVER_SILENCE_DBFS = -50.0
 ENROL_MIN_DBFS = HANGOVER_SILENCE_DBFS  # keep RNNoise-muted silence out of enrolment and TitaNet
 OPEN_TURN_VAD_MIN = 0.15
+# Loud double-talk barge-in syllables (rms >= LOUD_ONSET_DBFS, guest_asd >= asd_accept)
+# whose Silero VAD dips below lead_vad under AEC/DFN3 (live gate-090838-18 09:09:36.173:
+# vad=0.026, rms=-24.6 dBFS, asd>=0.86).
+BARGE_LOUD_VAD_MIN = 0.01
 
 
 @dataclass
@@ -368,7 +375,13 @@ class GateSession:
         vad_prob = None if raw_prob is None else float(raw_prob)
         probability = 0.0 if vad_prob is None else vad_prob
         owner = self.gate.owner
-        if speech and owner is not None and self._inbox.empty():
+        rms = _rms_dbfs(pcm)
+        th = self.gate.thresholds
+        candidate_speech = rms >= ONSET_SPEECH_DBFS and (
+            probability >= th.lead_vad
+            or (rms >= LOUD_ONSET_DBFS and (not playing or probability >= BARGE_LOUD_VAD_MIN))
+        )
+        if (speech or candidate_speech) and owner is not None and self._inbox.empty():
             # Waiting is worth it only while nothing queues behind this packet.
             await self.bridge.wait_for_evidence(
                 self.faces, span.start, span.end, timeout=ASD_WAIT_S, track_id=owner
@@ -376,9 +389,7 @@ class GateSession:
             owner = self.gate.owner
         guest_asd, guest_visible, others_talking = self._face_signals(owner, span)
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
-        rms = _rms_dbfs(pcm)
         gate_speech = speech
-        th = self.gate.thresholds
         if (
             speech
             and playing
@@ -405,8 +416,20 @@ class GateSession:
                 )
                 or (
                     playing
-                    and guest_asd >= th.asd_accept
-                    and probability >= th.lead_vad
+                    and (
+                        (
+                            probability >= th.lead_vad
+                            and (
+                                guest_asd >= th.asd_accept
+                                or (guest_asd >= th.asd_lips and rms >= LOUD_ONSET_DBFS)
+                            )
+                        )
+                        or (
+                            probability >= BARGE_LOUD_VAD_MIN
+                            and guest_asd >= th.asd_accept
+                            and rms >= LOUD_ONSET_DBFS
+                        )
+                    )
                 )
             )
         ):
@@ -450,6 +473,18 @@ class GateSession:
             bot_voice=bot_voice,
             voice_short=voice_short,
             voice_played=voice_played,
+            loud_onset=(
+                not gate_speech
+                and not playing
+                and not others_talking
+                and rms >= LOUD_ONSET_DBFS
+            ),
+            barge_onset=(
+                not speech
+                and gate_speech
+                and playing
+                and rms >= LOUD_ONSET_DBFS
+            ),
         )
         self._record(signals)
         self._history.append(pcm)

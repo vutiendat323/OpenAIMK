@@ -1380,6 +1380,15 @@ class InteractionHost:
                 SPEAKER_STOP_DELAY, self._schedule_playback, False
             )
 
+    def _stop_playback_now(self):
+        """Drop playback state at once after a hard interrupt (skipping `SPEAKER_STOP_DELAY`,
+        since the browser also mutes immediately; `GateSession.PLAYBACK_TAIL_S` still covers
+        residual room echo)."""
+        if self._speaker_stop is not None:
+            self._speaker_stop.cancel()
+            self._speaker_stop = None
+        self._schedule_playback(False)
+
     def _schedule_playback(self, playing):
         task = asyncio.create_task(self._apply_playback(playing))
         self.playback_tasks.add(task)
@@ -1974,6 +1983,8 @@ class InteractionHost:
                         await self.emit("voice_turn", role="assistant")
                     # The browser holds only when the server does (hold=False: drop its queue).
                     await self.emit("voice_turn", role="user", hold=cut_off)
+                    if cut_off:
+                        self._stop_playback_now()
                 else:
                     await self.emit("voice_turn", role="assistant")
             elif method == "thread/realtime/transcript/delta" and self.greeted:
@@ -2161,6 +2172,7 @@ class InteractionHost:
                             if dropped or speaking:
                                 self._reply_cut(dropped)
                             await self.emit("voice_turn", role="user", hold=True)
+                            self._stop_playback_now()
                     pcm = base64.b64decode(event["data"], validate=True)
                     if len(pcm) == 2560:
                         await self.codex.append_audio(thread, pcm)

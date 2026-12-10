@@ -143,3 +143,40 @@ def test_kept_barge_in_into_silence_does_not_suspend_speaker(svc):
         await host.close()
 
     asyncio.run(run())
+
+
+def test_kept_barge_in_interrupt_drops_playback_state_immediately_without_stop_delay(svc):
+    async def run():
+        host, _, _, on_event = await speaker_host(svc)
+        speaker = SpeakerTrack(host._speaker_playing)
+        speaker.connected = True
+        host.speaker = speaker
+        playback_calls = []
+        orig_playback = host.fusion.playback
+
+        async def record_playback(playing):
+            playback_calls.append(playing)
+            await orig_playback(playing)
+
+        host.fusion.playback = record_playback
+
+        # Normal speaker stop still waits SPEAKER_STOP_DELAY (timer scheduled).
+        host.playing = True
+        host._speaker_playing(False)
+        assert host._speaker_stop is not None
+        assert host.playing is True
+
+        # Barge-in interrupt cancels the pending stop timer and drops playback immediately.
+        assert await plays(speaker, on_event)
+        speaker.playing = True
+        await host.fusion.callback(
+            {"type": "pcm", "accepted": True, "reason": "kept_barge_in", "data": PCM_80MS}
+        )
+        assert host._speaker_stop is None
+        await asyncio.sleep(0)
+        assert host.playing is False
+        assert False in playback_calls
+        host.speaker = None
+        await host.close()
+
+    asyncio.run(run())

@@ -381,7 +381,8 @@ class Worker:
         self.generation = message["generation"]
         generation = self.generation
         self.track_id = message.get("track_id")
-        self.new_bot_voice()
+        # Gate mode skips Trend's BotVoiceprint (measured 0/5104 blocks across live sessions;
+        # Light-ASD already blocks playback echo cleanly without extra CAM++ bot embeddings).
         self.faces = FaceTrackBuffer()
         url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
         bridge = VisionAudioBridge(url, message["session_id"], self.faces)
@@ -502,7 +503,8 @@ class Worker:
         self.generation = message["generation"]
         generation = self.generation
         self.track_id = message.get("track_id")
-        self.new_bot_voice()
+        # Gate mode skips Trend's BotVoiceprint (measured 0/5104 blocks across live sessions;
+        # Light-ASD already blocks playback echo cleanly without extra CAM++ bot embeddings).
         self.faces = FaceTrackBuffer()
         url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
         # The guest's face crops: one memory-only buffer per session, only when AV can use them.
@@ -552,7 +554,7 @@ class Worker:
                 }
             )
 
-        embed_kwargs = {"bot_voiceprint": self.bot_voiceprint}
+        embed_kwargs = {}
         if self.embedder_kind == "campp":
             embed_kwargs.update(
                 thresholds=campp_thresholds(),
