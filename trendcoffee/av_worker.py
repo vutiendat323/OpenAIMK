@@ -22,7 +22,6 @@ WIRE = sys.stdout
 sys.stdout = sys.stderr
 ROOT = Path(__file__).resolve().parent.parent
 GATE_LOG_DIR = ROOT / ".runtime/voice-gate"
-SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
 CAMPP_MODEL = ".runtime/models/campplus_sv_zh_en_16k.onnx"
 CAMPP_MIN_SCORE_PACKETS = 6  # 0.48 s: scores short Vietnamese phrases on CAM++
 CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each)
@@ -120,7 +119,9 @@ def campp_thresholds():
     """
     from .voice_gate import Thresholds
 
-    return Thresholds(voice_match=0.48, voice_solo_match=0.38, voice_reject=0.20)
+    return Thresholds(
+        voice_match=0.48, voice_solo_match=0.38, voice_reject=0.20, soft_reject_floor=0.15
+    )
 
 
 def check_manifest(checkpoint):
@@ -190,7 +191,7 @@ class Worker:
         self.bot = self.bot_sink = None
         # Read once per worker process: the API restarts the worker to change it.
         self.mode = voice_gate_mode()
-        self.session = self.vad = None  # gate mode: one GateSession per guest, Silero VAD
+        self.session = None  # gate mode: one GateSession per guest
         self.tse_pool = None  # gate mode: one warmed TSE thread shared by every guest
         self.embedder_kind = "titanet"
 
@@ -209,7 +210,7 @@ class Worker:
 
     def load(self):
         if self.mode == "passthrough":
-            self.diarizer = self.vad = self.embedder = self.separator = self.av_separator = None
+            self.diarizer = self.embedder = self.separator = self.av_separator = None
             logger.warning(
                 "voice gate: PASSTHROUGH A/B mode active (TREND_VOICE_GATE=passthrough); "
                 "forwarding raw PCM directly to native voice without gating"
@@ -232,11 +233,8 @@ class Worker:
             raise RuntimeError("audio_import_outside_workspace")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         if self.mode == "gate":
-            from .vad import SileroVad
-
-            # The gate decides from VAD, ASD and voice scores; it has no use for diarization.
+            # VoiceGate uses face and voice evidence directly on the incoming PCM.
             self.diarizer = None
-            self.vad = SileroVad(SILERO_VAD)
         else:
             self.diarizer = SortformerDiarizer(device=device)
         self.embedder = None
@@ -608,7 +606,6 @@ class Worker:
             owner=self.track_id,
             bridge=bridge,
             faces=self.faces,
-            vad=self.vad,
             embedder=self.embedder,
             separator=self.separator,
             on_pcm=on_pcm,
@@ -619,6 +616,7 @@ class Worker:
             tse_pool=self.tse_pool,
             av_after_enrol=av_after_enrol(),
             solo_fast=solo_fast_enabled(),
+            stay_m=message.get("presence_stay_m", 1.0),
             **embed_kwargs,
             **({"av_separator": self.av_separator, **av_kwargs} if av_kwargs else {}),
         )

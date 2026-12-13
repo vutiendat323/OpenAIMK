@@ -18,7 +18,7 @@ Limits of the replay (final review 2026-11-16):
 - Only speech packets and accepted lead-in packets are logged, so the real pauses between them are
   absent; the cores see consecutive speech where the guest paused (phrase-gap and phrase-end rules
   run on fewer pauses than live).
-- `speech` is the VAD's logged decision when the record has it (logs from 2026-11-16 on); older
+- `speech` is the logged packet activity when the record has it (logs from 2026-11-16 on); older
   records fall back to `vad >= 0.5`, which can differ from the live decision.
 - On-time silence that a core drops while it owes debt to the native input has no `Out`: such a
   packet shows as `no_decision` (not accepted).
@@ -67,7 +67,7 @@ def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signa
     its own class, and its `isinstance` checks reject another module's instances.
     """
     vad = line.get("vad")
-    speech = line.get("speech")  # the VAD's own decision; older logs: re-derived from `vad`
+    speech = line.get("speech")  # PCM activity in new logs, historical VAD decision in old ones
     values = dict(
         t=float(line["t"]),
         pcm=bytes(PACKET_BYTES),
@@ -75,6 +75,8 @@ def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signa
         guest_asd=line.get("guest_asd"),
         guest_visible=bool(line.get("guest_visible")),
         others_talking=bool(line.get("others_talking")),
+        others_near=bool(line.get("others_near")),
+        scope=line.get("voice_scope", "owner"),
         playing=bool(line.get("playing")),
         guest_voice=line.get("guest_voice"),
         trend_voice=line.get("trend_voice"),
@@ -84,6 +86,7 @@ def signals_from_log(line: dict[str, Any], signals_cls: type = Signals) -> Signa
         voice_fresh=bool(line.get("voice_fresh", True)),
         voice_silent_face=bool(line.get("voice_silent_face", False)),
         voice_from=line.get("voice_from"),  # the score's window (2026-12-05; older logs: None)
+        rms_dbfs=line.get("rms_dbfs"),
         vad=None if vad is None else float(vad),
     )
     known = {f.name for f in fields(signals_cls)}  # a core without a field ignores that signal

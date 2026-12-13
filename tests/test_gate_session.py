@@ -90,17 +90,6 @@ class Faces:
         return self.sync if track == 7 and stream_id == 's1' else None
 
 
-class Vad:
-    last_probability = 0.0
-
-    def packet(self, pcm):
-        self.last_probability = 0.9 if any(pcm) else 0.0  # digital silence is no word start
-        return any(pcm)
-
-    def reset(self):
-        self.last_probability = 0.0
-
-
 class Embedder:
     def __init__(self):
         self.calls = []
@@ -123,7 +112,7 @@ class Separator:
         return mix * 0.5
 
 
-def session(faces=None, log_dir=None, owner=7, solo_fast=False):
+def session(faces=None, log_dir=None, owner=7, solo_fast=False, stay_m=None):
     outs, decisions = [], []
 
     async def on_pcm(pcm, accepted, reason):
@@ -133,7 +122,6 @@ def session(faces=None, log_dir=None, owner=7, solo_fast=False):
         owner=owner,
         bridge=Bridge(),
         faces=faces or Faces(),
-        vad=Vad(),
         embedder=Embedder(),
         separator=Separator(),
         on_pcm=on_pcm,
@@ -141,6 +129,7 @@ def session(faces=None, log_dir=None, owner=7, solo_fast=False):
         log_dir=log_dir,
         min_speech_dbfs=None,
         solo_fast=solo_fast,
+        stay_m=stay_m,
     )
     return s, outs, decisions
 
@@ -239,7 +228,7 @@ asyncio.run(run())
     assert record["guest_visible"] is True
     assert record["others_talking"] is True
     assert record["playing"] is False
-    assert record["vad"] == 0.9
+    assert record["vad"] is None
 
 
 def test_asd_wait_is_skipped_when_packets_queue_up():
@@ -491,7 +480,7 @@ async def run():
     async def on_pcm(pcm, accepted, reason):
         outs.append(reason)
 
-    s = GateSession(owner=7, bridge=Bridge(), faces=faces, vad=Vad(), embedder=Embedder(),
+    s = GateSession(owner=7, bridge=Bridge(), faces=faces, embedder=Embedder(),
                     separator=separator, on_pcm=on_pcm,
                     on_decision=lambda record: None, log_dir=None, tse_pool=pool,
                     min_speech_dbfs=None)
@@ -766,7 +755,6 @@ def telemetry_session(faces=None, monitor=None):
         owner=7,
         bridge=TelemetryBridge(),
         faces=faces or Faces(),
-        vad=Vad(),
         embedder=Embedder(),
         separator=Separator(),
         on_pcm=on_pcm,
@@ -849,26 +837,15 @@ asyncio.run(run())
     assert report["closed"] is True  # the privacy boundary: playback ends with the guest
 
 
-def test_a_word_start_the_vad_missed_is_traced_on_the_first_speech_packet():
-    # The log holds only speech packets, so a word whose start Silero scored below 0.5 left no
-    # trace: its first syllable went to Trend as silence. The first speech packet of a run now
-    # carries the packets just before it (VAD probability and level, numbers only).
+def test_word_start_enters_gate_directly_and_onset_trace_only_reports_levels():
     report = _run(
         """
-class MissingVad(Vad):
-    def packet(self, pcm):
-        value = int(np.frombuffer(pcm, dtype='<i2')[0])
-        self.last_probability = 0.3 if value == 2000 else (0.9 if value else 0.05)
-        return value not in (0, 2000)
-
-
 async def run():
     s, outs, decisions = session(Faces(asd=0.95))
-    s.vad = MissingVad()
     await s.start()
     for value in (0, 0, 0, 2000, 2000, 3000, 3000, 3000, 0, 0, 0, 0, 0, 0, 3000, 3000, 0):
         s.push_audio(packet(value))
-    await until(lambda: len([d for d in decisions if d['reason'] != 'kept_lead_in']) >= 5)
+    await until(lambda: len(decisions) >= 7)
     await asyncio.sleep(0.05)
     await s.close()
     # A packet's last sample names it: its first 5 ms may fade in where the gate opens.
@@ -878,25 +855,15 @@ async def run():
 asyncio.run(run())
 """
     )
-    # The two packets the VAD scored 0.3 leave with the utterance (user decision 2026-11-16).
-    lead_in = report["decisions"][:2]
-    assert [[d["reason"], d["accepted"], d["vad"]] for d in lead_in] == [
-        ["kept_lead_in", True, 0.3]
-    ] * 2
-    assert [o for o in report["outs"] if o[0] == 2000] == [[2000, True, "kept_lead_in"]] * 2
-    speech = [d for d in report["decisions"] if d["reason"] != "kept_lead_in"]
-    first, second = speech[0], speech[3]
-    assert all(isinstance(d["rms_dbfs"], float) for d in report["decisions"])
-    # The VAD's own speech decision is logged: the offline replay need not re-derive it.
-    assert [d["speech"] for d in lead_in] == [False, False]
-    assert all(d["speech"] is True for d in speech)
-    onset = first["onset"]
-    assert [p["vad"] for p in onset["pre"]] == [0.05, 0.05, 0.3, 0.3]  # newest last, at most 4
-    assert onset["pre"][-1]["rms_dbfs"] > -40.0
-    assert onset["missed"] is True  # speech-level sound just before the VAD said speech
-    assert "onset" not in speech[1]  # only the first packet of a run
-    assert second["onset"]["missed"] is False  # quiet before it: nothing was missed
-    assert len(second["onset"]["pre"]) == 4
+    speech = report["decisions"]
+    assert len(speech) == 7
+    assert [o for o in report["outs"] if o[0] == 2000] == [[2000, True, "kept_asd"]] * 2
+    assert all(d["speech"] and d["vad"] is None for d in speech)
+    assert all(isinstance(d["rms_dbfs"], float) for d in speech)
+    assert speech[0]["onset"]["pre"] == [{"rms_dbfs": -96.0}] * 3
+    assert "onset" not in speech[1]
+    assert speech[5]["onset"]["missed"] is False
+    assert len(speech[5]["onset"]["pre"]) == 4
 
 
 def test_the_tse_timeout_fits_inside_the_cores_wait_cap():
@@ -990,7 +957,7 @@ asyncio.run(run())
 
 def test_a_voice_score_needs_a_second_of_speech_and_survives_a_short_pause():
     # Live logs 2026-11-11: a score on 0.32 s of speech rejects the guest's own voice 22 % of the
-    # time, and VAD cuts a sentence into runs shorter than a second.
+    # time, and pauses can break a sentence into runs shorter than a second.
     report = _run(
         """
 from trendcoffee.voice_gate import PHRASE_GAP_PACKETS
@@ -1475,7 +1442,7 @@ def av_session(faces=None, *, skew=0.0, av=True, crops=True, av_after_enrol=Fals
     bridge.clock = EPOCH
     bridge.crops_received = 0
     s = GateSession(
-        owner=7, bridge=bridge, faces=faces or Faces(), vad=Vad(), embedder=Embedder(),
+        owner=7, bridge=bridge, faces=faces or Faces(), embedder=Embedder(),
         separator=Separator(), on_pcm=on_pcm,
         on_decision=decisions.append, log_dir=None,
         av_separator=AvSeparator() if av else None, crops=LipCrops() if crops else None,
@@ -2327,25 +2294,9 @@ asyncio.run(run())
     assert report == {"held": 1.0, "dropped": 0.0, "previous": 0.0, "new": 1.0}
 
 
-def test_vad_hangover_silence_is_excluded_from_the_voice_score_window():
-    # Silero hangover keeps speech=True for 3 quiet packets (vad < 0.5, rms < -50 dBFS) after a
-    # phrase while ASD lingers high; keeping them out of the 1 s TitaNet window stops silence
-    # from dragging guest_voice down and inflating voice_lips.
+def test_quiet_packets_are_excluded_from_the_voice_score_window():
     report = _run(
         """
-class HangoverVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 1:  # silent hangover packet (-84 dBFS): speech=True with low vad
-            self.last_probability = 0.05
-            return True
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.9
-        return True
-
-
 class RecordingEmbedder(Embedder):
     def __init__(self):
         self.samples = []
@@ -2359,7 +2310,7 @@ class RecordingEmbedder(Embedder):
 async def run():
     emb = RecordingEmbedder()
     s, outs, decisions = session(Faces(asd=0.9))
-    s.vad = HangoverVad()
+    s._min_speech_dbfs = module.ENROL_MIN_DBFS
     s.embedder = emb
     await s.start()
     # 10 speech packets + 4 hangover packets (value 1) + 2 speech packets:
@@ -2378,31 +2329,14 @@ asyncio.run(run())
     assert all(1 not in vals for vals in report["embedded_values"])
 
 
-def test_an_open_turn_keeps_audible_syllables_that_silero_scores_below_threshold():
-    # Split role: once the turn is open, an audible syllable (rms >= -38 dBFS, vad >= 0.15) with
-    # moving lips (guest_asd > 0.3) passes as kept_confirmed instead of being cut by Silero 0.5,
-    # while true room silence (rms < -44 dBFS) still returns clean silence for ChatGPT server_vad.
+def test_an_open_turn_keeps_quiet_syllables_with_moving_lips():
     report = _run(
         """
-class FastSyllableVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 4000:  # ~-18 dBFS syllable scored 0.25 by Silero
-            self.last_probability = 0.25
-            return False
-        if v == 0:
-            self.last_probability = 0.02
-            return False
-        self.last_probability = 0.9
-        return True
-
-
 async def run():
     s, outs, decisions = session(Faces(asd=0.9))
-    s.vad = FastSyllableVad()
     await s.start()
-    # 3 strong speech packets open the turn, then 3 fast syllables Silero missed, then 5 silence.
-    for v in [3000, 3000, 3000, 4000, 4000, 4000, 0, 0, 0, 0, 0]:
+    # 3 strong speech packets open the turn, then 3 very quiet syllables, then 5 silence.
+    for v in [3000, 3000, 3000, 50, 50, 50, 0, 0, 0, 0, 0]:
         s.push_audio(packet(v))
     await until(lambda: len(decisions) >= 6 and s.gate.turn_open is False)
     await asyncio.sleep(0.05)
@@ -2410,7 +2344,7 @@ async def run():
     report({
         'reasons': [r for _, _, r in outs],
         'turn_open_end': s.gate.turn_open,
-        'syllables_out': [(a, r) for p, a, r in outs if int(np.frombuffer(p, dtype='<i2')[-1]) == 4000],
+        'syllables_out': [(a, r) for p, a, r in outs if int(np.frombuffer(p, dtype='<i2')[-1]) == 50],
     })
 
 asyncio.run(run())
@@ -2420,33 +2354,16 @@ asyncio.run(run())
     assert report["turn_open_end"] is False
 
 
-def test_barge_in_keeps_low_vad_onset_when_camera_and_level_confirm_speech():
+def test_barge_in_keeps_confirmed_speech_but_not_an_isolated_spike_after_echo():
     # Live 14:00:26 ("Eh") and 14:01:38 ("Oh"): double-talk AEC/DFN3 attenuated the first 1-4
     # barge-in packets (rms >= -38 dBFS, Silero vad = 0.04..0.31 < 0.5) while Light-ASD was >= 0.70;
     # keep them as `kept_barge_in`, while still rejecting low-ASD echo or companion speech.
     report = _run(
         """
-class AttenuatedBargeInVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 2500:  # ~-22 dBFS attenuated barge-in onset (Silero 0.06)
-            self.last_probability = 0.06
-            return False
-        if v == 2600:  # ~-22 dBFS impulse/noise (Silero 0.002 < lead_vad)
-            self.last_probability = 0.002
-            return False
-        if v == 0:
-            self.last_probability = 0.02
-            return False
-        self.last_probability = 0.85
-        return True
-
-
 async def run():
     # Echo (low ASD) and non-speech impulse without a following barge-in stay silent.
     faces_neg = Faces(asd=0.1)
     sn, outsn, _ = session(faces=faces_neg)
-    sn.vad = AttenuatedBargeInVad()
     sn.playback(True)
     await sn.start()
     sn.push_audio(packet(2500))  # low-ASD echo (-22 dBFS, vad=0.06)
@@ -2460,7 +2377,6 @@ async def run():
     # High-ASD attenuated barge-in onset passes immediately as kept_barge_in.
     faces = Faces(asd=0.95)
     s, outs, _ = session(faces=faces)
-    s.vad = AttenuatedBargeInVad()
     s.playback(True)
     await s.start()
     s.push_audio(packet(2500))
@@ -2516,31 +2432,12 @@ asyncio.run(run())
     assert report["dropped"] == 1
 
 
-def test_quiet_and_hangover_packets_are_excluded_from_enrolment_and_zero_vad_from_scores():
+def test_quiet_packets_are_excluded_from_enrolment_and_scores():
     # Live 2026-12-09 (gate-101944-44, gate-191911-75): 25% of enrolled packets were Silero
     # hangover (vad < 0.5, including vad == 0.0) or RNNoise-muted silence (rms < -50 dBFS with
     # vad >= 0.5), pulling guest_voice down and causing AV voice-check to silence the guest.
     report = _run(
         """
-class RealisticVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 1:  # zero-prob hangover silence (-90 dBFS)
-            self.last_probability = 0.0
-            return True
-        if v == 2:  # low-prob hangover silence (-84 dBFS)
-            self.last_probability = 0.12
-            return True
-        if v == 20:  # RNNoise-muted silence (-64 dBFS) while Silero LSTM still outputs 0.95
-            self.last_probability = 0.95
-            return True
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.95
-        return True
-
-
 class RecordingEmbedder(Embedder):
     def __init__(self):
         self.samples = []
@@ -2562,7 +2459,6 @@ async def run():
         owner=7,
         bridge=Bridge(),
         faces=Faces(asd=0.95),
-        vad=RealisticVad(),
         embedder=emb,
         separator=Separator(),
         on_pcm=on_pcm,
@@ -2648,7 +2544,6 @@ async def run():
         owner=7,
         bridge=Bridge(),
         faces=Faces(),
-        vad=Vad(),
         embedder=Embedder(),
         separator=Separator(),
         on_pcm=on_pcm,
@@ -2682,23 +2577,9 @@ def test_quiet_hangover_while_playing_does_not_fire_false_barge_in():
     # residual asd=0.975, firing a false kept_barge_in that interrupted Trend's reply.
     report = _run(
         """
-class HangoverPlayVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 100:  # ~-50.3 dBFS quiet hangover (vad=0.012)
-            self.last_probability = 0.012
-            return True
-        if v == 2500:  # ~-22.3 dBFS loud low-VAD barge-in (vad=0.25)
-            self.last_probability = 0.25
-            return True
-        self.last_probability = 0.95 if v else 0.0
-        return bool(v)
-
-
 async def run():
     faces = Faces(asd=0.975)
     s, outs, _ = session(faces=faces)
-    s.vad = HangoverPlayVad()
     await s.start()
     seen, step = [], s.gate.step
     s.gate.step = lambda signals: seen.append(signals) or step(signals)
@@ -2743,7 +2624,6 @@ async def run():
         owner=7,
         bridge=Bridge(),
         faces=Faces(asd=0.95),
-        vad=Vad(),
         embedder=Embedder(),
         separator=Separator(),
         on_pcm=on_pcm,
@@ -2794,7 +2674,7 @@ asyncio.run(run())
     assert report["after_play_log"] == [True, True]
 
 
-def test_barge_in_low_vad_waits_for_asd_evidence_before_deciding():
+def test_audible_barge_in_waits_for_asd_evidence_before_deciding():
     # Live gate-174849-165 @146 ("Thanh toán") and gate-175733-166 @35/@357/@493: non-speech
     # low-VAD barge-in packets (vad >= lead_vad, rms >= -38 dBFS) skipped wait_for_evidence, so
     # guest_asd stayed None and the barge-in onset rescue never fired.
@@ -2805,19 +2685,6 @@ class DelayedBridge(Bridge):
         self.waits += 1
         faces.asd = 0.95
         await asyncio.sleep(0)
-
-
-class LowVadBarge(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 2000:  # ~-24 dBFS attenuated barge-in onset (Silero 0.12)
-            self.last_probability = 0.12
-            return False
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.9
-        return True
 
 
 async def run():
@@ -2832,7 +2699,6 @@ async def run():
         owner=7,
         bridge=bridge,
         faces=faces,
-        vad=LowVadBarge(),
         embedder=Embedder(),
         separator=Separator(),
         on_pcm=on_pcm,
@@ -2849,14 +2715,14 @@ async def run():
     faces.asd = None
     s.push_audio(packet(2000))
     await until(lambda: len(outs) >= 2)
-    waits_after_low_vad = bridge.waits
+    waits_after_onset = bridge.waits
     faces.asd = None
     s.push_audio(packet(3000))
     await until(lambda: len(outs) >= 3)
     await s.close()
     report({
         'waits_after_silence': waits_after_silence,
-        'waits_after_low_vad': waits_after_low_vad,
+        'waits_after_onset': waits_after_onset,
         'waits_total': bridge.waits,
         'outs': outs,
     })
@@ -2865,7 +2731,7 @@ asyncio.run(run())
 """
     )
     assert report["waits_after_silence"] == 0
-    assert report["waits_after_low_vad"] == 1
+    assert report["waits_after_onset"] == 1
     assert report["waits_total"] >= 2
     assert report["outs"] == [
         [0, False, "silenced_no_voice"],
@@ -2874,31 +2740,17 @@ asyncio.run(run())
     ]
 
 
-def test_loud_low_vad_solo_word_start_is_kept_as_lead_in():
+def test_solo_unvoiced_start_is_kept_directly_on_asd():
     # Live gate-174849-165 @193 ("đơn mới"): loud solo word start (-19.5..-24.1 dBFS) scored
-    # vad=0.002 (< lead_vad=0.03) must still enter VoiceGate lead-in as kept_lead_in.
+    # used to require a lead-in rescue. It now reaches the gate on its own evidence.
     report = _run(
         """
-class UnvoicedStartVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 2000:  # ~-24 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.002
-            self.last_probability = 0.002
-            return False
-        if v == 0:
-            self.last_probability = 0.0
-            return False
-        self.last_probability = 0.95
-        return True
-
-
 async def run():
     s, outs, decisions = session(Faces(asd=0.95))
-    s.vad = UnvoicedStartVad()
     await s.start()
     for value in (0, 2000, 2000, 3000, 3000, 3000):
         s.push_audio(packet(value))
-    await until(lambda: len([d for d in decisions if d['reason'] != 'kept_lead_in']) >= 3)
+    await until(lambda: len(decisions) >= 5)
     await asyncio.sleep(0.05)
     await s.close()
     report({
@@ -2908,32 +2760,18 @@ async def run():
 asyncio.run(run())
 """
     )
-    assert report["lead"] == [[True, "kept_lead_in"], [True, "kept_lead_in"]]
+    assert report["lead"] == [[True, "kept_asd"], [True, "kept_asd"]]
 
 
-def test_loud_high_asd_barge_in_survives_sub_lead_vad_dip_without_hole():
+def test_loud_high_asd_barge_in_stays_continuous():
     # Live gate-090838-18 09:09:36.173 (between @114 and @115): playing=True, rms=-24.6 dBFS,
-    # asd>=0.70, vad=0.026 (in [OPEN_TURN_VAD_MIN 0.01, lead_vad 0.03)) must pass as kept_barge_in
+    # asd>=0.70 with a historical Silero score of 0.026 must pass as kept_barge_in
     # without punching an 80 ms silence hole; sub-0.70 ASD or quiet RMS stays blocked.
     report = _run(
         """
-class MidDipVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v == 2500:  # ~-22 dBFS >= LOUD_ONSET_DBFS (-34), Silero 0.026
-            self.last_probability = 0.026
-            return False
-        if v == 100:  # quiet hangover < ONSET_SPEECH_DBFS
-            self.last_probability = 0.026
-            return False
-        self.last_probability = 0.95
-        return True
-
-
 async def run():
     faces = Faces(asd=0.90)
     s, outs, _ = session(faces=faces)
-    s.vad = MidDipVad()
     s.playback(True)
     await s.start()
     s.push_audio(packet(3000))
@@ -2942,11 +2780,9 @@ async def run():
     await until(lambda: len(outs) >= 3)
     await s.close()
 
-    # Safety 1: vad=0.026 with asd=0.55 (< 0.70) is NOT rescued into speech (buffers passively
-    # in _lead_in and drops silently once quiet audio follows).
+    # Weak lip evidence alone cannot confirm a barge-in.
     faces_low = Faces(asd=0.55)
     s_low, outs_low, _ = session(faces=faces_low)
-    s_low.vad = MidDipVad()
     s_low.playback(True)
     await s_low.start()
     s_low.push_audio(packet(2500))
@@ -2954,10 +2790,9 @@ async def run():
     await until(lambda: len(outs_low) >= 1 and s_low._inbox.empty() and not s_low._pending)
     await s_low.close()
 
-    # Safety 2: vad=0.026 with quiet RMS (packet 100) over asd=0.90 is NOT rescued.
+    # A quiet playback tail alone cannot confirm a barge-in.
     faces_q = Faces(asd=0.90)
     s_q, outs_q, _ = session(faces=faces_q)
-    s_q.vad = MidDipVad()
     s_q.playback(True)
     await s_q.start()
     s_q.push_audio(packet(100))
@@ -2982,6 +2817,123 @@ asyncio.run(run())
     assert report["quiet"] == [[False, "silenced_no_voice"]]
 
 
+def test_voice_range_uses_live_tracks_without_changing_the_owner_or_learning_companions():
+    result = _run(
+        """
+class Group(Faces):
+    tracks = []
+    def tracks_at(self, t):
+        return self.tracks
+    def present(self, track, t0, t1):
+        return any(f['track_id'] == track for f in self.tracks)
+    def mouth(self, track, t0, t1):
+        return self.others_mouth if track == 3 else 0.0
+
+async def run(limit):
+    faces = Group()
+    s, outs, decs = session(faces, solo_fast=True, stay_m=limit)
+    await s.start()
+    for dist, other, mouth, asd in [
+        (0.6, None, 0, 0.95), (1.0, None, 0, 0.95), (1.2, None, 0, 0.95),
+        (0.6, 0.85, 0.9, 0.02), (0.6, 0.85, 0.9, 0.94),
+        (0.6, 1.4, 0.9, 0.02), (0.6, 1.4, 0.9, 0.94),
+        (1.3, 0.7, 0.9, 0.01), (None, None, 0, 0.99),
+        (float('nan'), None, 0, 0.99), (0, None, 0, 0.99),
+        (0.6, 1.4, 0, 0.02), (0.6, 1.4, 0, None),
+    ]:
+        faces.tracks = [dict(track_id=7, distance_m=dist)]
+        if other is not None:
+            faces.tracks.append(dict(track_id=3, distance_m=other))
+        faces.others_mouth, faces.asd = mouth, asd
+        count = len(outs)
+        s.push_audio(packet(2000))
+        assert await until(lambda: len(outs) > count)
+    await s.close()
+    return [s.owner, s.enrolled_s, [(bool(any(p)), a, r) for p, a, r in outs]]
+
+report([asyncio.run(run(1.0)), asyncio.run(run(1.25))])
+"""
+    )
+    (owner, enrolled, outputs), (_, _, wider) = result
+    assert owner == 7 and enrolled == pytest.approx(0.08)
+    assert len(outputs) == 13
+    assert [i for i, (_, accepted, _) in enumerate(outputs) if accepted] == [0, 3, 4, 7]
+    assert [r for _, _, r in outputs if r == "kept_nearby"] == ["kept_nearby"] * 3
+    assert all(has_audio == accepted for has_audio, accepted, _ in outputs)
+    assert all(item[1] for item in wider[:3])
+
+
+def test_gate_without_silero_keeps_a_quiet_companion_and_blocks_the_same_sound_far_away():
+    result = _run(
+        """
+class FacesWithCompanion(Faces):
+    distance = 0.85
+    def tracks_at(self, t):
+        return [dict(track_id=7, distance_m=.6), dict(track_id=3, distance_m=self.distance)]
+    def present(self, track, t0, t1):
+        return track in (7, 3)
+
+async def run():
+    faces = FacesWithCompanion(asd=0.02, others_mouth=.9)
+    s, outs, decisions = session(faces, stay_m=1.0, solo_fast=True)
+    await s.start()
+    for distance, value in [(.85, 0), (.85, 50), (1.5, 50), (.85, 50)]:
+        faces.distance = distance
+        count = len(outs)
+        s.push_audio(packet(value))
+        assert await until(lambda: len(outs) > count)
+    await s.close()
+    report([[(a, any(p), r) for p, a, r in outs], s.enrolled_s, 'trendcoffee.vad' in sys.modules])
+
+asyncio.run(run())
+"""
+    )
+    outputs, enrolled, loaded = result
+    assert outputs == [
+        [False, False, "silenced_no_voice"],
+        [True, True, "kept_nearby"],
+        [False, False, "silenced_outside_range"],
+        [True, True, "kept_nearby"],
+    ]
+    assert enrolled == 0 and not loaded
+
+
+def test_voice_range_requires_fresh_matching_stream_and_checks_each_speaker():
+    result = _run(
+        """
+from types import SimpleNamespace
+
+class Crowd(Faces):
+    stale = False
+    def fresh(self, now, max_age=1.0):
+        return not self.stale
+    def present(self, track, t0, t1):
+        return True
+    def tracks_at(self, t):
+        return [dict(track_id=i, distance_m=d) for i, d in [(7, .6), (3, .8), (4, 1.6)]]
+    def active_speaker(self, track, *args, **kwargs):
+        return self.scores[track]
+
+faces = Crowd()
+s, _, _ = session(faces, stay_m=1.0)
+def scope(owner=7, stream='s1'):
+    span = SimpleNamespace(start=1, end=1.08, stream_id=stream)
+    return s._face_signals(owner, span)[-1]
+
+faces.scores = {7: .01, 3: .9, 4: .01}
+results = [scope(), scope(None), scope(stream='stale')]
+faces.scores[4] = .99
+results.append(scope())
+faces.scores[7] = .95
+results.append(scope())
+faces.stale = True
+results.append(scope())
+report(results)
+"""
+    )
+    assert result == ["group", "outside", "outside", "outside", "isolate", "outside"]
+
+
 def test_solo_fast_session_streams_raw_ambient_without_fader_cut_and_switches_strict_when_other_near():
     report = _run(
         """
@@ -2994,16 +2946,6 @@ class SceneFaces(Faces):
         return list(self.tracks)
 
 
-class ThresholdVad(Vad):
-    def packet(self, pcm):
-        v = int(np.frombuffer(pcm, dtype='<i2')[0])
-        if v <= 50:
-            self.last_probability = 0.01
-            return False
-        self.last_probability = 0.95
-        return True
-
-
 async def run():
     # Solo guest + distant seated guest at 2.5 m (> OTHER_NEAR_M 1.5 m) stays in solo_fast:
     # ambient packet keeps raw audio untouched (EdgeFader must NOT zero it after speech!),
@@ -3013,7 +2955,6 @@ async def run():
         tracks=[{'track_id': 7, 'distance_m': 0.6}, {'track_id': 9, 'distance_m': 2.5}],
     )
     s, outs, decs = session(faces=faces, solo_fast=True)
-    s.vad = ThresholdVad()
     await s.start()
     s.push_audio(packet(30))  # ambient before speech
     s.push_audio(packet(2000))  # solo speech -> kept_solo_fast immediately

@@ -5098,3 +5098,55 @@ Superseded by the campaigns entry below: the gift is now chosen from a campaign,
   `npx vite build` at about 11:10 (previous pages in `.runtime/static-rollback-2026-12-10-dine-in/`).
   The open kiosk screen shows it only after a reload. `npm run build` would delete the assets and then
   fail type checks in other tests.
+
+## VoiceGate mid-word CAM++ recheck — 2026-12-13
+
+- Implemented locally. No kiosk restart. CAM++ still rejects at 0.20. Inside a confirmed
+  turn, with visible speaking lips (ASD ≥ 0.70), VAD ≥ 0.50, no playback and no other
+  talking face, a full fresh score in [0.15, 0.20] can wait up to two 80 ms packets.
+  Only a newer window covering the held audio and scoring above 0.20 can release it
+  (`kept_soft_voice`). The 0.15 floor is provisional, based on the short dip to 0.161
+  in gate-195228-41. Onset and enrolment still use the original checks.
+- When the strict path can separate, a fresh CAM++ reject during confirmed speech
+  can continue to TSE through ASD 0.50–0.70 with VAD ≥ 0.50 (gate-192330-29).
+  A failed separation still silences rejected audio. Solo fast mode keeps its own path.
+- Offline replay against d38c5aa on 25 logs (6,621 rows, estimated pauses) recovered
+  two packets and routed six more to separation, with no newly rejected packets.
+  Simulated both success and failure. The logs contain neither target labels nor
+  separated audio, so this measures decisions only. See `tests/test_voice_gate.py`
+  (`-k test_cam`). Verify recovered speech and bystander leakage on labelled audio.
+
+## VoiceGate distance and nearby speakers — 2026-12-13
+
+- The kiosk sends the session's `presence_stay_m` to the AV worker at startup.
+  A live track qualifies at a positive distance strictly below that value
+  (currently 1.0 m). The entry distance and leave timer are unchanged.
+- Light-ASD identifies speaking tracks where available. Other tracks can use
+  mouth activity. Nearby companions can speak during an owned session
+  (`kept_nearby`). They neither replace the owner nor train the owner's CAM++ profile.
+- Missing or stale visual evidence, an out-of-range speaker alone, or a mixed
+  near/far scene without an identifiable nearby speaker results in silence.
+  During detected near/far overlap, only successfully separated owner audio may
+  pass. Failed separation never releases that mix. Logs and replays use `voice_scope`.
+- Distance comes from tracked faces. Off-camera talkers and incorrect visual
+  attribution remain possible. Verify speech retention and leakage with labelled
+  recordings at the kiosk. Local tests use simulated tracks and separator output.
+
+## VoiceGate without Silero decisions — 2026-12-13
+
+- The gate worker no longer loads Silero, and neither live gating nor PCM replay
+  runs a speech classifier. Nonzero microphone audio is a candidate even for a
+  short or quiet word. The session distance, speaking tracks, CAM++ checks and
+  separation rules still apply. This supersedes the Silero probability conditions
+  in the earlier mid-word recheck. Native Realtime turn detection is unchanged.
+- During playback, levels below −38 dBFS cannot start a local interruption.
+  Quiet word starts may travel with a confirmed onset. With closed lips, the
+  short tail allowance requires at least −38 dBFS. Below −50 dBFS, solo fast
+  mode still forwards the original ambient audio without opening a turn.
+  The normal enrolment and matching windows exclude levels below −50 dBFS.
+- Decision logs now carry `vad: null`. The `speech` field records packet eligibility.
+  The log comparison tool can still interpret records predating that field.
+  Captured PCM replays use the same activity rule as the worker.
+- No device restart. Packet size remains 80 ms. Check ambient noise, barge-in
+  and guest retention on labelled kiosk recordings before drawing conclusions
+  about real-world speech accuracy or latency.

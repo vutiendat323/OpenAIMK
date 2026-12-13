@@ -343,7 +343,7 @@ def speaker_host(svc):
         def __init__(self):
             self.playback_states = []
 
-        async def begin(self, generation, session_id, callback, track_id):
+        async def begin(self, generation, session_id, callback, track_id, stay_m):
             self.callback = callback
 
         async def playback(self, playing):

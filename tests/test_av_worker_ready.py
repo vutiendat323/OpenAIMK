@@ -209,10 +209,10 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
             return True
 
         def tracks_at(self, t):
-            return []
+            return [{"track_id": 4, "distance_m": 1.1}]
 
         def active_speaker(self, *args, **kwargs):
-            return None
+            return 0.95
 
     bridges = []
 
@@ -230,6 +230,9 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
         def pin(self, track_id):
             self.pins.append(track_id)
 
+        async def wait_for_evidence(self, faces, t0, t1, *, timeout, track_id=None):
+            pass
+
         def offer(self, pcm, rate, channels):
             self.offered.append(pcm)
             t = len(self.offered) * 0.08
@@ -237,15 +240,6 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
 
         async def close(self):
             self.closed = True
-
-    class Vad:
-        last_probability = 0.0
-
-        def reset(self):
-            pass
-
-        def packet(self, pcm):
-            return False
 
     fakes = {
         "audio": ModuleType("audio"),
@@ -268,13 +262,16 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
 
     async def run():
         worker = worker_module.Worker()
-        worker.diarizer, worker.vad = None, Vad()  # models from load()
+        worker.diarizer = None
         worker.embedder = worker.separator = None
         worker.media_ready = lambda: True
         worker.listen_faces = lambda url, generation: asyncio.sleep(0)
-        await worker.begin({"generation": 1, "session_id": "s1", "track_id": 4})
+        await worker.begin(
+            {"generation": 1, "session_id": "s1", "track_id": 4, "presence_stay_m": 1.05}
+        )
         session = worker.session
         assert isinstance(session, GateSession) and worker.stream is None
+        assert session.stay_m == 1.05
         assert worker.bot is None and worker.bot_sink is None  # gate mode skips Trend voiceprint
         bridge = bridges[0]
         assert bridge.pins == [4] and session.owner == 4
@@ -286,8 +283,11 @@ def test_gate_mode_begins_a_gate_session_instead_of_the_speaker_stream(monkeypat
         assert bridge.offered == [pcm]
         event = await asyncio.wait_for(worker.output.get(), 1)
         assert event["type"] == "pcm" and event["generation"] == 1
-        assert base64.b64decode(event["data"]) == bytes(2560)  # no speech: silence
+        assert base64.b64decode(event["data"]) == bytes(2560)  # outside the session range
         assert event["accepted"] is False and worker.last_level > 0
+        rejected = worker.output.get_nowait()
+        assert rejected["verdict"] == "REJECT"
+        assert rejected["source"] == "silenced_outside_range"
 
         played = []
         session.playback = played.append
@@ -499,14 +499,13 @@ def test_a_mossformer2_checkpoint_that_fails_its_manifest_falls_back_to_bsrnn(
     assert any(level == "warning" and "no manifest" in line for level, line in log.lines)
 
 
-def test_gate_mode_does_not_load_the_diarizer(monkeypatch):
+def test_gate_mode_does_not_load_silero_or_the_diarizer(monkeypatch):
     worker_module = _worker_module()
     built, warmed = _fake_models(monkeypatch, worker_module)
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     worker = worker_module.Worker()
     worker.load()
-    assert sorted(built) == ["mossformer2", "silero", "titanet"]
-    assert worker.vad.args == (worker_module.ROOT / ".runtime/models/silero_vad.onnx",)
+    assert sorted(built) == ["mossformer2", "titanet"]
     # One warmed TSE thread per worker, shared by every guest's gate session.
     assert warmed == [worker.separator] and worker.tse_pool == "pool"
 
@@ -556,7 +555,6 @@ def test_passthrough_mode_skips_models_and_forwards_unmodified_pcm(monkeypatch):
     worker = worker_module.Worker()
     worker.load()
     assert worker.diarizer is None
-    assert worker.vad is None
     assert worker.embedder is None
     assert worker.separator is None
     assert worker.av_separator is None

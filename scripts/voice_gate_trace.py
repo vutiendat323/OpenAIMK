@@ -1,4 +1,4 @@
-"""Reads kiosk voice-gate decision logs: where lip sync cut speech and where the VAD started late.
+"""Reads kiosk voice-gate decision logs: where lip sync cut speech and where packet activity started late.
 
     python3 -I scripts/voice_gate_trace.py [--json] .runtime/voice-gate/gate-HHMMSS-N.jsonl ...
 
@@ -6,10 +6,9 @@ Overlap: speech while another visible face talked and what happened to it (TSE s
 raw mix sent, or cut); the times of every TSE call are in av-worker.log ("TSE calls this guest").
 Lip-sync cuts: runs of `silenced_lip_sync` packets (80 ms each) with their length, lowest lip-sync
 score and whether the guest's face was talking (ASD >= 0.7, Trend silent): a cut over a talking
-face is the suspect kind. VAD onsets: the first speech packet of each run carries the packets just
-before it (`onset`, written by trendcoffee/gate_session.py); a speech-level packet there means the
-VAD said "speech" late and the word's start went to Trend as silence. Since 2026-11-16 the gate
-sends up to two such packets with their utterance (`kept_lead_in`); they are counted per utterance.
+face is the suspect kind. The first active packet of each run carries levels from the packets just
+before it (`onset`, written by trendcoffee/gate_session.py). Older logs also include VAD scores.
+Count buffered word starts (`kept_lead_in`) per utterance.
 Numbers only; reads files.
 """
 
@@ -154,7 +153,7 @@ def show(result: dict) -> None:
     )
     o = result["onsets"]
     print(
-        f"  VAD onsets while Trend is silent: {o['runs']} runs, word start missed in "
+        f"  Audio onsets while Trend is silent: {o['runs']} runs, word start missed in "
         f"{o['missed']} ({o['during_playback']} runs during Trend's playback not counted)"
     )
     lead = o["lead_in"]
@@ -166,7 +165,7 @@ def show(result: dict) -> None:
         pairs = zip(m["pre_vad"], m["pre_rms_dbfs"], strict=True)
         pre = ", ".join(f"{vad}/{level}" for vad, level in pairs)
         print(
-            f"   ! {_clock(m['t'])} ~{m['ms']} ms before the VAD onset (vad/dBFS: {pre}; "
+            f"   ! {_clock(m['t'])} ~{m['ms']} ms before the audio onset (vad/dBFS: {pre}; "
             f"onset {m['onset_rms_dbfs']} dBFS, {m['reason']})"
         )
 

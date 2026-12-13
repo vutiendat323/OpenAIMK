@@ -2222,7 +2222,13 @@ class InteractionHost:
 
             stage = "av_fusion"
             self.fusion_owner = self.policy.track_id
-            await self.fusion.begin(generation, secrets.token_hex(16), fused, self.fusion_owner)
+            await self.fusion.begin(
+                generation,
+                secrets.token_hex(16),
+                fused,
+                self.fusion_owner,
+                self.session_timing["presence_stay_m"],
+            )
             self._check(generation)
             # Initialize Fusion and native voice before allowing guest audio through.
             self.voice_active = True

@@ -106,6 +106,159 @@ def ready(gate, tse=False):
     gate.set_enrolment(voiceprint_ready=True, tse_ready=tse)
 
 
+def test_range_blocks_solo_passthrough_and_never_enrolls_nearby_companions():
+    gate = VoiceGate(solo_fast=True)
+    gate.reset(7)
+    ready(gate)
+    group = sig(0, scope="group", guest_asd=0.95, guest_voice=0.01)
+    assert not gate.may_enroll(group)
+    assert gate.step(group)[0].reason == "kept_nearby"
+    for i, scope in enumerate(("outside", "isolate"), 1):
+        s = sig(i, scope=scope, guest_asd=0.99, guest_voice=0.9, playing=True)
+        out = gate.step(s)[0]
+        assert not out.accepted and not any(out.pcm)
+    gate.reset(None)
+    assert not gate.step(group)[0].accepted
+
+
+def test_near_far_overlap_only_forwards_successfully_separated_audio():
+    for audio in (None, b"short", pcm(42) * TSE_HOP_PACKETS):
+        gate = VoiceGate(solo_fast=True)
+        gate.reset(7)
+        ready(gate, tse=True)
+        assert not run(
+            gate,
+            [
+                sig(i, scope="isolate", guest_asd=0.99, others_talking=True)
+                for i in range(TSE_HOP_PACKETS)
+            ],
+        )
+        (request,) = gate.take_tse_requests()
+        outs = gate.separated(request.id, audio)
+        assert len(outs) == TSE_HOP_PACKETS
+        if audio and len(audio) > PACKET_BYTES:
+            assert all(o.accepted and o.pcm == pcm(42) for o in outs)
+        else:
+            assert all(not o.accepted and not any(o.pcm) for o in outs)
+
+
+def cam_packet(i, score=0.161, **kw):
+    fields = dict(guest_asd=0.995, vad=0.97, guest_voice=score, voice_lips=0.62, voice_from=-0.96)
+    return sig(i, **{**fields, **kw})
+
+
+def cam_turn(*, fast=False, tse=False):
+    from trendcoffee.av_worker import campp_thresholds
+
+    gate = VoiceGate(thresholds=campp_thresholds(), solo_fast=fast)
+    gate.reset(7)
+    ready(gate, tse=tse)
+    assert gate.step(cam_packet(0, 0.56, voice_from=-1.04))[0].accepted
+    return gate
+
+
+def test_cam_dip_waits_for_a_new_score_without_losing_the_middle_of_the_word():
+    # gate-195228-41: ASD .995/.994/.990, CAM++ .161/.161/.369.
+    for fast in (False, True):
+        gate = cam_turn(fast=fast, tse=fast)
+        assert not gate.step(cam_packet(1, others_near=not fast))
+        assert not gate.step(cam_packet(2, others_near=not fast))
+        out = gate.step(cam_packet(3, 0.369, voice_from=-0.80, others_near=not fast))
+        assert [o.pcm for o in out] == [pcm(1), pcm(2), pcm(3)]
+        assert all(o.accepted and o.forward for o in out)
+        assert [o.late for o in out] == [True, True, False]
+        assert not gate.may_enroll(cam_packet(1))
+
+
+def test_silero_probability_cannot_change_cam_recovery_or_enrolment():
+    for probability in (None, 0.0, 0.99):
+        gate = cam_turn()
+        assert gate.may_enroll(sig(0, guest_asd=0.9, vad=probability))
+        assert not gate.step(cam_packet(1, vad=probability))
+        recovered = gate.step(cam_packet(2, 0.52, voice_from=-0.80, vad=probability))
+        assert [p.pcm for p in recovered if p.accepted] == [pcm(1), pcm(2)]
+
+
+def test_cam_dip_preserves_order_behind_a_pending_lip_separation():
+    gate = cam_turn()
+    overlap = [
+        cam_packet(i, 0.3, others_talking=True, lips=True) for i in range(1, TSE_HOP_PACKETS + 1)
+    ]
+    assert not run(gate, overlap)
+    start = TSE_HOP_PACKETS + 1
+    speech = [
+        cam_packet(start, 0.41),
+        cam_packet(start + 1),
+        cam_packet(start + 2),
+        cam_packet(start + 3, 0.369, voice_from=0.16),
+    ]
+    assert not run(gate, speech)
+    for i in range(max(0, LOOKAHEAD_PACKETS - len(speech))):
+        gate.step(cam_packet(start + 4 + i, 0.45))
+    (request,) = gate.take_tse_requests()
+    out = gate.separated(request.id, b"".join(request.packets), kind="av")
+    assert [o.pcm for o in out[: len(overlap + speech)]] == [s.pcm for s in overlap + speech]
+
+
+def test_cam_dip_never_releases_on_repeated_or_unreliable_evidence():
+    for change in (
+        dict(guest_asd=0.1),
+        dict(guest_visible=False),
+        dict(others_talking=True),
+        dict(playing=True),
+        dict(speech=False),
+        dict(voice_from=-0.96),
+        dict(voice_from=0.16),  # newer, but started after the first held packet
+        dict(voice_fresh=False),
+        dict(voice_short=True),
+        dict(voice_played=True),
+        dict(guest_voice=None),
+        dict(guest_voice=0.12),
+    ):
+        gate = cam_turn()
+        assert not gate.step(cam_packet(1))
+        fields = dict(guest_voice=0.52, voice_from=-0.80)
+        fields.update(change)
+        out = gate.step(cam_packet(2, **fields))
+        assert out[0].t == 0.08 and not out[0].accepted and not any(out[0].pcm), change
+    gate = cam_turn()
+    assert not run(gate, [cam_packet(1), cam_packet(2)])
+    out = gate.step(cam_packet(3))
+    assert len(out) == 3 and all(not o.accepted for o in out)
+    gate = cam_turn()
+    assert not gate.step(cam_packet(1))
+    (discarded,) = gate.set_owner(8)
+    assert not discarded.accepted and not any(discarded.pcm)
+
+
+def test_cam_soft_gate_needs_an_open_turn_and_keeps_hard_rejects():
+    gate = cam_turn()
+    assert not gate.step(cam_packet(1, 0.08))[0].accepted
+    assert not gate.step(cam_packet(2))[0].accepted
+    gate = cam_turn()
+    assert not gate.step(cam_packet(1, guest_asd=0.25))[0].accepted
+    gate = cam_turn(fast=True)
+    assert not gate.step(cam_packet(1))
+    out = gate.step(cam_packet(2, 0.28, guest_asd=0.03, voice_from=-0.80))
+    assert len(out) == 2 and not any(o.accepted for o in out)
+
+
+def test_cam_reject_during_active_lips_continues_separation_without_exposing_mix():
+    # gate-192330-29: no second talking face, ASD fell from .773 to .618 and .597.
+    for success in (True, False):
+        gate = cam_turn(tse=True)
+        scores = [0.773, 0.618, 0.597, 0.56, 0.51, 0.50]
+        packets = [cam_packet(i + 1, 0.086, guest_asd=a) for i, a in enumerate(scores)]
+        assert not run(gate, packets)
+        (req,) = gate.take_tse_requests()
+        assert req.packets == tuple(s.pcm for s in packets)
+        out = gate.separated(req.id, pcm(20) * len(packets) if success else None)
+        assert len(out) == len(packets)
+        assert all(o.pcm == (pcm(20) if success else bytes(PACKET_BYTES)) for o in out)
+    gate = cam_turn(tse=True)
+    assert not gate.step(cam_packet(1, guest_asd=0.49))[0].accepted
+
+
 def test_voice_match_is_accepted_and_an_explicitly_silent_face_vetoes_it():
     gate = VoiceGate()
     gate.reset(7)
@@ -1011,18 +1164,15 @@ def test_a_phrase_start_without_asd_keeps_the_newest_1_9_s():
     assert all(outs[i].accepted for i in range(6, 32))
 
 
-# Word start before the VAD onset (user decision 2026-11-16). Silero can score a word's first
-# syllable under 0.5; that audio left as silence ("Thanh toán" heard as "Toán", 09:55:54 and
-# 13:01:55 on 2026-11-14). Up to two non-speech packets with VAD >= `lead_vad`, Trend silent and
-# nobody else talking, wait; they leave with the utterance when its first packet is accepted.
-def quiet(i, vad, **kw):
-    return sig(i, speech=False, vad=vad, **kw)
+# The driver marks a potential word start explicitly, independently of legacy VAD scores.
+def quiet(i, *, lead=False, **kw):
+    return sig(i, speech=False, rms_dbfs=-43.0 if lead else -96.0, **kw)
 
 
-def test_a_word_start_the_vad_scored_low_leaves_with_the_released_utterance():
+def test_a_buffered_word_start_leaves_with_the_released_utterance():
     gate = VoiceGate()
     gate.reset(7)
-    first = run(gate, [quiet(0, 0.01), quiet(1, 0.2), quiet(2, 0.1)])
+    first = run(gate, [quiet(0), quiet(1, lead=True), quiet(2, lead=True)])
     assert [(o.t, o.accepted, o.reason) for o in first] == [(0.0, False, "silenced_no_voice")]
     outs = run(gate, [sig(3 + i, guest_asd=0.9) for i in range(3)])
     assert [o.pcm for o in outs] == [pcm(i) for i in range(1, 6)]  # in microphone order
@@ -1034,7 +1184,7 @@ def test_a_word_start_the_vad_scored_low_leaves_with_the_released_utterance():
 def test_at_most_two_packets_before_the_onset_are_kept():
     gate = VoiceGate()
     gate.reset(7)
-    held = run(gate, [quiet(0, 0.2), quiet(1, 0.2), quiet(2, 0.2)])
+    held = run(gate, [quiet(0, lead=True), quiet(1, lead=True), quiet(2, lead=True)])
     assert [(o.t, o.accepted, o.late, o.forward) for o in held] == [(0.0, False, True, False)]
     outs = run(gate, [sig(3 + i, guest_asd=0.9) for i in range(3)])
     assert [o.pcm for o in outs] == [pcm(i) for i in range(1, 6)]
@@ -1044,14 +1194,14 @@ def test_at_most_two_packets_before_the_onset_are_kept():
 def test_the_word_start_is_silence_when_the_utterance_is_not_released():
     gate = VoiceGate()
     gate.reset(7)
-    run(gate, [quiet(0, 0.2), quiet(1, 0.2)])
-    outs = run(gate, [sig(2, guest_asd=0.4), sig(3, guest_asd=0.4), quiet(4, 0.0)])
+    run(gate, [quiet(0, lead=True), quiet(1, lead=True)])
+    outs = run(gate, [sig(2, guest_asd=0.4), sig(3, guest_asd=0.4), quiet(4)])
     assert not any(o.accepted for o in outs)
     assert [o.t for o in outs if o.forward] == [0.32]  # only the on-time pause is sent on
 
 
-def test_low_vad_or_another_face_talking_keeps_on_time_silence():
-    for kw in (dict(vad=0.02), dict(vad=0.2, others_talking=True)):
+def test_no_word_start_or_another_face_talking_keeps_on_time_silence():
+    for kw in (dict(vad=0.99), dict(lead=True, others_talking=True)):
         gate = VoiceGate()
         gate.reset(7)
         (out,) = gate.step(quiet(0, **kw))
@@ -1074,7 +1224,7 @@ def test_the_word_start_is_silence_before_an_overlap():
     other = VoiceGate()
     other.reset(7)
     ready(other, tse=True)
-    run(other, [quiet(0, 0.2), quiet(1, 0.2)])
+    run(other, [quiet(0, lead=True), quiet(1, lead=True)])
     outs = run(other, [sig(2, guest_asd=0.9, guest_voice=0.6, others_talking=True)])
     assert [(o.t, o.accepted) for o in outs] == [(0.0, False), (0.08, False)]
 
@@ -1082,7 +1232,7 @@ def test_the_word_start_is_silence_before_an_overlap():
 def test_a_changed_owner_silences_the_waiting_word_start():
     gate = VoiceGate()
     gate.reset(7)
-    run(gate, [quiet(0, 0.2)])
+    run(gate, [quiet(0, lead=True)])
     outs = gate.set_owner(9)
     assert [(o.t, o.accepted, o.forward) for o in outs] == [(0.0, False, False)]
     outs = run(gate, [sig(1 + i, guest_asd=0.9) for i in range(3)])
@@ -1094,7 +1244,7 @@ def test_a_word_start_over_a_lagging_silent_face_is_kept():
     # 2026-11-30) keeps it when the next ASD_LAG_PACKETS packets show moving lips.
     gate = VoiceGate()
     gate.reset(7)
-    run(gate, [quiet(0, 0.2, guest_asd=0.25), quiet(1, 0.2, guest_asd=0.4)])
+    run(gate, [quiet(0, lead=True, guest_asd=0.25), quiet(1, lead=True, guest_asd=0.4)])
     outs = run(gate, [sig(2 + i, guest_asd=0.9) for i in range(2)])
     assert [(o.t, o.accepted, o.reason) for o in outs[:2]] == [
         (0.0, True, "kept_lead_in"),
@@ -1107,7 +1257,7 @@ def test_with_a_voiceprint_the_word_start_follows_the_held_onset():
     gate = VoiceGate()
     gate.reset(7)
     ready(gate)
-    run(gate, [quiet(0, 0.1)])
+    run(gate, [quiet(0, lead=True)])
     outs = run(gate, [sig(1, guest_asd=0.9, guest_voice=0.8)])
     assert [(o.t, o.accepted, o.reason) for o in outs] == [
         (0.0, True, "kept_lead_in"),
@@ -1116,7 +1266,7 @@ def test_with_a_voiceprint_the_word_start_follows_the_held_onset():
     rejected = VoiceGate()
     rejected.reset(7)
     ready(rejected)
-    run(rejected, [quiet(0, 0.1)])
+    run(rejected, [quiet(0, lead=True)])
     outs = run(rejected, [sig(1, guest_asd=0.9, guest_voice=0.1)])
     assert not any(o.accepted for o in outs)
 
@@ -1913,7 +2063,7 @@ def test_a_released_turn_stays_open_across_a_short_pause_and_keeps_lead_in():
     assert [(o.reason, o.forward) for o in paid] == [("silenced_no_voice", False)]
     outs = gate.step(sig(3, speech=False, vad=0.01))
     assert [o.reason for o in outs] == ["silenced_no_voice"]
-    assert gate.step(sig(4, speech=False, vad=0.2, guest_asd=0.8)) == []  # buffered as lead-in
+    assert gate.step(quiet(4, lead=True, guest_asd=0.8)) == []  # buffered as lead-in
     assert gate.turn_open is True
     outs = gate.step(sig(5, guest_asd=0.85))
     assert [(round(o.t / 0.08), o.accepted, o.reason) for o in outs] == [
@@ -1992,18 +2142,16 @@ def test_a_released_turn_keeps_its_last_syllable_while_the_mouth_closes():
         released_turn(gate)
         voice = 0.47 if voiceprint else None
         tail = [
-            sig(5, guest_asd=0.2, vad=1.0, guest_voice=voice),
-            sig(6, guest_asd=0.16, vad=1.0, guest_voice=voice),
-            sig(7, guest_asd=0.045, vad=1.0, guest_voice=voice),
-            sig(8, guest_asd=0.06, vad=0.98, guest_voice=voice),
+            sig(5, guest_asd=0.2, rms_dbfs=-24.0, guest_voice=voice),
+            sig(6, guest_asd=0.16, rms_dbfs=-24.0, guest_voice=voice),
+            sig(7, guest_asd=0.045, rms_dbfs=-24.0, guest_voice=voice),
+            sig(8, guest_asd=0.06, rms_dbfs=-31.0, guest_voice=voice),
         ]
         outs = by_packet(run(gate, tail))
-        assert [(outs[i].accepted, outs[i].reason) for i in range(5, 9)] == [
-            (True, "kept_tail")
-        ] * 4
+        assert all(outs[i].accepted and outs[i].reason == "kept_tail" for i in range(5, 9))
         assert [outs[i].pcm for i in range(5, 9)] == [pcm(i) for i in range(5, 9)]
         assert not gate.turn_open  # four silent-face packets still end the turn
-        assert gate.step(sig(9, guest_asd=0.05, vad=1.0)) == []  # the next sound is a new onset
+        assert gate.step(sig(9, guest_asd=0.05, rms_dbfs=-24.0)) == []  # the next sound is a new onset
 
 
 def test_the_tail_ends_at_the_pause_and_does_not_come_back():
@@ -2014,9 +2162,9 @@ def test_the_tail_ends_at_the_pause_and_does_not_come_back():
         run(
             gate,
             [
-                sig(5, guest_asd=0.1, vad=0.9),
-                sig(6, guest_asd=0.1, vad=0.2),  # the pause after the word
-                sig(7, guest_asd=0.1, vad=0.9),  # somebody else, the guest's face still
+                sig(5, guest_asd=0.1, rms_dbfs=-24.0),
+                sig(6, guest_asd=0.1, rms_dbfs=-59.0),  # the pause after the word
+                sig(7, guest_asd=0.1, rms_dbfs=-24.0),  # somebody else, the guest's face still
             ],
         )
     )
@@ -2030,14 +2178,14 @@ def test_no_tail_for_another_voice_another_face_or_an_unknown_level():
     reject.reset(7)
     ready(reject)
     released_turn(reject)
-    out = by_packet(reject.step(sig(5, guest_asd=0.1, vad=1.0, guest_voice=0.2)))
+    out = by_packet(reject.step(sig(5, guest_asd=0.1, rms_dbfs=-24.0, guest_voice=0.2)))
     assert 5 not in out or not out[5].accepted
     other = VoiceGate()
     other.reset(7)
     released_turn(other)
-    out = by_packet(other.step(sig(5, guest_asd=0.1, vad=1.0, others_talking=True)))
+    out = by_packet(other.step(sig(5, guest_asd=0.1, rms_dbfs=-24.0, others_talking=True)))
     assert 5 not in out or (not out[5].accepted and out[5].reason == "silenced_overlap")
-    unknown = VoiceGate()  # no VAD probability: as before
+    unknown = VoiceGate()  # no level measurement
     unknown.reset(7)
     released_turn(unknown)
     out = by_packet(unknown.step(sig(5, guest_asd=0.1)))
@@ -2049,20 +2197,17 @@ def test_a_tail_starts_only_right_after_kept_audio():
     gate.reset(7)
     ready(gate)
     released_turn(gate)
-    hidden = by_packet(gate.step(sig(5, guest_visible=False, guest_asd=None, vad=1.0)))
+    hidden = by_packet(gate.step(sig(5, guest_visible=False, guest_asd=None, rms_dbfs=-24.0)))
     assert 5 not in hidden or not hidden[5].accepted  # an unknown voice while the face is gone
-    out = by_packet(gate.step(sig(6, guest_asd=0.1, vad=1.0)))
+    out = by_packet(gate.step(sig(6, guest_asd=0.1, rms_dbfs=-24.0)))
     assert 6 not in out or not out[6].accepted
 
 
-def test_may_enroll_rejects_low_vad_hangover_and_voice_reject():
-    # Live 2026-12-09 (gate-101944-44, gate-191911-75): Silero hangover (vad < 0.5) and packets
-    # already rejected against the guest voiceprint entered enrolment and degraded TitaNet scores.
+def test_may_enroll_rejects_pauses_and_voice_rejects_independently_of_vad():
     gate = VoiceGate()
     gate.reset(7)
-    assert gate.may_enroll(sig(0, guest_asd=0.95, vad=0.9)) is True
-    assert gate.may_enroll(sig(1, guest_asd=0.95, vad=0.18)) is False
-    assert gate.may_enroll(sig(2, guest_asd=0.95, vad=0.0)) is False
+    assert not gate.may_enroll(sig(0, guest_asd=0.95, vad=1.0, speech=False))
+    assert gate.may_enroll(sig(1, guest_asd=0.95, vad=0.0))
     ready(gate, tse=False)
     assert gate.may_enroll(sig(3, guest_asd=0.95, vad=0.95, guest_voice=0.12)) is False
     assert gate.may_enroll(sig(4, guest_asd=0.95, vad=0.95, guest_voice=0.45)) is True
@@ -2187,26 +2332,26 @@ def test_short_or_playback_contaminated_voice_reject_does_not_cut_or_tse_solo_mo
     assert len(overlap.take_tse_requests()) == 1
 
 
-def test_loud_onset_non_speech_packet_enters_lead_in_even_when_vad_below_lead_vad():
+def test_buffered_onset_ignores_historical_vad_probability():
     # Live gate-174849-165 @193 ("đơn mới"): unvoiced/fricative Vietnamese word start at
     # -19.5..-24.1 dBFS scored vad=0.002 (< lead_vad=0.03) before Silero opened.
     gate = VoiceGate()
     gate.reset(7)
-    assert run(gate, [quiet(0, 0.002, loud_onset=True), quiet(1, 0.002, loud_onset=True)]) == []
+    assert run(gate, [quiet(0, lead=True, vad=0.002), quiet(1, lead=True, vad=0.002)]) == []
     outs = run(gate, [sig(2, guest_asd=0.9), sig(3, guest_asd=0.9)])
     assert [(o.accepted, o.reason) for o in outs[:2]] == [(True, "kept_lead_in")] * 2
     assert [o.pcm for o in outs] == [pcm(0), pcm(1), pcm(2), pcm(3)]
 
-    # Safety: loud_onset never buffers during overlap, and drops when unconfirmed.
+    # No buffering during overlap or release without confirmation.
     g = VoiceGate()
     g.reset(7)
-    (out,) = g.step(quiet(0, 0.002, loud_onset=True, others_talking=True))
+    (out,) = g.step(quiet(0, lead=True, vad=0.002, others_talking=True))
     assert (out.accepted, out.late, out.reason) == (False, False, "silenced_no_voice")
 
     unconf = VoiceGate()
     unconf.reset(7)
-    run(unconf, [quiet(0, 0.002, loud_onset=True), quiet(1, 0.002, loud_onset=True)])
-    outs_u = run(unconf, [sig(2, guest_asd=0.4), sig(3, guest_asd=0.4), quiet(4, 0.0)])
+    run(unconf, [quiet(0, lead=True, vad=0.002), quiet(1, lead=True, vad=0.002)])
+    outs_u = run(unconf, [sig(2, guest_asd=0.4), sig(3, guest_asd=0.4), quiet(4)])
     assert not any(o.accepted for o in outs_u)
     assert [o.reason for o in outs_u[:2]] == ["silenced_no_voice"] * 2
 
@@ -2236,19 +2381,19 @@ def test_sustained_solo_moving_lips_releases_oblique_turn_at_hold_limit():
     assert [(o.accepted, o.reason) for o in outs[:7]] == [(True, "kept_hold_limit")] * 7
     assert [(o.accepted, o.reason) for o in outs[7:]] == [(True, "kept_confirmed")] * 3
 
-    # Guard 1: hangover/paused clicks (live gate-173101-160 @0..3, only 1 non-paused packet) drop.
+    # Guard 1: one click followed by a pause cannot establish sustained moving lips.
     click = VoiceGate(th)
     click.reset(7)
     ready(click)
     click_seq = [
         sig(0, guest_asd=0.655, vad=0.57),
-        sig(1, guest_asd=0.521, vad=0.012),
-        sig(2, guest_asd=0.331, vad=0.004),
-        sig(3, guest_asd=0.509, vad=0.062),
+        sig(1, guest_asd=0.521, speech=False),
+        sig(2, guest_asd=0.331, speech=False),
+        sig(3, guest_asd=0.509, speech=False),
         *[sig(4 + i, speech=False) for i in range(PHRASE_GAP_PACKETS + 1)],
     ]
     click_outs = [o for o in run(click, click_seq) if round(o.t / 0.08) < 4]
-    assert [o.reason for o in click_outs] == ["silenced_unconfirmed"] * 4
+    assert [o.reason for o in click_outs] == ["silenced_unconfirmed"] + ["silenced_no_voice"] * 3
 
     # Guard 2: others_talking or clean voice reject still blocks sustained-lips release.
     ov_gate = VoiceGate(th)
@@ -2456,7 +2601,7 @@ def test_solo_rising_asd_wait_holds_across_brief_dip_into_high_asd():
 def test_solo_fast_passes_ambient_and_speech_with_zero_hold_and_no_zeros():
     gate = VoiceGate(solo_fast=True)
     gate.reset(7)
-    (amb,) = gate.step(quiet(0, 0.01, guest_asd=0.05))
+    (amb,) = gate.step(quiet(0, guest_asd=0.05))
     assert amb.pcm == pcm(0)  # raw ambient PCM preserved, never zeroed
     assert (amb.accepted, amb.reason, amb.late, amb.forward) == (
         False,
@@ -2506,10 +2651,10 @@ def test_solo_fast_switches_to_strict_gate_and_tse_on_nearby_or_talking_second_f
     gate.reset(7)
     assert gate.step(sig(0, guest_asd=0.50, vad=0.95, others_near=True)) == []  # strict hold!
     # End that utterance cleanly and verify cooldown keeps strict gating active.
-    run(gate, [quiet(1, 0.0, guest_asd=0.05)])
+    run(gate, [quiet(1, guest_asd=0.05)])
     assert gate.step(sig(2, guest_asd=0.50, vad=0.95)) == []  # still in multi-face cooldown!
     # Drain remaining cooldown packets silently, then verify solo pass-through resumes.
-    run(gate, [quiet(3 + i, 0.0, guest_asd=0.05) for i in range(MULTI_FACE_HOLD_PACKETS)])
+    run(gate, [quiet(3 + i, guest_asd=0.05) for i in range(MULTI_FACE_HOLD_PACKETS)])
     (back,) = gate.step(sig(3 + MULTI_FACE_HOLD_PACKETS, guest_asd=0.50, vad=0.95))
     assert (back.accepted, back.reason, back.late) == (True, "kept_solo_fast", False)
 
@@ -2592,7 +2737,7 @@ def test_playback_multi_face_never_emits_silenced_echo_keeps_lagged_barge_in_and
                 sig(i, guest_asd=0.05, vad=0.95, playing=True, others_talking=True)
                 for i in range(6)
             ),
-            quiet(6, 0.0, guest_asd=0.05, playing=True),
+            quiet(6, guest_asd=0.05, playing=True),
         ],
     )
     assert outs_other and not any(o.accepted for o in outs_other)

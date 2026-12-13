@@ -210,6 +210,7 @@ def test_fusion_begin_waits_for_matching_worker_session_ready():
             pass
 
         async def write(message):
+            assert message["presence_stay_m"] == 1.25
             sent.set()
 
         async def event(message):
@@ -217,7 +218,7 @@ def test_fusion_begin_waits_for_matching_worker_session_ready():
 
         fusion.start, fusion._write = start, write
         reader = asyncio.create_task(fusion._read())
-        begin = asyncio.create_task(fusion.begin(7, "fixture", event))
+        begin = asyncio.create_task(fusion.begin(7, "fixture", event, 9, 1.25))
         try:
             await sent.wait()
             await asyncio.sleep(0)

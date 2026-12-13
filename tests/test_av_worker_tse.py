@@ -284,16 +284,6 @@ class _Faces:
         return {"track_id": 4}
 
 
-class _Vad:
-    last_probability = 0.0
-
-    def reset(self):
-        pass
-
-    def packet(self, pcm):
-        return False
-
-
 class _Crops:
     instances = []
 
@@ -356,7 +346,7 @@ def _begin_gate(monkeypatch, tmp_path, av_separator):
 
     async def run():
         worker = worker_module.Worker()
-        worker.vad, worker.embedder, worker.separator = _Vad(), None, None
+        worker.embedder, worker.separator = None, None
         worker.av_separator = av_separator
         worker.media_ready = lambda: True
         worker.listen_faces = lambda url, generation: asyncio.sleep(0)
@@ -569,7 +559,7 @@ def test_begin_gate_wires_bot_voiceprint_and_campp_short_window_settings(monkeyp
 
     async def run():
         worker = worker_module.Worker()
-        worker.vad, worker.embedder, worker.separator = _Vad(), None, None
+        worker.embedder, worker.separator = None, None
         worker.embedder_kind = "campp"
         worker.media_ready = lambda: True
         worker.listen_faces = lambda url, generation: asyncio.sleep(0)

@@ -4,7 +4,7 @@
         [--voice-match F] [--out approved.wav]
 
 CAPTURE is a `.runtime/voice-gate/capture-<HHMMSS>.jsonl` file written with
-`TREND_VOICE_GATE_CAPTURE=1`. Speech is recomputed with Silero VAD, the recorded face/ASD events
+`TREND_VOICE_GATE_CAPTURE=1`. PCM activity and the recorded face/ASD events
 feed the same `VoiceGate` with the chosen thresholds, and a one-line JSON summary of decisions per
 reason goes to stdout. `--out` writes the accepted audio (16 kHz mono int16 WAV) for listening.
 Voice scores and target speaker extraction are not recomputed: the replay runs the ASD-only rules
@@ -28,13 +28,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from trendcoffee.gate_session import packet_activity  # noqa: E402
 from trendcoffee.voice_gate import DEFAULT_THRESHOLDS, Signals, Thresholds, VoiceGate  # noqa: E402
 
-SILERO_VAD = ROOT / ".runtime/models/silero_vad.onnx"
 SAMPLE_RATE = 16000
-LIMITS = "asd_vad_only"
+LIMITS = "asd_pcm_only"
 LIMITS_TEXT = (
-    "Limits: the replay reproduces only the VAD and face/ASD rules of the gate (guest voiceprint "
+    "Limits: the replay reproduces only the PCM and face/ASD rules of the gate (guest voiceprint "
     "not ready, no target speaker extraction). Voice scores (TitaNet) and TSE are not "
     "recomputed, so rules that need them are not exercised offline."
 )
@@ -54,12 +54,11 @@ def read_capture(path: Path) -> list[dict[str, Any]]:
 
 
 def replay(
-    packets: list[dict[str, Any]], vad: Any, thresholds: Thresholds = DEFAULT_THRESHOLDS
+    packets: list[dict[str, Any]], thresholds: Thresholds = DEFAULT_THRESHOLDS
 ) -> tuple[dict[str, Any], bytes]:
     """Feeds the packets to a fresh gate; returns (summary, accepted audio)."""
     gate = VoiceGate(thresholds)
     gate.reset(GUEST)
-    vad.reset()
     reasons: Counter[str] = Counter()
     approved = bytearray()
     accepted = 0
@@ -74,14 +73,17 @@ def replay(
 
     for packet in packets:
         pcm = base64.b64decode(packet["pcm"])
+        speech, rms = packet_activity(pcm, bool(packet["playing"]))
         signals = Signals(
             t=float(packet["t"]),
             pcm=pcm,
-            speech=bool(vad.packet(pcm)),
-            vad=getattr(vad, "last_probability", None),
+            speech=speech,
+            rms_dbfs=rms,
             guest_asd=packet["guest_asd"],
             guest_visible=bool(packet["guest_visible"]),
             others_talking=bool(packet["others_talking"]),
+            others_near=bool(packet.get("others_near")),
+            scope=packet.get("voice_scope", "owner"),
             playing=bool(packet["playing"]),
         )
         take(gate.step(signals))
@@ -107,7 +109,7 @@ def write_wav(path: Path, pcm: bytes) -> None:
         wav.writeframes(pcm)
 
 
-def main(argv: list[str] | None = None, *, vad: Any = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n\n")[0],
         epilog=LIMITS_TEXT,
@@ -129,14 +131,10 @@ def main(argv: list[str] | None = None, *, vad: Any = None) -> int:
     )
     parser.add_argument("--out", type=Path, help="write the accepted audio as a 16 kHz mono WAV")
     args = parser.parse_args(argv)
-    if vad is None:
-        from trendcoffee.vad import SileroVad  # needs numpy + onnxruntime (perception env)
-
-        vad = SileroVad(SILERO_VAD)
     thresholds = replace(
         DEFAULT_THRESHOLDS, asd_accept=args.asd_accept, voice_match=args.voice_match
     )
-    summary, approved = replay(read_capture(args.capture), vad, thresholds)
+    summary, approved = replay(read_capture(args.capture), thresholds)
     print(json.dumps(summary))
     if args.out is not None:
         write_wav(args.out, approved)

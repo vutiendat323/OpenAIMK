@@ -1,6 +1,6 @@
 """Drives the kiosk voice gate for one phiên phục vụ from the existing perception adapters.
 
-Per 80 ms microphone packet it builds the gate's `Signals` (VAD, the guest's pinned ASD, guest
+Per 80 ms microphone packet it builds the gate's `Signals` (PCM activity, the guest's pinned ASD, guest
 visible, other faces talking, Trend playing, guest and Trend voice scores), steps `VoiceGate`,
 enrols the guest's voiceprint and TSE enrolment from clear solo guest speech, answers every TSE
 request (AV-MossFormer2 on the guest's lip crops, with the TSE enrolment once it exists; once
@@ -83,21 +83,18 @@ NEAR_FACE_M = 0.8  # media readiness: a live face within this distance
 OTHER_NEAR_M = 1.5
 ONSET_PRE_PACKETS = 4  # non-speech packets traced before the first speech packet of a run
 ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS, speech -18..-30)
-# Strictly above the measured kiosk room-noise floor (max -35.3 dBFS across 151 pre-onset
-# silence packets): loud unvoiced Vietnamese word starts Silero scores < lead_vad (0.03).
-LOUD_ONSET_DBFS = -34.0
-ONSET_NEAR_DB = 10.0  # a pre-onset packet this close to the onset's level sounds like the word
-# Split-role VAD thresholds (2026-12-08): exclude quiet Silero hangover tails from TitaNet's 1 s
-# window (`_voice_scores`), and keep audible mid-turn syllables when Silero dips below 0.5 while
-# the guest's lips are moving (`turn_open`).
-HANGOVER_VAD_MAX = 0.5
-HANGOVER_SILENCE_DBFS = -50.0
-ENROL_MIN_DBFS = HANGOVER_SILENCE_DBFS  # keep RNNoise-muted silence out of enrolment and TitaNet
-OPEN_TURN_VAD_MIN = 0.15
-# Loud double-talk barge-in syllables (rms >= LOUD_ONSET_DBFS, guest_asd >= asd_accept)
-# whose Silero VAD dips below lead_vad under AEC/DFN3 (live gate-090838-18 09:09:36.173:
-# vad=0.026, rms=-24.6 dBFS, asd>=0.86).
-BARGE_LOUD_VAD_MIN = 0.01
+ONSET_NEAR_DB = 10.0
+ENROL_MIN_DBFS = -50.0  # keep muted audio out of enrolment and voice matching
+
+
+def packet_activity(pcm: bytes, playing: bool) -> tuple[bool, float]:
+    """Treat nonzero PCM as a candidate, even for very quiet speakers.
+
+    While the kiosk plays, quiet residual audio must not start a local interruption.
+    The input level for enrolment is checked separately from audio forwarding.
+    """
+    rms = _rms_dbfs(pcm)
+    return any(pcm) and (not playing or rms >= ONSET_SPEECH_DBFS), rms
 
 
 @dataclass
@@ -106,9 +103,7 @@ class _Pending:
 
     signals: Signals
     arrival: float  # time.monotonic() in push_audio
-    vad: float
     owner: int | None
-    rms_dbfs: float | None = None  # the packet's level as it arrived
     onset: dict | None = None  # first speech packet of a run: the packets just before it
     coverage: float | None = None  # crops over the newest LIPS_RECENT_S (None: AV off)
     av_skip: str | None = None  # why AV did not serve the TSE request of this packet
@@ -126,7 +121,6 @@ class GateSession:
         owner: int | None,
         bridge: Any,
         faces: Any,
-        vad: Any,
         embedder: Any,
         separator: Any,
         on_pcm: Callable[[bytes, bool, str], Awaitable[None]],
@@ -139,14 +133,15 @@ class GateSession:
         min_speech_dbfs: float | None = ENROL_MIN_DBFS,
         av_after_enrol: bool = False,
         solo_fast: bool = False,
+        stay_m: float | None = None,
         thresholds: Thresholds | None = None,
         min_score_packets: int = MIN_SCORE_PACKETS,
         embed_every_packets: int = EMBED_EVERY_PACKETS,
     ) -> None:
         self.owner = owner
+        self.stay_m = stay_m  # kiosk snapshot, absent for standalone gate replays
         self.bridge = bridge
         self.faces = faces
-        self.vad = vad
         self.embedder = embedder
         self.separator = separator
         self._min_speech_dbfs = min_speech_dbfs
@@ -181,8 +176,7 @@ class GateSession:
         self._pending: deque[_Pending] = deque()
         self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
         self._history_spans: deque[Any] = deque(maxlen=HISTORY_PACKETS)  # each one's AudioSpan
-        # VAD onset trace: (probability, level) of the latest non-speech packets.
-        self._pre_onset: deque[tuple[float, float]] = deque(maxlen=ONSET_PRE_PACKETS)
+        self._pre_onset: deque[float] = deque(maxlen=ONSET_PRE_PACKETS)
         self._in_speech = False
         self._last_t = -math.inf
         self._playing = False
@@ -252,7 +246,6 @@ class GateSession:
 
     async def start(self) -> None:
         self.gate.reset(self.owner)
-        self.vad.reset()
         self._open_log()
         self._open_capture()
         await self.bridge.start()
@@ -364,70 +357,21 @@ class GateSession:
             await self._step(pcm, span, arrival, playing)
 
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
-        speech = bool(self.vad.packet(pcm))
-        raw_prob = getattr(self.vad, "last_probability", None)
-        vad_prob = None if raw_prob is None else float(raw_prob)
-        probability = 0.0 if vad_prob is None else vad_prob
+        speech, rms = packet_activity(pcm, playing)
         owner = self.gate.owner
-        rms = _rms_dbfs(pcm)
-        th = self.gate.thresholds
-        candidate_speech = rms >= ONSET_SPEECH_DBFS and (
-            probability >= th.lead_vad
-            or (rms >= LOUD_ONSET_DBFS and (not playing or probability >= BARGE_LOUD_VAD_MIN))
-        )
-        if (speech or candidate_speech) and owner is not None and self._inbox.empty():
+        if speech and owner is not None and self._inbox.empty():
             # Waiting is worth it only while nothing queues behind this packet.
             await self.bridge.wait_for_evidence(
                 self.faces, span.start, span.end, timeout=ASD_WAIT_S, track_id=owner
             )
             owner = self.gate.owner
-        guest_asd, guest_visible, others_talking, others_near = self._face_signals(owner, span)
+        guest_asd, guest_visible, others_talking, others_near, scope = self._face_signals(
+            owner, span
+        )
+        if scope == "outside":
+            # Even the solo ambient path, fade tail and future TSE context must be silent.
+            pcm = bytes(len(pcm))
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
-        gate_speech = speech
-        if (
-            speech
-            and playing
-            and vad_prob is not None
-            and vad_prob < HANGOVER_VAD_MAX
-            and rms < ONSET_SPEECH_DBFS
-        ):
-            # Quiet Silero hangover while Trend starts speaking (2026-12-09 17:19:03.68:
-            # vad=0.012, rms=-49.4 dBFS over residual asd=0.975) must not fire a false
-            # kept_barge_in and interrupt Trend's reply.
-            gate_speech = False
-        if (
-            not speech
-            and not others_talking
-            and guest_visible
-            and guest_asd is not None
-            and rms >= ONSET_SPEECH_DBFS
-            and (
-                (
-                    self.gate.turn_open
-                    and not playing
-                    and guest_asd > th.asd_reject
-                    and probability >= OPEN_TURN_VAD_MIN
-                )
-                or (
-                    playing
-                    and (
-                        (
-                            probability >= th.lead_vad
-                            and (
-                                guest_asd >= th.asd_accept
-                                or (guest_asd >= th.asd_lips and rms >= LOUD_ONSET_DBFS)
-                            )
-                        )
-                        or (
-                            probability >= BARGE_LOUD_VAD_MIN
-                            and guest_asd >= th.asd_accept
-                            and rms >= LOUD_ONSET_DBFS
-                        )
-                    )
-                )
-            )
-        ):
-            gate_speech = True
         (
             guest_voice,
             voice_fresh,
@@ -437,9 +381,14 @@ class GateSession:
             voice_short,
             voice_played,
         ) = self._voice_scores(
-            pcm, gate_speech, guest_asd, t, vad=vad_prob, rms=rms, playing=playing
+            pcm,
+            speech and scope == "owner",
+            guest_asd,
+            t,
+            rms=rms,
+            playing=playing,
         )
-        onset = self._trace_onset(speech, probability, rms)
+        onset = self._trace_onset(speech, rms)
         coverage = None
         if self.av_off is None and self.crops is not None:
             coverage = self.crops.coverage(span.end - LIPS_RECENT_S, span.end)
@@ -447,7 +396,7 @@ class GateSession:
         signals = Signals(
             t=t,
             pcm=pcm,
-            speech=gate_speech,
+            speech=speech,
             guest_asd=guest_asd,
             guest_visible=guest_visible,
             others_talking=others_talking,
@@ -457,19 +406,17 @@ class GateSession:
             voice_silent_face=voice_silent_face,
             voice_from=voice_from,
             voice_lips=voice_lips,
-            vad=vad_prob,  # a non-speech packet may still be a word's start (`lead_vad`)
+            rms_dbfs=rms,
             lips=coverage is not None and coverage >= CROPS_MIN_COVERAGE,
             voice_short=voice_short,
             voice_played=voice_played,
-            loud_onset=(not gate_speech and not others_talking and rms >= LOUD_ONSET_DBFS),
             others_near=others_near,
+            scope=scope,
         )
         self._record(signals)
-        self._history.append(pcm)
+        self._history.append(bytes(len(pcm)) if scope == "group" else pcm)
         self._history_spans.append(span)
-        self._pending.append(
-            _Pending(signals, arrival, probability, owner, rms, onset, coverage)
-        )
+        self._pending.append(_Pending(signals, arrival, owner, onset, coverage))
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
         if self.gate.may_enroll(signals) and (
             self._min_speech_dbfs is None or rms >= self._min_speech_dbfs
@@ -494,7 +441,7 @@ class GateSession:
 
     def _face_signals(
         self, owner: int | None, span: Any
-    ) -> tuple[float | None, bool, bool, bool]:
+    ) -> tuple[float | None, bool, bool, bool, str]:
         from audio.domain.evidence import VISION_WINDOW_SECS
 
         now = time.time()
@@ -509,40 +456,75 @@ class GateSession:
         guest_visible = owner is not None and fresh and self.faces.present(owner, t0, t1)
         others_talking = False
         others_near = False
+        owner_near = group_speaking = far_speaking = far_present = False
+        limit = self.stay_m
+        if limit is not None and (
+            owner is None or not fresh or stream_id is None or span.stream_id != stream_id
+        ):
+            return guest_asd, False, False, False, "outside"
+        speaking = guest_asd is not None and guest_asd >= self.gate.thresholds.asd_lips
         if fresh:
             for track in self.faces.tracks_at(span.start):
                 other = track.get("track_id")
-                if other is None or other == owner:
+                if other is None or (limit is None and other == owner):
                     continue
                 dist = track.get("distance_m")
-                if dist is None or dist <= OTHER_NEAR_M:
-                    others_near = True
-                mouth = self.faces.mouth(other, t0, t1)
-                if mouth is not None and mouth >= MOUTH_ACTIVE:
+                if limit is None:
+                    near = dist is None or dist <= OTHER_NEAR_M
+                else:
+                    # Same strict boundary as PresencePolicy._near. The worker already
+                    # filters non-live tracks. A stale/unknown range is not permission.
+                    near = (
+                        type(dist) in (int, float)
+                        and 0 < dist < limit
+                        and self.faces.present(other, t0, t1)
+                    )
+                if other == owner:
+                    owner_near = near
+                    if guest_asd is None:
+                        mouth = self.faces.mouth(other, t0, t1)
+                        speaking = mouth is not None and mouth >= MOUTH_ACTIVE
+                    continue
+                others_near |= near
+                far_present |= not near
+                asd = None
+                if limit is not None:
+                    asd = self.faces.active_speaker(
+                        other, span.start, span.end, stream_id=stream_id, now=now
+                    )
+                if asd is None:
+                    mouth = self.faces.mouth(other, t0, t1)
+                    talking = mouth is not None and mouth >= MOUTH_ACTIVE
+                else:
+                    talking = asd >= self.gate.thresholds.asd_lips
+                if talking:
                     others_talking = True
-                    if others_near:
-                        break
-        return guest_asd, bool(guest_visible), others_talking, others_near
+                    group_speaking |= near
+                    far_speaking |= not near
+        scope = "owner"
+        if limit is not None:
+            if far_speaking or (not owner_near and speaking):
+                scope = "isolate" if owner_near and speaking else "outside"
+            elif group_speaking:
+                scope = "group"
+            elif not owner_near or (far_present and not speaking):
+                # Solo pass-through must not admit an unattributed voice in a mixed scene.
+                scope = "outside"
+        return guest_asd, bool(guest_visible), others_talking, others_near, scope
 
-    def _trace_onset(self, speech: bool, probability: float, rms: float) -> dict | None:
-        """The packets just before a run's first speech packet (VAD probability and level).
-
-        Silero can score a word's first syllable below its threshold: that audio leaves as
-        silence and, being non-speech, has no decision record. `missed` flags a speech-level
-        packet right before the onset (at least `ONSET_SPEECH_DBFS` and within `ONSET_NEAR_DB`
-        of the onset's level). Numbers only.
-        """
+    def _trace_onset(self, speech: bool, rms: float) -> dict | None:
+        """Keep only levels for the few packets before a new run."""
         onset = None
         if speech and not self._in_speech:
             onset = {
-                "pre": [{"vad": round(p, 3), "rms_dbfs": level} for p, level in self._pre_onset],
+                "pre": [{"rms_dbfs": level} for level in self._pre_onset],
                 "missed": any(
                     level >= max(ONSET_SPEECH_DBFS, rms - ONSET_NEAR_DB)
-                    for _, level in self._pre_onset
+                    for level in self._pre_onset
                 ),
             }
         if not speech:
-            self._pre_onset.append((probability, rms))
+            self._pre_onset.append(rms)
         self._in_speech = speech
         return onset
 
@@ -573,7 +555,6 @@ class GateSession:
         guest_asd: float | None = None,
         t: float = 0.0,
         *,
-        vad: float | None = None,
         rms: float | None = None,
         playing: bool = False,
     ) -> tuple[float | None, bool, bool, float | None, float | None, bool, bool]:
@@ -585,7 +566,9 @@ class GateSession:
         `asd_reject` (`Signals.voice_lips`), whether the window was shorter than `MIN_SCORE_PACKETS`
         (`Signals.voice_short`), and whether it included `playing=True` audio
         (`Signals.voice_played`)."""
-        if not speech:
+        if not speech or (
+            rms is not None and self._min_speech_dbfs is not None and rms < self._min_speech_dbfs
+        ):
             self._run_packets = 0
             self._quiet += 1
             if self._quiet > PHRASE_GAP_PACKETS and self._speech_packets:
@@ -601,12 +584,6 @@ class GateSession:
                 self._recent_short = False
                 self._recent_played = False
             return None, False, False, None, None, False, False
-        if rms is not None and (
-            (self._min_speech_dbfs is not None and rms < self._min_speech_dbfs)
-            or (vad is not None and vad < HANGOVER_VAD_MAX and rms < HANGOVER_SILENCE_DBFS)
-        ):
-            # Silero hangover / RNNoise-muted silence: keep it out of TitaNet's 1 s window and `voice_lips`.
-            return self._recent_scores()
         if self._run_packets == 0:
             self._run_id += 1
         self._run_packets += 1
@@ -985,7 +962,11 @@ class GateSession:
                 self.dropped += 1  # on-time silence not sent while the native input has a backlog
             if out.forward:
                 # The packet's microphone audio is the source of a fade-out tail (gate_fade).
-                original = pending.signals.pcm if pending is not None else None
+                original = (
+                    pending.signals.pcm
+                    if pending is not None and pending.signals.scope == "owner"
+                    else None
+                )
                 if not out.accepted and any(out.pcm):
                     pcm = out.pcm
                     self._fader.passthrough(out.t)
@@ -996,8 +977,10 @@ class GateSession:
                     self.console.forwarded(pcm, out.accepted)
                 except Exception:  # noqa: BLE001 - staff playback must not stop the audio
                     logger.exception("voice gate monitor playback failed")
-            # Speech packets, and a word start the VAD scored low that left with its utterance.
-            if pending is not None and (pending.signals.speech or out.accepted):
+            # Also report buffered word starts that left with the utterance.
+            if pending is not None and (
+                out.accepted or (pending.signals.speech and out.reason != "silenced_no_voice")
+            ):
                 self._decided(out, pending, handed)
 
     def _decided(self, out: Out, pending: _Pending, handed: float) -> None:
@@ -1007,12 +990,13 @@ class GateSession:
             "owner": pending.owner,
             "reason": out.reason,
             "accepted": out.accepted,
-            "speech": s.speech,  # the VAD's decision, for an offline replay of the core
-            "vad": round(pending.vad, 3),
+            "speech": s.speech,  # PCM candidate, retained for offline replay
+            "vad": None,  # compatibility with older gate logs
             "guest_asd": _round(s.guest_asd),
             "guest_visible": s.guest_visible,
             "others_talking": s.others_talking,
             "others_near": s.others_near,
+            "voice_scope": s.scope,
             "playing": s.playing,
             "guest_voice": _round(s.guest_voice),
             # the score was taken mostly on this speech run's audio / over the guest's silent face;
@@ -1030,7 +1014,7 @@ class GateSession:
             "delay_ms": round(max(0.0, handed - pending.arrival) * 1000.0, 1),
             "late": out.late,  # held or queued: its delay is not the live delay
             "dropped": self.dropped,
-            "rms_dbfs": pending.rms_dbfs,
+            "rms_dbfs": s.rms_dbfs,
             "tse_kind": out.tse_kind,  # the separator of a `separated` packet: "av", "voiceprint"
             "lips": s.lips,
             "crops_coverage": _round(pending.coverage),
@@ -1179,6 +1163,9 @@ class GateSession:
             "others_talking": s.others_talking,
             "playing": s.playing,
         }
+        if self.stay_m is not None:
+            line["voice_scope"] = s.scope
+            line["others_near"] = s.others_near
         try:
             self._capture.write(json.dumps(line) + "\n")
         except OSError:

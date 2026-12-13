@@ -225,7 +225,7 @@ def test_greeting_waits_for_voice_ready_and_is_not_repeated_on_reconnect(svc):
                 await super().stop_voice(thread)
 
         class Fusion:
-            async def begin(self, generation, session_id, callback, track_id):
+            async def begin(self, generation, session_id, callback, track_id, stay_m):
                 self.callback = callback
 
             async def playback(self, playing):
@@ -940,7 +940,7 @@ def test_fusion_failure_reconnects_without_repeating_greeting(svc, input_failure
         class Fusion:
             failed = False
 
-            async def begin(self, generation, session_id, callback, track_id):
+            async def begin(self, generation, session_id, callback, track_id, stay_m):
                 self.callback = callback
 
             async def audio(self, pcm):
@@ -1025,7 +1025,7 @@ def test_recent_fusion_rows_skip_silence_and_stay_bounded(svc):
 
     async def run():
         class Fusion:
-            async def begin(self, generation, session_id, callback, track_id):
+            async def begin(self, generation, session_id, callback, track_id, stay_m):
                 self.callback = callback
 
             async def playback(self, playing):
@@ -1095,7 +1095,7 @@ def test_recent_fusion_log_times_the_guests_transcript_and_native_backlog(svc):
 
     async def run():
         class Fusion:
-            async def begin(self, generation, session_id, callback, track_id):
+            async def begin(self, generation, session_id, callback, track_id, stay_m):
                 self.callback = callback
 
             async def playback(self, playing):
@@ -1166,8 +1166,8 @@ def test_kiosk_tells_fusion_when_presence_finds_the_guest_after_a_touch_start(sv
             def __init__(self):
                 self.begun, self.owners = [], []
 
-            async def begin(self, generation, session_id, callback, track_id):
-                self.begun.append(track_id)
+            async def begin(self, generation, session_id, callback, track_id, stay_m):
+                self.begun.append((track_id, stay_m))
 
             async def owner(self, track_id):
                 self.owners.append(track_id)
@@ -1191,7 +1191,8 @@ def test_kiosk_tells_fusion_when_presence_finds_the_guest_after_a_touch_start(sv
         try:
             await host.begin(manual=True)
             assert host.voice_ready and host.policy.track_id is None
-            assert fusion.begun == [None] and host.fusion_owner is None
+            assert fusion.begun == [(None, host.session_timing["presence_stay_m"])]
+            assert host.fusion_owner is None
             await host.observe(observation(1, clock.value))
             assert host.policy.track_id == 7
             assert fusion.owners == [7] and host.fusion_owner == 7

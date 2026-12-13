@@ -266,7 +266,7 @@ class FusionProcess:
                 with contextlib.suppress(Exception):
                     await self.on_event({"type": "error", "generation": self.generation})
 
-    async def begin(self, generation, session_id, on_event, track_id=None):
+    async def begin(self, generation, session_id, on_event, track_id=None, stay_m=1.0):
         await self.start()
         self.generation, self.on_event = generation, on_event
         await self._session_command(
@@ -275,6 +275,7 @@ class FusionProcess:
                 "generation": generation,
                 "session_id": session_id,
                 "track_id": track_id,
+                "presence_stay_m": stay_m,
             }
         )
 
