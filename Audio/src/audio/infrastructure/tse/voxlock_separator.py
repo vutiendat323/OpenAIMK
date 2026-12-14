@@ -374,26 +374,6 @@ class VoxLockSeparator:
             raise ValueError("non-finite or mis-sized VoxLock fallback output")
         return out
 
-    def blend_cell_state(self, alpha: float) -> bool:
-        """Bias only c toward the enrolled voice before a contiguous stream call."""
-        active, warm = self._active, self._warm_state
-        if (
-            not 0.0 < alpha <= 1.0
-            or active is None
-            or warm is None
-            or self._pushed_ahead != OLA_LAG
-            or active.c.shape != warm.c.shape
-        ):
-            return False
-        # Moving all six layers also let the next playback echo through on kiosk
-        # replay. Keep the earlier layers' history and the full OLA cursor intact.
-        cell = active.c[-2:]
-        candidate = cell + np.float32(alpha) * (warm.c[-2:] - cell)
-        if not np.isfinite(candidate).all():
-            return False
-        cell[:] = candidate
-        return True
-
     def separate(self, mix: np.ndarray, enroll: np.ndarray) -> np.ndarray:
         """Non-streaming entry point (used by warm-up and generic callers)."""
         arr = np.asarray(mix, dtype=np.float32).reshape(-1)

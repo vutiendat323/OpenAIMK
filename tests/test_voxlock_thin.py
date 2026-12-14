@@ -774,104 +774,38 @@ def test_av_worker_voxlock_thin_mode_loads_only_silero_and_voxlock(monkeypatch):
     assert warmed == [(worker.separator,)]
 
 
-def test_soft_onset_requires_fresh_silence_and_expires_even_with_quiet_input():
-    from trendcoffee.voxlock_thin import _SoftOnset
-
-    for packet_ms in (40, 80):
-        onset = _SoftOnset()
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-        for _ in range(160 // packet_ms):
-            assert onset.step(0.1, -16, False, packet_ms) == 0
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-
-        for _ in range(240 // packet_ms):
-            assert onset.step(0.1, -16, False, packet_ms) == 0
-        for _ in range(240 // packet_ms):
-            assert onset.step(0.9, -32, False, packet_ms) == 0
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-        assert onset.state == "steady"
-
-        for _ in range(240 // packet_ms):
-            assert onset.step(0.1, -16, False, packet_ms) == 0
-        assert onset.step(0.7, -28, False, packet_ms) > 0
-        assert onset.step(0.9, -16, True, packet_ms) == 0
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-
-        for _ in range(240 // packet_ms):
-            assert onset.step(0.1, -16, False, packet_ms) == 0
-        onset.previous_clear = True
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-        onset.previous_clear = False
-        assert onset.step(0.9, -16, False, packet_ms) == 0
-
-
-def test_soft_onset_blends_before_single_pass_in_both_modes():
+def test_voxlock_both_modes_stream_once_per_packet_across_silence_and_asd_changes():
     result = _run("""
 async def run(native):
-    class Separator(FakeVoxLock):
-        def blend_cell_state(self, alpha):
-            events.append(('blend', len(self.calls), round(alpha, 2)))
-            return True
-
-        def separate_stream(self, *args, **kwargs):
-            events.append(('infer', len(self.calls)))
-            return super().separate_stream(*args, **kwargs)
-
-    events, sent, records = [], [], []
-    class WithBystander(Faces):
-        def tracks_at(self, t):
-            return super().tracks_at(t) + [{'track_id': 4, 'distance_m': 0.9}]
-
-        def mouth(self, track, t0, t1):
-            return 0.95 if track == 4 else super().mouth(track, t0, t1)
-
-    faces = WithBystander(asd=0.1)
-    sep = Separator(out_amp=0.001)
+    sent, records = [], []
+    faces = Faces(asd=0.1)
+    sep = FakeVoxLock(out_amp=0.001)
     async def on_pcm(pcm, accepted, reason):
-        sent.append((len(pcm), accepted, reason))
+        sent.append((pcm, accepted, reason))
 
     session = ThinVoxLockSession(7, Bridge(), faces, sep, on_pcm, records.append,
                                  native_turns=native, packet_bytes=1280)
     session._voxlock_ready = session._enrol_complete = True
     session._enroll_audio = np.zeros(48000, dtype=np.float32)
-    # Use a constant loud input during playback, including when the owner is silent.
-    async def step(asd, other=None, visible=True):
-        faces.asd, faces.other_asd, faces.visible = asd, other, visible
-        pcm = packet40(5000)
-        span = session.bridge.offer(pcm, 16000, 1)
-        await session._step(pcm, span, 0., True)
-
+    scores = [0.1] * 150 + [0.95] * 8 + [None, 0.95, 0.95]
     try:
-        await step(0.1)  # stage first packet
-        for _ in range(5):
-            await step(0.1)
-        for _ in range(8):
-            await step(0.95)
-        for _ in range(5):
-            await step(0.1)
-        await step(0.95, other=0.95)
-        await step(0.95)
-        for _ in range(5):
-            await step(0.1)
-        await step(0.95)
-        await step(None)
-        await step(0.95)
-        await step(0.95, visible=False)
-        assert len(sent) == len(sep.calls) == 29
-        assert all(c['contiguous'] for c in sep.calls[1:])
-        for i, event in enumerate(events):
-            if event[0] == 'blend':
-                assert events[i + 1] == ('infer', event[1])
+        for i, asd in enumerate(scores):
+            faces.asd = asd
+            faces.visible = asd is not None
+            faces.other_asd = 0.9 if i == 159 else None
+            pcm = packet40(0 if i < 149 else 5000)
+            span = session.bridge.offer(pcm, 16000, 1)
+            await session._step(pcm, span, 0., True)
+            assert len(sep.calls) == len(sent) == i  # one lookahead packet
+        assert not sep.calls[0]['contiguous']
+        assert all(c['contiguous'] and not c['has_ctx'] for c in sep.calls[1:])
+        assert all(c['len'] == c['la'] == 640 for c in sep.calls)
         if native:
-            assert all(s == (1280, None, 'voxlock_stream') for s in sent)
-            assert records[4]['onset_state'] == 'silent'
-            assert records[5]['onset_state'] == 'onset'
-            assert records[11]['onset_state'] == 'steady'
-            assert records[18]['others_talking'] is True
-            assert records[26]['onset_state'] == records[28]['onset_state'] == 'lost'
-        assert [r['onset_alpha'] for r in records if r['onset_alpha']] == [
-            e[2] for e in events if e[0] == 'blend']
-        return [e[1:] for e in events if e[0] == 'blend']
+            assert all(s == (packet40(33), None, 'voxlock_stream') for s in sent)
+            assert records[149]['guest_asd'] == 0.95
+            assert records[157]['guest_asd'] is None
+            assert records[158]['others_talking'] is True
+        return len(sent)
     finally:
         await session.close()
 
@@ -880,5 +814,4 @@ async def main():
 
 asyncio.run(main())
 """)
-    expected = [[5, 0.45], [6, 0.9], [7, 0.95], [8, 0.95], [9, 0.95], [10, 0.95], [25, 0.45]]
-    assert result == [expected, expected]
+    assert result == [160, 160]
