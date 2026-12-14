@@ -319,6 +319,10 @@ class PresencePolicy:
         """The guest's face is gone. Visual gives a face hidden for over a second a new track id
         (live 2026-11-16: every turn, lean, bow or head tilt did), so exactly one near face is the
         guest again; with none, or several (user decision 2026-11-16), a near body keeps them.
+        With no face in view at all the body can only be the guest's, so it keeps them up to the
+        stay distance (live 2026-12-14 10:28: a guest stepping back with the face hidden read
+        0.77-0.96 m and lost the session at the start distance); a body beside another face may
+        be that person's, so it keeps them only within the start distance.
         A track already seen alongside the guest (or older than the guest's track id) is a
         companion, never a re-acquired track for the guest (live 2026-12-08: 75->73, 104->103)."""
         faces = [p for p in tracks if self._near(p.get("distance_m"))]
@@ -339,7 +343,7 @@ class PresencePolicy:
                 time.strftime("%H:%M:%S"),
             )
             return True
-        return self._near(body_m)
+        return self._near(body_m, None if tracks else self.stay_threshold)
 
     def tick(self, now):
         if self.last_received is not None and now - self.last_received > self.freshness:

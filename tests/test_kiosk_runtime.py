@@ -138,6 +138,23 @@ def test_a_guest_whose_body_stays_near_keeps_the_session_without_a_face():
     assert run_scenes(policy, 60, 111.0, [([], -1.0)] * 18) == [(3.0, "leave")]
 
 
+def test_a_guest_who_steps_back_with_the_face_hidden_keeps_the_session():
+    """Live 2026-12-14 10:28:01-13 (output/presence-2026-12-14/repro.jsonl): the face was gone and
+    the guest's body read 0.58-0.96 m while they stepped back for 12 s; the session ended 2.5 s
+    after the body passed 0.7 m. A body nearer than the stay distance (1.0 m) keeps the guest."""
+    policy = guest_in_session()
+    stepped_back = [([], 0.77)] * 5 + [([], 0.8)] * 5 + [([], 0.92)] * 5 + [([], 0.96)] * 35
+    assert run_scenes(policy, 20, 103.0, stepped_back) == []  # 10 s without a face
+    assert policy.active and policy.track_id == 7
+    walked_off = [([], 1.45)] * 18
+    assert run_scenes(policy, 70, 113.0, walked_off) == [(3.0, "leave")]
+
+
+def test_a_body_beyond_the_stay_distance_does_not_keep_the_session():
+    policy = guest_in_session()
+    assert run_scenes(policy, 20, 103.0, [([], 1.0)] * 18) == [(3.0, "leave")]
+
+
 def test_two_near_faces_never_take_over_the_session():
     """User decision 2026-11-16: re-bind only when exactly one face is near."""
     policy = guest_in_session()
