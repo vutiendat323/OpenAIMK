@@ -80,6 +80,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 
 PACKET_BYTES = 2560  # 80 ms of 16 kHz mono 16-bit PCM
+VALID_PACKET_BYTES = (1280, 2560)  # 40 ms or 80 ms of 16 kHz mono 16-bit PCM
 PACKET_S = 0.08
 # At most 0.48 s of an undecided onset is held (was 1.9 s; 2026-11-14 logs: 28 % of kept packets
 # reached Codex late, p90 0.5 s, and 14 % of speech packets were dropped unconfirmed).
@@ -277,6 +278,9 @@ class VoiceGate:
         *,
         av_after_enrol: bool = False,
         solo_fast: bool = False,
+        packet_ms: int = 80,
+        enrolled_hop_packets: int | None = None,
+        enrolled_lookahead_packets: int = 0,
     ) -> None:
         self.thresholds = thresholds
         self.av_after_enrol = av_after_enrol
@@ -302,6 +306,57 @@ class VoiceGate:
         self._solo_silent_run = 0
         self._solo_muted = False
         self._multi_cooldown = 0
+        self._enrolled_hop: int | None = enrolled_hop_packets
+        self._enrolled_lookahead: int = enrolled_lookahead_packets
+        self.set_packet_ms(
+            packet_ms,
+            enrolled_hop_packets=enrolled_hop_packets,
+            enrolled_lookahead_packets=enrolled_lookahead_packets,
+        )
+
+    def set_packet_ms(
+        self,
+        packet_ms: int,
+        *,
+        enrolled_hop_packets: int | None = None,
+        enrolled_lookahead_packets: int | None = None,
+    ) -> None:
+        """Scale packet-count thresholds to preserve physical durations at 40 ms or 80 ms."""
+        self.packet_ms = packet_ms
+        self._packet_s = packet_ms / 1000.0
+        scale = max(1, round(80 / packet_ms))
+        self._scale = scale
+        self._hold_max = HOLD_MAX_PACKETS * scale
+        self._hold_wait_max = HOLD_WAIT_MAX_PACKETS * scale
+        self._tse_hop = TSE_HOP_PACKETS * scale
+        self._av_lookahead = LOOKAHEAD_PACKETS * scale
+        self._tse_max_wait = TSE_MAX_WAIT_PACKETS * scale
+        self._phrase_gap = PHRASE_GAP_PACKETS * scale
+        self._tse_join = _TSE_JOIN_PACKETS * scale
+        self._veto_packets = _VETO_PACKETS * scale
+        self._silent_face_end = _SILENT_FACE_END_PACKETS * scale
+        self._tail_packets = TAIL_PACKETS * scale
+        self._lead_in_packets = LEAD_IN_PACKETS * scale
+        self._asd_lag = ASD_LAG_PACKETS * scale
+        self._onset_asd_lag = ONSET_ASD_LAG_PACKETS * scale
+        self._off_lips_wait = OFF_LIPS_WAIT_PACKETS * scale
+        self._soft_voice_wait = SOFT_VOICE_WAIT_PACKETS * scale
+        self._sustained_lips_min = SUSTAINED_LIPS_MIN_PACKETS * scale
+        self._sustained_lips_moving = SUSTAINED_LIPS_MOVING_PACKETS * scale
+        self._rising_asd_wait_packets = RISING_ASD_WAIT_PACKETS * scale
+        self._solo_fast_silent_mute = SOLO_FAST_SILENT_MUTE_PACKETS * scale
+        self._soft_reject_packets = SOFT_REJECT_PACKETS * scale
+        self._multi_face_hold = MULTI_FACE_HOLD_PACKETS * scale
+        self._confirm_packets = self.thresholds.confirm_packets * scale
+        if enrolled_hop_packets is not None:
+            self._enrolled_hop = enrolled_hop_packets
+        if enrolled_lookahead_packets is not None:
+            self._enrolled_lookahead = enrolled_lookahead_packets
+
+    def _active_tse_hop(self) -> int:
+        if self.tse_ready and not self.av_after_enrol and self._enrolled_hop is not None:
+            return self._enrolled_hop
+        return self._tse_hop
 
     @property
     def turn_open(self) -> bool:
@@ -359,7 +414,7 @@ class VoiceGate:
         self._step_t = s.t
         real_playing = s.playing
         if s.others_talking or s.others_near:
-            self._multi_cooldown = MULTI_FACE_HOLD_PACKETS
+            self._multi_cooldown = self._multi_face_hold
         elif self._multi_cooldown > 0:
             self._multi_cooldown -= 1
         try:
@@ -452,7 +507,9 @@ class VoiceGate:
         )
         if pending:
             first = pending[0]
-            eligible = eligible and 0 < s.t - first.t <= SOFT_REJECT_PACKETS * PACKET_S + 1e-3
+            eligible = (
+                eligible and 0 < s.t - first.t <= self._soft_reject_packets * self._packet_s + 1e-3
+            )
             recovered = (
                 eligible
                 and first.voice_from < s.voice_from <= first.t
@@ -460,7 +517,7 @@ class VoiceGate:
             )
             if (
                 eligible
-                and len(pending) < SOFT_REJECT_PACKETS
+                and len(pending) < self._soft_reject_packets
                 and s.voice_from == first.voice_from
                 and floor <= s.guest_voice <= self.thresholds.voice_reject
             ):
@@ -505,7 +562,7 @@ class VoiceGate:
             self._solo_muted = False
             if self._confirmed:
                 self._gap += 1
-                if self._gap >= PHRASE_GAP_PACKETS:
+                if self._gap >= self._phrase_gap:
                     self._end_state()
             self._kept_last = False
             self._send(outs, Out(s.t, s.pcm, False, "silenced_no_voice"))
@@ -543,7 +600,7 @@ class VoiceGate:
         )
         if hard_silent:
             self._solo_silent_run += 1
-            if self._solo_silent_run >= SOLO_FAST_SILENT_MUTE_PACKETS or self._solo_muted:
+            if self._solo_silent_run >= self._solo_fast_silent_mute or self._solo_muted:
                 self._solo_muted = True
                 self._end_state()
                 self._silence(outs, s, "silenced_guest_silent")
@@ -568,7 +625,7 @@ class VoiceGate:
             self._decide_solo_fast(outs, s)
             return
         if not s.speech:
-            if self._known and self._held and self._gap < PHRASE_GAP_PACKETS:
+            if self._known and self._held and self._gap < self._phrase_gap:
                 # A short pause inside a phrase waits with the held onset.
                 self._gap += 1
                 self._hold(s)
@@ -579,7 +636,7 @@ class VoiceGate:
                 and self._open is None
                 and not self._queue
                 and self._known == self.voiceprint_ready
-                and self._gap < PHRASE_GAP_PACKETS
+                and self._gap < self._phrase_gap
             ):
                 # Keep a released solo turn open across a short pause (<= 0.32 s) while still
                 # returning clean silence (or buffering a word-start lead-in) to the realtime VAD.
@@ -614,7 +671,7 @@ class VoiceGate:
     def _buffer_or_silence(self, outs: list[Out], s: Signals) -> None:
         if self._may_lead_in(s):
             self._lead_in.append(s)  # no on-time Out: the native input plays its own silence
-            if len(self._lead_in) > LEAD_IN_PACKETS:
+            if len(self._lead_in) > self._lead_in_packets:
                 old = self._lead_in.popleft()
                 self._send(outs, Out(old.t, bytes(len(old.pcm)), False, "silenced_no_voice"))
             return
@@ -756,8 +813,8 @@ class VoiceGate:
         self._vetoes = self._vetoes if pending_soft else (self._vetoes + 1 if veto else 0)
         # A silent face over the guest's own words may be the ASD lagging (ONSET_ASD_LAG_PACKETS);
         # while another face talks it uses the shorter ASD_LAG_PACKETS.
-        lag = ASD_LAG_PACKETS if s.others_talking else ONSET_ASD_LAG_PACKETS
-        if self._vetoes >= _VETO_PACKETS + lag:
+        lag = self._asd_lag if s.others_talking else self._onset_asd_lag
+        if self._vetoes >= self._veto_packets + lag:
             self._drop(outs, "silenced_guest_silent")
         elif matches and not veto:
             self._release(outs, "kept_voice" if s.guest_visible else "kept_voice_hidden")
@@ -765,7 +822,7 @@ class VoiceGate:
             self._drop(outs, "silenced_other_voice")
         elif off_lips:  # waits for a score over the guest's own words, at most to the hold limit
             self._hold_limit(outs)
-        elif self._confirmations() >= self.thresholds.confirm_packets:
+        elif self._confirmations() >= self._confirm_packets:
             self._release(outs, "kept_asd")
         else:
             self._hold_limit(outs)
@@ -791,7 +848,7 @@ class VoiceGate:
                 reason = "silenced_overlap" if s.others_talking else "silenced_guest_silent"
                 self._silence(outs, s, reason)
             self._silent_face += 1
-            if self._silent_face >= _SILENT_FACE_END_PACKETS:
+            if self._silent_face >= self._silent_face_end:
                 self._end_state()  # the guest's turn is over: the next speech is a new onset
             return
         self._silent_face = 0
@@ -873,7 +930,7 @@ class VoiceGate:
         th = self.thresholds
         return not any(
             x.guest_asd is not None and x.guest_asd > th.asd_reject
-            for x in after[:ONSET_ASD_LAG_PACKETS]
+            for x in after[: self._onset_asd_lag]
         )
 
     def _unscored_alone(self, s: Signals, after: list[Signals]) -> bool:
@@ -894,7 +951,7 @@ class VoiceGate:
             return False
         return not any(
             x.guest_asd is not None and x.guest_asd > th.asd_reject
-            for x in after[:ONSET_ASD_LAG_PACKETS]
+            for x in after[: self._onset_asd_lag]
         )
 
     def _overlap(self, outs: list[Out], s: Signals) -> None:
@@ -913,7 +970,7 @@ class VoiceGate:
         self._open.signals.append(s)
         self._open.own.append(None)
         self._open.joined = 0
-        if len(self._open.signals) >= TSE_HOP_PACKETS:
+        if len(self._open.signals) >= self._active_tse_hop():
             self._close_stretch()
 
     def _close_stretch(self) -> None:
@@ -924,13 +981,17 @@ class VoiceGate:
         stretch.request_id = self._next_request_id
         self._next_request_id += 1
         # Its request leaves from `take_tse_requests`, one at a time. Only the lip-conditioned
-        # separator reads the look-ahead: once TSE enrolment exists (unless `av_after_enrol`),
-        # MossFormer2 serves at once with 0 look-ahead (~250 ms vs ~630 ms for AV + look-ahead);
-        # before enrolment AV-MossFormer2 serves stretches with usable lips.
+        # separator reads the AV look-ahead; causal enrolled separators (VoxLock) request their own
+        # short look-ahead (1 packet = 40 ms >= 24 ms OLA lag); MossFormer2 uses 0 look-ahead.
         lips = (not self.tse_ready or self.av_after_enrol) and any(
             s.lips for s in stretch.signals
         )
-        stretch.lookahead = stretch.wait = LOOKAHEAD_PACKETS if lips else 0
+        if lips:
+            stretch.lookahead = stretch.wait = self._av_lookahead
+        elif self.tse_ready and self._enrolled_lookahead > 0:
+            stretch.lookahead = stretch.wait = self._enrolled_lookahead
+        else:
+            stretch.lookahead = stretch.wait = 0
 
     def _give_up_waiting(self, outs: list[Out]) -> None:
         """Too much waits behind an unanswered request: it counts as failed; its answer is stale.
@@ -946,7 +1007,7 @@ class VoiceGate:
         waiting += sum(
             len(e.signals) if isinstance(e, _Stretch) else 1 for e in islice(self._queue, 1, None)
         )
-        if waiting >= TSE_MAX_WAIT_PACKETS:
+        if waiting >= self._tse_max_wait:
             head.outs = self._separated_outs(head, None)
             self._flush(outs)
 
@@ -1018,7 +1079,7 @@ class VoiceGate:
         """`_lagged_veto` on given scores (the packet's own first, then those of the packets after
         it in the stretch): none above `asd_reject` among its own and the next `ASD_LAG_PACKETS`,
         an unknown score counting as no moving lips."""
-        scores = scores[: 1 + ASD_LAG_PACKETS]
+        scores = scores[: 1 + self._asd_lag]
         return not any(a is not None and a > self.thresholds.asd_reject for a in scores)
 
     def _high_asd(self, s: Signals) -> bool:
@@ -1097,7 +1158,7 @@ class VoiceGate:
         packets `>= asd_sustained_peak` with every active packet above `asd_reject`
         (live gate-101715-55 @67..73: 0.444 -> 0.446 -> 0.628 -> 0.695)."""
         active = [h for h, _ in speech]
-        if len(active) < SUSTAINED_LIPS_MIN_PACKETS:
+        if len(active) < self._sustained_lips_min:
             return False
         moving = [
             h.guest_asd
@@ -1105,7 +1166,7 @@ class VoiceGate:
             if h.guest_asd is not None and h.guest_asd >= self.thresholds.asd_lips
         ]
         if (
-            len(moving) >= SUSTAINED_LIPS_MOVING_PACKETS
+            len(moving) >= self._sustained_lips_moving
             and max(moving) >= self.thresholds.asd_sustained_peak
         ):
             return True
@@ -1114,7 +1175,7 @@ class VoiceGate:
             for h in active
             if h.guest_asd is not None and h.guest_asd >= self.thresholds.asd_sustained_peak
         ]
-        return len(strong) >= 2 and all(
+        return len(strong) >= 2 * self._scale and all(
             h.guest_asd is not None and h.guest_asd > self.thresholds.asd_reject for h in active
         )
 
@@ -1184,7 +1245,7 @@ class VoiceGate:
             and not h.others_talking
             and h.guest_asd is not None
             and h.guest_asd >= SOLO_RISING_ASD_WAIT_MIN
-            for h in list(self._held)[-2:]
+            for h in list(self._held)[-2 * self._scale :]
         )
 
     def _hold_limit(self, outs: list[Out]) -> None:
@@ -1193,23 +1254,23 @@ class VoiceGate:
         oldest packet beyond `HOLD_WAIT_MAX_PACKETS` leaving as silence."""
         first = next((i for i, h in enumerate(self._held) if self._evidence(h)), None)
         if first is None:
-            if len(self._held) > HOLD_WAIT_MAX_PACKETS:
+            if len(self._held) > self._hold_wait_max:
                 old = self._held.popleft()
                 self._silence(outs, old, "silenced_hold_limit")
-        elif len(self._held) - first > HOLD_MAX_PACKETS:
+        elif len(self._held) - first > self._hold_max:
             if (
                 self._reject_off_lips(self._held[-1])
-                and len(self._held) - first <= HOLD_MAX_PACKETS + OFF_LIPS_WAIT_PACKETS
+                and len(self._held) - first <= self._hold_max + self._off_lips_wait
             ):
                 return  # a reject of the sound before the words: the next score is near
             if (
-                any(self._pending_soft_voice(h) for h in list(self._held)[-2:])
-                and len(self._held) - first <= HOLD_MAX_PACKETS + SOFT_VOICE_WAIT_PACKETS
+                any(self._pending_soft_voice(h) for h in list(self._held)[-2 * self._scale :])
+                and len(self._held) - first <= self._hold_max + self._soft_voice_wait
             ):
                 return  # short-window solo match over oblique face: wait one embed stride for voice_match
             if (
                 (self._rising_asd_wait(self._held[-1]) or self._solo_rising_asd_wait())
-                and len(self._held) - first <= HOLD_MAX_PACKETS + RISING_ASD_WAIT_PACKETS
+                and len(self._held) - first <= self._hold_max + self._rising_asd_wait_packets
             ):
                 return  # lips already rising strongly under heard words: wait up to 160 ms for >= 0.70
             self._settle(outs, "kept_hold_limit")
@@ -1275,7 +1336,7 @@ class VoiceGate:
         and no voice reject (2026-12-08)."""
         return (
             self._kept_last
-            and self._silent_face < TAIL_PACKETS
+            and self._silent_face < self._tail_packets
             and s.rms_dbfs is not None
             and s.rms_dbfs >= TAIL_MIN_DBFS
             and not s.others_talking
@@ -1297,11 +1358,11 @@ class VoiceGate:
             self._release_lead_in(outs, accepted=out.accepted)
         stretch = self._open
         if stretch is not None:
-            if out.t == self._step_t and stretch.joined < _TSE_JOIN_PACKETS:
+            if out.t == self._step_t and stretch.joined < self._tse_join:
                 stretch.signals.append(s)
                 stretch.own.append(out)
                 stretch.joined += 1
-                if len(stretch.signals) >= TSE_HOP_PACKETS:
+                if len(stretch.signals) >= self._active_tse_hop():
                     self._close_stretch()
                 return
             self._close_stretch()

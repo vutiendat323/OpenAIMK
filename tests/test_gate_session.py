@@ -2299,6 +2299,7 @@ def test_quiet_packets_are_excluded_from_the_voice_score_window():
         """
 class RecordingEmbedder(Embedder):
     def __init__(self):
+        super().__init__()
         self.samples = []
 
     def embed(self, pcm):
@@ -2440,6 +2441,7 @@ def test_quiet_packets_are_excluded_from_enrolment_and_scores():
         """
 class RecordingEmbedder(Embedder):
     def __init__(self):
+        super().__init__()
         self.samples = []
 
     def embed(self, pcm):
@@ -3028,3 +3030,442 @@ asyncio.run(run())
     assert report["playing_on"] is True
     assert report["playing_after_off"] is False
     assert report["outs"] == [[True, "kept_solo_barge"]] * 5 + [[True, "kept_barge_in"]]
+
+
+def test_adaptive_noise_floor_excludes_cafe_noise_from_campp_and_enrolment_while_keeping_audio():
+    # Live 2026-12-13 gate-193225-448: without Silero VAD, Easy Effects café noise (~-34 dBFS)
+    # continuously entered CAM++ _window and enrolment, contaminating the 1 s window right when
+    # the guest began speaking and triggering false silenced_other_voice cuts.
+    report = _run(
+        """
+class RecordingEmbedder(Embedder):
+    def __init__(self):
+        super().__init__()
+        self.samples = []
+
+    def embed(self, pcm):
+        arr = np.asarray(pcm, dtype=np.int16)
+        self.samples.append(sorted(set(arr.tolist())))
+        return super().embed(pcm)
+
+
+async def run():
+    outs, decisions = [], []
+    emb = RecordingEmbedder()
+    faces = Faces(asd=0.05)
+
+    async def on_pcm(pcm, accepted, reason):
+        outs.append((int(np.frombuffer(pcm, dtype='<i2')[-1]), accepted, reason))
+
+    s = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces,
+        embedder=emb,
+        separator=Separator(),
+        on_pcm=on_pcm,
+        on_decision=decisions.append,
+        log_dir=None,
+        solo_fast=True,
+        min_score_packets=6,
+        embed_every_packets=2,
+    )
+    await s.start()
+    # 12 packets of steady café background noise (-34 dBFS, silent face): must calibrate floor
+    # and never embed noise into CAM++.
+    for _ in range(12):
+        s.push_audio(packet(650))
+        await until(lambda: s._inbox.empty() and not s._embedding)
+    embeds_after_noise = list(emb.samples)
+
+    # Guest speaks loudly (-16 dBFS) for 6 packets, then 6 packets of -34 dBFS room noise while
+    # ASD lingers high (0.9): room noise must NOT enter CAM++ or enrolment, AND quiet audio
+    # forwarding in solo_fast still accepts the guest's moving lips.
+    faces.asd = 0.95
+    for _ in range(6):
+        s.push_audio(packet(5000))
+        await until(lambda: s._inbox.empty() and not s._embedding)
+        await asyncio.sleep(0.02)
+    for _ in range(6):
+        s.push_audio(packet(650))
+        await until(lambda: s._inbox.empty() and not s._embedding)
+    embeds_after_pause = list(emb.samples)
+    window_after_pause = len(s._window)
+    quiet_forwarded = [a for v, a, _ in outs[-6:] if v == 650]
+
+    # Next loud utterance starts into a clean window (never mixed with the 650 noise packets).
+    for _ in range(6):
+        s.push_audio(packet(5000))
+        await until(lambda: s._inbox.empty() and not s._embedding)
+        await asyncio.sleep(0.02)
+    enrolled_values = sorted(set(np.frombuffer(b''.join(s._enrolled), dtype='<i2').tolist()))
+    await s.close()
+    report({
+        'embeds_after_noise': embeds_after_noise,
+        'embeds_after_pause': embeds_after_pause,
+        'window_after_pause': window_after_pause,
+        'quiet_forwarded': quiet_forwarded,
+        'all_embeds': emb.samples,
+        'enrolled_values': enrolled_values,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["embeds_after_noise"] == []
+    assert report["window_after_pause"] == 0
+    assert report["quiet_forwarded"] == [True] * 6
+    assert report["all_embeds"] and all(vals == [5000] for vals in report["all_embeds"])
+    assert report["enrolled_values"] == [5000]
+
+
+def test_adaptive_noise_floor_caps_bystanders_and_preserves_quiet_room_speech():
+    report = _run(
+        """
+class RecordingEmbedder(Embedder):
+    def __init__(self):
+        super().__init__()
+        self.samples = []
+
+    def embed(self, pcm):
+        arr = np.asarray(pcm, dtype=np.int16)
+        self.samples.append(sorted(set(arr.tolist())))
+        return super().embed(pcm)
+
+
+async def run():
+    # (a) Loud off-camera bystander (-18 dBFS) over silent face must still enter CAM++ and
+    #     must NOT pull the room noise floor up above NOISE_FLOOR_MAX_DBFS.
+    emb_b = RecordingEmbedder()
+    faces_b = Faces(asd=0.05)
+    sb = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces_b,
+        embedder=emb_b,
+        separator=Separator(),
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=lambda d: None,
+        log_dir=None,
+        min_score_packets=6,
+        embed_every_packets=2,
+    )
+    await sb.start()
+    for _ in range(8):
+        sb.push_audio(packet(650))  # -34 dBFS room noise
+        await until(lambda: sb._inbox.empty() and not sb._embedding)
+    for _ in range(8):
+        sb.push_audio(packet(4000))  # -18 dBFS off-camera bystander
+        await until(lambda: sb._inbox.empty() and not sb._embedding)
+        await asyncio.sleep(0.02)
+    bystander_embeds = list(emb_b.samples)
+    bystander_floor = sb._voice_min_dbfs()
+    await sb.close()
+
+    # (b) Quiet speech (-42 dBFS) in a quiet room (-55 dBFS) must STILL enter CAM++.
+    emb_q = RecordingEmbedder()
+    faces_q = Faces(asd=0.05)
+    sq = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces_q,
+        embedder=emb_q,
+        separator=Separator(),
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=lambda d: None,
+        log_dir=None,
+        min_score_packets=6,
+        embed_every_packets=2,
+    )
+    await sq.start()
+    for _ in range(8):
+        sq.push_audio(packet(58))  # -55 dBFS quiet room
+        await until(lambda: sq._inbox.empty() and not sq._embedding)
+    faces_q.asd = 0.95
+    for _ in range(8):
+        sq.push_audio(packet(260))  # -42 dBFS quiet speech (+13 dB SNR)
+        await until(lambda: sq._inbox.empty() and not sq._embedding)
+        await asyncio.sleep(0.02)
+    quiet_embeds = list(emb_q.samples)
+    await sq.close()
+
+    report({
+        'bystander_embeds': bystander_embeds,
+        'bystander_floor': round(bystander_floor, 1),
+        'quiet_embeds': quiet_embeds,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["bystander_embeds"] and all(vals == [4000] for vals in report["bystander_embeds"])
+    assert report["bystander_floor"] <= -22.0
+    assert report["quiet_embeds"] and all(vals == [260] for vals in report["quiet_embeds"])
+
+
+def test_silent_face_playback_does_not_contaminate_campp_window():
+    # Live 2026-12-13 gate-193225-448 (19:34:00..19:34:02): speaker bleed while Trend plays
+    # over a silent guest face must never enter CAM++ _window.
+    report = _run(
+        """
+class RecordingEmbedder(Embedder):
+    def __init__(self):
+        super().__init__()
+        self.samples = []
+
+    def embed(self, pcm):
+        arr = np.asarray(pcm, dtype=np.int16)
+        self.samples.append(sorted(set(arr.tolist())))
+        return super().embed(pcm)
+
+
+async def run():
+    emb = RecordingEmbedder()
+    faces = Faces(asd=0.05)
+    s = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces,
+        embedder=emb,
+        separator=Separator(),
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=lambda d: None,
+        log_dir=None,
+        min_score_packets=6,
+        embed_every_packets=2,
+    )
+    await s.start()
+    s.playback(True)
+    for _ in range(10):
+        s.push_audio(packet(3500))  # loud speaker bleed over silent guest face
+        await until(lambda: s._inbox.empty() and not s._embedding)
+    embeds_during_play = list(emb.samples)
+    win_after_play = len(s._window)
+    s.playback(False)
+    faces.asd = 0.95
+    for _ in range(6):
+        s.push_audio(packet(5000))  # guest starts speaking right after playback ends
+        await until(lambda: s._inbox.empty() and not s._embedding)
+        await asyncio.sleep(0.02)
+    await s.close()
+    report({
+        'embeds_during_play': embeds_during_play,
+        'win_after_play': win_after_play,
+        'all_embeds': emb.samples,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["embeds_during_play"] == []
+    assert report["win_after_play"] == 0
+    assert report["all_embeds"] and all(vals == [5000] for vals in report["all_embeds"])
+
+
+def test_gate_session_autodetects_40ms_and_skips_odd_packet_asd_wait():
+    report = _run(
+        """
+def packet40(value):
+    return np.full(640, value, dtype='<i2').tobytes()
+
+
+class HalfBridge(Bridge):
+    def __init__(self):
+        super().__init__()
+        self._pending = bytearray()
+
+    def offer(self, audio, rate, channels):
+        span = super().offer(audio, rate, channels)
+        if self._pending:
+            self._pending.clear()
+        else:
+            self._pending.extend(audio)
+        return span
+
+
+class EvenBinFaces(Faces):
+    def __init__(self):
+        super().__init__(asd=0.92)
+        self.calls = []
+
+    def active_speaker(self, track, t0, t1, *, stream_id, now):
+        self.calls.append((round(t0 - 1000.0, 3), round(t1 - 1000.0, 3)))
+        # Only the first 40 ms bin (0.00..0.04) has a score; odd bin (0.04..0.08) returns None
+        # so GateSession must fall back to the prior 40 ms bin.
+        if round(t0 - 1000.0, 3) == 0.0:
+            return 0.92
+        return None
+
+
+async def run():
+    bridge = HalfBridge()
+    faces = EvenBinFaces()
+    decisions = []
+    s = GateSession(
+        owner=7,
+        bridge=bridge,
+        faces=faces,
+        embedder=Embedder(),
+        separator=Separator(),
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=decisions.append,
+        log_dir=None,
+    )
+    await s.start()
+    s.push_audio(packet40(4000))  # odd 40 ms packet: bridge._pending non-empty -> skip wait
+    await until(lambda: s._inbox.empty())
+    waits_after_odd = bridge.waits
+    s.push_audio(packet40(4000))  # even 40 ms packet: bridge flushed -> waits once
+    await until(lambda: s._inbox.empty())
+    waits_after_even = bridge.waits
+    await s.close()
+    report({
+        'packet_bytes': s._packet_bytes,
+        'packet_ms': s.gate.packet_ms,
+        'waits_after_odd': waits_after_odd,
+        'waits_after_even': waits_after_even,
+        'fallback_queried': (0.0, 0.04) in faces.calls[1:],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["packet_bytes"] == 1280
+    assert report["packet_ms"] == 40
+    assert report["waits_after_odd"] == 0
+    assert report["waits_after_even"] == 1
+    assert report["fallback_queried"] is True
+
+
+def test_voxlock_streaming_prewarm_contiguous_dispatch_still_face_and_clear_session():
+    report = _run(
+        """
+def packet40(value):
+    return np.full(640, value, dtype='<i2').tobytes()
+
+
+class FakeVoxLock:
+    window_samples = 32000
+    enroll_samples = 48000
+    context_s = 0.48
+    stream_hop_packets = 1
+    stream_lookahead_samples = 384
+    still_face_check = True
+    voice_checked = True
+    tse_kind = 'voxlock'
+
+    def __init__(self):
+        self.prepared = []
+        self.calls = []
+        self.cleared = 0
+
+    def prepare_enrolment(self, enroll):
+        self.prepared.append(len(enroll))
+
+    def separate_stream(self, stretch, lookahead, enroll, *, context=None, contiguous=False):
+        idx = len(self.calls)
+        self.calls.append({
+            'stretch_len': len(stretch),
+            'la_len': len(lookahead),
+            'has_context': context is not None and len(context) > 0,
+            'contiguous': contiguous,
+        })
+        if idx == 2:
+            raise RuntimeError('transient_onnx_error')
+        return np.full(len(stretch), 0.25, dtype=np.float32)
+
+    def clear_session(self):
+        self.cleared += 1
+
+
+class SpanFaces(Faces):
+    def __init__(self):
+        super().__init__(asd=0.92)
+        self.seq = {}
+        self.counts = {}
+
+    def active_speaker(self, track, t0, t1, *, stream_id, now):
+        if track != 7 or stream_id != 's1':
+            return None
+        key = round(t0 - 1000.0, 2)
+        if key not in self.seq:
+            return self.asd
+        vals = self.seq[key]
+        idx = self.counts.get(key, 0)
+        self.counts[key] = idx + 1
+        return vals[min(idx, len(vals) - 1)]
+
+
+async def run():
+    faces = SpanFaces()
+    sep = FakeVoxLock()
+    decisions = []
+    s = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces,
+        embedder=Embedder(),
+        separator=sep,
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=decisions.append,
+        log_dir=None,
+    )
+    await s.start()
+    # 75 x 40 ms solo packets = 3.0 s -> enrols and pre-warms VoxLock in background.
+    for i in range(75):
+        s.push_audio(packet40(4000 + (i % 5)))
+        await until(lambda: s._inbox.empty())
+    prewarmed = await until(lambda: len(sep.prepared) == 1)
+
+    # Overlap begins at t = 3.00 s (packet 75):
+    # - pkt 75 (3.00): contiguous=False, has_context=True -> separated
+    # - pkt 76 (3.04): contiguous=True, has_context=False -> separated
+    # - pkt 77 (3.08): triggers transient_onnx_error -> resets contiguous cursor
+    # - pkt 78 (3.12): contiguous=False, has_context=True -> separated
+    # - pkt 79 (3.16): enters TSE at 0.45, refreshed to 0.10 but look-ahead 3.20 is 0.88 -> separated
+    # - pkt 80 (3.20): enters TSE at 0.45, refreshed to 0.10 with look-ahead 3.24 at 0.10 -> silenced_overlap
+    faces.others_mouth = 0.85
+    faces.seq = {
+        3.00: [0.88],
+        3.04: [0.88],
+        3.08: [0.88],
+        3.12: [0.88],
+        3.16: [0.45, 0.10],
+        3.20: [0.45, 0.88, 0.10],
+        3.24: [0.10],
+    }
+    for i in range(7):
+        s.push_audio(packet40(5000 + i))
+        await until(lambda: s._inbox.empty() and not s._tasks)
+    await until(lambda: len(decisions) >= 81)
+    await s.close()
+
+    by_t = {round(d['t'] - 1000.0, 2): d for d in decisions}
+    report({
+        'prewarmed': prewarmed,
+        'prepared': sep.prepared,
+        'calls': sep.calls,
+        'reasons': {
+            f'{t:.2f}': (by_t[t]['reason'], by_t[t]['tse_kind'])
+            for t in (3.00, 3.04, 3.12, 3.16, 3.20)
+            if t in by_t
+        },
+        'cleared': sep.cleared,
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["prewarmed"] is True and report["prepared"] == [48000]
+    calls = report["calls"]
+    assert len(calls) == 6
+    assert calls[0] == {"stretch_len": 640, "la_len": 640, "has_context": True, "contiguous": False}
+    assert calls[1] == {"stretch_len": 640, "la_len": 640, "has_context": False, "contiguous": True}
+    assert calls[2]["contiguous"] is True  # errored -> resets cursor
+    assert calls[3]["contiguous"] is False and calls[3]["has_context"] is True
+    assert report["reasons"]["3.00"] == ["separated", "voxlock"]
+    assert report["reasons"]["3.04"] == ["separated", "voxlock"]
+    assert report["reasons"]["3.12"] == ["separated", "voxlock"]
+    assert report["reasons"]["3.16"] == ["separated", "voxlock"]
+    assert report["reasons"]["3.20"][0] == "silenced_overlap"
+    assert report["cleared"] >= 1

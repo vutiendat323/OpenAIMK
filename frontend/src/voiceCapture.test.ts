@@ -71,20 +71,20 @@ function rmsInt16(packets: CapturedPacket[], skipPackets = 1) {
 }
 
 describe('voice-capture.js', () => {
-  it('emits 1280-sample 16 kHz packets at 48 kHz and resets cleanly on generation change', () => {
+  it('emits 640-sample (40 ms) 16 kHz packets at 48 kHz and resets cleanly on generation change', () => {
     const { processor, posted } = loadProcessor(48000)
-    // 0.25 s at 48 kHz -> 3 full 80 ms packets (3840 input samples per packet)
+    // 0.25 s at 48 kHz -> 6 full 40 ms packets (1920 input samples per packet)
     feedSignal(processor, sine(48000, 1000, 0.25))
-    expect(posted.length).toBe(3)
+    expect(posted.length).toBe(6)
     expect(posted[0].generation).toBe(0)
-    expect(posted[0].data.byteLength).toBe(2560)
+    expect(posted[0].data.byteLength).toBe(1280)
 
     processor.port.onmessage?.({ data: { generation: 7 } })
     posted.length = 0
-    feedSignal(processor, sine(48000, 1000, 0.09))
+    feedSignal(processor, sine(48000, 1000, 0.05))
     expect(posted.length).toBe(1)
     expect(posted[0].generation).toBe(7)
-    expect(posted[0].data.byteLength).toBe(2560)
+    expect(posted[0].data.byteLength).toBe(1280)
   })
 
   it('passes 1 kHz speech near unity gain at 48 kHz', () => {
@@ -114,8 +114,8 @@ describe('voice-capture.js', () => {
       const amp = 0.5
       const expectedRms = amp / Math.SQRT2
       feedSignal(processor, sine(rate, 1000, 0.4, amp))
-      expect(posted.length).toBeGreaterThanOrEqual(4)
-      expect(posted[0].data.byteLength).toBe(2560)
+      expect(posted.length).toBeGreaterThanOrEqual(8)
+      expect(posted[0].data.byteLength).toBe(1280)
       const ratio = rmsInt16(posted, 1) / expectedRms
       expect(ratio).toBeGreaterThanOrEqual(0.94)
       expect(ratio).toBeLessThanOrEqual(1.04)

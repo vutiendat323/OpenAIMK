@@ -84,3 +84,20 @@ def test_kept_digital_silence_is_not_kept_audio():
     fader = EdgeFader()
     fader.shape(0.0, SILENCE, True, packet())
     assert fader.shape(0.08, SILENCE, False, packet()) == SILENCE
+
+
+def test_40ms_packets_fade_in_continue_and_fade_out_including_passthrough():
+    pkt40 = array.array("h", [LOUD] * 640).tobytes()
+    sil40 = bytes(1280)
+    fader = EdgeFader()
+
+    first = samples(fader.shape(0.0, pkt40, True, pkt40))
+    assert len(first) == 640 and abs(first[0]) < LOUD * 0.01
+    assert fader.shape(0.04, pkt40, True, pkt40) == pkt40  # contiguous 40 ms: no re-fade
+    tail = samples(fader.shape(0.08, sil40, False, pkt40))
+    assert len(tail) == 640 and tail[0] > LOUD * 0.9 and not any(tail[FADE_SAMPLES:])
+
+    # Un-gated 40 ms passthrough followed directly by silence also fades out cleanly.
+    fader.passthrough(0.20, 0.04)
+    tail2 = samples(fader.shape(0.24, sil40, False, pkt40))
+    assert tail2[0] > LOUD * 0.9 and not any(tail2[FADE_SAMPLES:])

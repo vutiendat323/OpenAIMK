@@ -27,7 +27,9 @@ CAMPP_MIN_SCORE_PACKETS = 6  # 0.48 s: scores short Vietnamese phrases on CAM++
 CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each)
 MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
 AV_MOSSFORMER2_MODEL = ".runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt"
+VOXLOCK_MODEL = ".runtime/models/voxlock/onnx/v2"
 BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
+VALID_PCM_BYTES = (1280, 2560)  # 40 ms or 80 ms of 16 kHz mono int16
 # Speech-level RMS (~-38 dBFS on 16-bit PCM) used only for activity/idle bookkeeping in
 # `passthrough` A/B mode; 100% of raw PCM is still forwarded unmodified to NativePeer.
 PASSTHROUGH_SPEECH_RMS = 412.5
@@ -56,17 +58,19 @@ def voice_gate_mode():
 
 def tse_choice():
     """`TREND_TSE`: the gate's overlap separator, "av_mossformer2" (the default: lip-conditioned,
-    with MossFormer2 behind it), "mossformer2" or "bsrnn".
+    with MossFormer2 behind it), "av_voxlock" (lip-conditioned pre-enrolment + VoxLock v2 causal
+    streaming once enrolled), "voxlock", "mossformer2" or "bsrnn".
 
     `TREND_TSE_MODEL` overrides MossFormer2's (or BSRNN's) checkpoint, `TREND_AV_TSE_MODEL`
-    AV-MossFormer2's. Any other value is the default and says so.
+    AV-MossFormer2's, and `TREND_VOXLOCK_MODEL` VoxLock's ONNX directory. Any other value is the
+    default and says so.
     """
     value = os.environ.get("TREND_TSE", "").strip()
-    if value in ("", "av_mossformer2", "mossformer2", "bsrnn"):
+    if value in ("", "av_mossformer2", "av_voxlock", "voxlock", "mossformer2", "bsrnn"):
         return value or "av_mossformer2"
     print(
-        f"[av_worker] TREND_TSE={value[:32]!r} is none of 'av_mossformer2', 'mossformer2' and "
-        "'bsrnn'; using av_mossformer2",
+        f"[av_worker] TREND_TSE={value[:32]!r} is none of 'av_mossformer2', 'av_voxlock', "
+        "'voxlock', 'mossformer2' and 'bsrnn'; using av_mossformer2",
         file=sys.stderr,
         flush=True,
     )
@@ -251,7 +255,15 @@ class Worker:
         # Fusion's stream holds stretches up to BSRNN's 8 s window: it keeps BSRNN.
         self.separator = self.av_separator = None
         choice = tse_choice() if self.mode == "gate" else "bsrnn"
-        if choice in ("av_mossformer2", "mossformer2"):
+        if choice in ("av_voxlock", "voxlock"):
+            # VoxLock v2 causal streaming serves enrolled stretches; degrades to MossFormer2 -> BSRNN.
+            self.separator = self.load_voxlock(device)
+            if self.separator is None:
+                self.separator = self.load_mossformer2(device)
+            checkpoint = str(ROOT / BSRNN_MODEL)
+            if choice == "av_voxlock":
+                self.av_separator = self.load_av_mossformer2(device)
+        elif choice in ("av_mossformer2", "mossformer2"):
             # MossFormer2 stays the voiceprint path: once enrolled it serves the requests AV
             # cannot (all of them when AV did not load); BSRNN behind it.
             self.separator = self.load_mossformer2(device)
@@ -328,6 +340,41 @@ class Worker:
                 "gate separator: MossFormer2 from %s (no manifest %s.json: sha256 not checked)",
                 checkpoint,
                 checkpoint,
+            )
+        return separator
+
+    def load_voxlock(self, device):
+        """The gate's VoxLock v2 causal streaming separator, or None after an ERROR line:
+        degrades to MossFormer2 (then BSRNN), never stops voice."""
+        model_dir = (
+            os.environ.get("TREND_VOXLOCK_MODEL", "").strip()
+            or (os.environ.get("TREND_TSE_MODEL", "").strip() if tse_choice() == "voxlock" else "")
+            or str(ROOT / VOXLOCK_MODEL)
+        )
+        try:
+            verified = all(
+                check_manifest(str(Path(model_dir) / name))
+                for name in ("enroll.onnx", "chunk.onnx")
+            )
+            from audio.infrastructure.tse.voxlock_separator import VoxLockSeparator
+
+            separator = VoxLockSeparator(model_dir, device=device)
+        except Exception as error:  # noqa: BLE001 - falls back to MossFormer2 / BSRNN
+            logger.error(
+                "gate separator: VoxLock from %s failed to load (%s: %s); falling back to "
+                "MossFormer2. Set TREND_TSE=av_mossformer2 in .runtime/kiosk.env to choose it "
+                "outright.",
+                model_dir,
+                type(error).__name__,
+                error,
+            )
+            return None
+        if verified:
+            logger.info("gate separator: VoxLock v2 from %s (sha256 verified)", model_dir)
+        else:
+            logger.warning(
+                "gate separator: VoxLock v2 from %s (no manifest: sha256 not checked)",
+                model_dir,
             )
         return separator
 
@@ -809,7 +856,7 @@ class Worker:
                 self.session.set_owner(track)
         elif kind == "audio" and self.mode == "passthrough":
             pcm = base64.b64decode(message["data"], validate=True)
-            if len(pcm) != 2560:
+            if len(pcm) not in VALID_PCM_BYTES:
                 return
             samples = memoryview(pcm).cast("h")
             self.last_level = math.sqrt(sum(s * s for s in samples) / len(samples))
@@ -825,7 +872,7 @@ class Worker:
             )
         elif kind == "audio" and self.session:
             pcm = base64.b64decode(message["data"], validate=True)
-            if len(pcm) != 2560:
+            if len(pcm) not in VALID_PCM_BYTES:
                 return
             # Bookkeeping only (diagnostics), as in Fusion mode; it never authorizes a tool.
             samples = memoryview(pcm).cast("h")
@@ -838,7 +885,7 @@ class Worker:
             from audio.application.stream import AudioChunk
 
             pcm = base64.b64decode(message["data"], validate=True)
-            if len(pcm) != 2560:
+            if len(pcm) not in VALID_PCM_BYTES:
                 return
             # Raw-level VAD is bookkeeping only; accepted PCM and native VAD
             # decide actual turns. This level must never authorize a tool.

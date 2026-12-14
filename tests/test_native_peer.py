@@ -578,3 +578,28 @@ def test_filtered_track_reports_its_current_backlog():
         track.stop()
 
     asyncio.run(run())
+
+
+def test_filtered_track_accepts_40ms_packets_with_byte_bounded_backlog():
+    async def run():
+        track = FilteredTrack()
+        pkt = b"\x01\x00" * 640  # 40 ms = 1280 B
+        track.push(pkt)
+        assert track.metrics["buffer_ms"] == 40
+        f1 = await track.recv()
+        assert bytes(f1.planes[0])[:640] == b"\x01\x00" * 320
+        assert track.metrics["buffer_ms"] == 20
+        f2 = await track.recv()
+        assert bytes(f2.planes[0])[:640] == b"\x01\x00" * 320
+        assert track.metrics["buffer_ms"] == 0
+
+        # 64 x 40 ms packets fit the exact 2.56 s MAX_PENDING_BYTES cap; 65th raises.
+        for _ in range(track.MAX_PENDING * 2):
+            track.push(b"\x02\x00" * 640)
+        assert track.metrics["buffer_ms"] == track.MAX_PENDING * 80
+        with pytest.raises(BufferError, match="native_input_backlog"):
+            track.push(b"\x03\x00" * 640)
+        track.stop()
+        assert track.pending_bytes == 0
+
+    asyncio.run(run())

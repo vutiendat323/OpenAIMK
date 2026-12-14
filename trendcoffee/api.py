@@ -369,7 +369,7 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
                 if raw is not None:
                     if not raw or len(raw) > 256001:
                         raise ServiceError("invalid_media_packet")
-                    if raw[0] == 1 and len(raw) == 2565:
+                    if raw[0] == 1 and len(raw) in (1285, 2565):
                         generation = struct.unpack("<I", raw[1:5])[0]
                         if generation == kiosk_host.generation and kiosk_host.active:
                             await kiosk_host.microphone(generation, raw[5:])

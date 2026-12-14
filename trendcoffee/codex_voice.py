@@ -777,7 +777,7 @@ class CodexVoice:
         return peer.output_buffer.metrics if peer else {}
 
     async def append_audio(self, thread_id, pcm):
-        if thread_id not in self.callbacks or len(pcm) != 2560:
+        if thread_id not in self.callbacks or len(pcm) not in (1280, 2560):
             raise RuntimeError("invalid_native_audio")
         if thread_id in self.peers:
             self.peers[thread_id].push(pcm)
@@ -790,7 +790,7 @@ class CodexVoice:
                     "data": base64.b64encode(pcm).decode("ascii"),
                     "numChannels": 1,
                     "sampleRate": 16000,
-                    "samplesPerChannel": 1280,
+                    "samplesPerChannel": len(pcm) // 2,
                 },
             },
             timeout=3,

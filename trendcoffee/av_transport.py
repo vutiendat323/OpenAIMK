@@ -317,7 +317,7 @@ class FusionProcess:
         await self._session_command({"type": "check_ready", "generation": self.generation})
 
     async def audio(self, pcm):
-        if self.generation is None or len(pcm) != 2560:
+        if self.generation is None or len(pcm) not in (1280, 2560):
             return
         if self.process.stdin.transport.get_write_buffer_size() > 65536:
             raise RuntimeError("fusion_input_backpressure")

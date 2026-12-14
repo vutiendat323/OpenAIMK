@@ -2824,3 +2824,78 @@ def test_overlap_with_active_lips_and_tse_ready_routes_raw_mix_reject_to_tse():
         sig(2, guest_asd=0.55, guest_voice=0.15, voice_fresh=True, others_talking=True)
     )
     assert (cut_no_tse.accepted, cut_no_tse.reason) == (False, "silenced_other_voice")
+
+
+def test_packet_ms_40_scales_hold_and_phrase_gap_durations():
+    def sig40(i, **kw):
+        p = (i + 1).to_bytes(2, "little") * 640
+        base = dict(
+            t=i * 0.04,
+            pcm=p,
+            speech=True,
+            guest_asd=None,
+            guest_visible=True,
+            others_talking=False,
+            playing=False,
+        )
+        return Signals(**{**base, **kw})
+
+    gate = VoiceGate(packet_ms=40)
+    gate.reset(7)
+    # 80 ms HOLD_MAX_PACKETS doubles at 40 ms so physical hold time stays 0.48 s.
+    outs = run(gate, [sig40(i, guest_asd=0.5) for i in range(HOLD_MAX_PACKETS * 2)])
+    assert outs == []  # still held at 2 * HOLD_MAX_PACKETS
+    outs = gate.step(sig40(HOLD_MAX_PACKETS * 2, guest_asd=0.5))
+    assert len(outs) == HOLD_MAX_PACKETS * 2 + 1
+
+    # Confirmed turn stays open across PHRASE_GAP_PACKETS * 2 quiet 40 ms packets (<= 0.32 s) and
+    # closes on the next quiet packet.
+    gap_gate = VoiceGate(packet_ms=40)
+    gap_gate.reset(7)
+    run(gap_gate, [sig40(i, guest_asd=0.9) for i in range(4)])
+    assert gap_gate.turn_open
+    for j in range(PHRASE_GAP_PACKETS * 2):
+        gap_gate.step(sig40(4 + j, speech=False))
+        assert gap_gate.turn_open
+    gap_gate.step(sig40(4 + PHRASE_GAP_PACKETS * 2, speech=False))
+    assert not gap_gate.turn_open
+
+
+def test_enrolled_causal_stream_uses_one_packet_hop_and_lookahead():
+    def sig40(i, **kw):
+        p = (i + 1).to_bytes(2, "little") * 640
+        base = dict(
+            t=i * 0.04,
+            pcm=p,
+            speech=True,
+            guest_asd=0.85,
+            guest_visible=True,
+            others_talking=True,
+            playing=False,
+        )
+        return Signals(**{**base, **kw})
+
+    gate = VoiceGate(packet_ms=40, enrolled_hop_packets=1, enrolled_lookahead_packets=1)
+    gate.reset(7)
+    ready(gate, tse=True)
+
+    # First overlap packet closes stretch immediately (hop=1) and waits for 1 look-ahead packet.
+    assert gate.step(sig40(0, guest_voice=0.10, voice_fresh=True)) == []
+    assert gate.take_tse_requests() == []
+    assert gate.step(sig40(1, guest_voice=0.10, voice_fresh=True)) == []
+    (req0,) = gate.take_tse_requests()
+    assert len(req0.packets) == 1 and req0.lookahead == 1
+
+    # Voice-checked VoxLock audio passes moving lips even with raw-mix CAM++ reject...
+    sep_pcm = b"\x09\x00" * 640
+    outs0 = gate.separated(req0.id, sep_pcm, kind="voxlock", asd=[0.85], voice_checked=True)
+    assert [(o.accepted, o.reason, o.tse_kind, o.pcm) for o in outs0] == [
+        (True, "separated", "voxlock", sep_pcm)
+    ]
+
+    # ...while silencing a still face (guest_asd <= asd_reject) to block bystander leak.
+    assert gate.step(sig40(2, guest_asd=0.10)) == []
+    (req1,) = gate.take_tse_requests()
+    outs1 = gate.separated(req1.id, sep_pcm, kind="voxlock", asd=[0.10], voice_checked=True)
+    assert (outs1[0].accepted, outs1[0].reason) == (False, "silenced_overlap")
+    assert not any(outs1[0].pcm)

@@ -26,10 +26,13 @@ from .speaker import speech_capture
 
 class FilteredTrack(AudioStreamTrack):
     MAX_PENDING = 32  # 2.56s: covers delayed Fusion/TSE release without evicting onset.
+    MAX_PENDING_BYTES = MAX_PENDING * 2560
+    VALID_PACKET_BYTES = (640, 1280, 2560)  # 20 ms, 40 ms or 80 ms of 16 kHz mono int16
 
     def __init__(self):
         super().__init__()
         self.pending = deque()
+        self.pending_bytes = 0
         self.tail = bytearray()
         self.samples = 0
         self.origin = None
@@ -37,18 +40,19 @@ class FilteredTrack(AudioStreamTrack):
         self.metrics = {"packets": 0, "underflow_frames": 0, "max_buffer_ms": 0, "buffer_ms": 0}
 
     def push(self, pcm):
-        if self.readyState == "live" and len(pcm) == 2560:
+        if self.readyState == "live" and len(pcm) in self.VALID_PACKET_BYTES:
             # recv() already supplies startup silence. Queuing Fusion's masked
             # startup batches would put those pauses in front of the first words.
             if not self.speech_started:
                 if not any(pcm):
                     return
                 self.speech_started = True
-            if len(self.pending) >= self.MAX_PENDING:
+            if self.pending_bytes + len(pcm) > self.MAX_PENDING_BYTES:
                 raise BufferError("native_input_backlog")
             self.pending.append(pcm)
+            self.pending_bytes += len(pcm)
             self.metrics["packets"] += 1
-            self.metrics["buffer_ms"] = len(self.pending) * 80 + len(self.tail) / 32
+            self.metrics["buffer_ms"] = (self.pending_bytes + len(self.tail)) / 32
             self.metrics["max_buffer_ms"] = max(
                 self.metrics["max_buffer_ms"], self.metrics["buffer_ms"]
             )
@@ -65,12 +69,14 @@ class FilteredTrack(AudioStreamTrack):
             # Re-anchor the clock, retaining the bounded approved speech.
             # A scheduler stall must not erase the customer's first words.
         if not self.tail and self.pending:
-            self.tail.extend(self.pending.popleft())
+            chunk = self.pending.popleft()
+            self.pending_bytes -= len(chunk)
+            self.tail.extend(chunk)
         if self.speech_started and not self.tail:
             self.metrics["underflow_frames"] += 1
         pcm = bytes(self.tail[:640])
         del self.tail[:640]
-        self.metrics["buffer_ms"] = len(self.pending) * 80 + len(self.tail) / 32
+        self.metrics["buffer_ms"] = (self.pending_bytes + len(self.tail)) / 32
         pcm += bytes(640 - len(pcm))
         frame = AudioFrame(format="s16", layout="mono", samples=320)
         frame.planes[0].update(pcm)
@@ -81,6 +87,7 @@ class FilteredTrack(AudioStreamTrack):
 
     def stop(self):
         self.pending.clear()
+        self.pending_bytes = 0
         self.tail.clear()
         super().stop()
 

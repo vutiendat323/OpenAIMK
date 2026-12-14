@@ -39,6 +39,7 @@ from .voice_gate import (
     PACKET_BYTES,
     PHRASE_GAP_PACKETS,
     TSE_HOP_PACKETS,
+    VALID_PACKET_BYTES,
     Out,
     Signals,
     Thresholds,
@@ -85,6 +86,11 @@ ONSET_PRE_PACKETS = 4  # non-speech packets traced before the first speech packe
 ONSET_SPEECH_DBFS = -38.0  # speech level on the kiosk C920 (room -44..-53 dBFS, speech -18..-30)
 ONSET_NEAR_DB = 10.0
 ENROL_MIN_DBFS = -50.0  # keep muted audio out of enrolment and voice matching
+NOISE_FLOOR_PACKETS = 50  # 4 s of silent-face room audio used to track ambient noise
+NOISE_FLOOR_MIN_PACKETS = 4  # samples needed before raising CAM++ floor above ENROL_MIN_DBFS
+NOISE_FLOOR_MAX_DBFS = -28.0  # ignore louder bursts so bystanders never inflate the room floor
+NOISE_FLOOR_QUANTILE = 0.6  # slightly above median to tolerate Easy Effects compressor ripple
+NOISE_MARGIN_DB = 6.0  # SNR margin above room floor for CAM++ scoring and enrolment
 
 
 def packet_activity(pcm: bytes, playing: bool) -> tuple[bool, float]:
@@ -107,6 +113,7 @@ class _Pending:
     onset: dict | None = None  # first speech packet of a run: the packets just before it
     coverage: float | None = None  # crops over the newest LIPS_RECENT_S (None: AV off)
     av_skip: str | None = None  # why AV did not serve the TSE request of this packet
+    voice_min_dbfs: float | None = None  # effective CAM++ / enrolment floor for this packet
 
 
 class GateSession:
@@ -137,6 +144,7 @@ class GateSession:
         thresholds: Thresholds | None = None,
         min_score_packets: int = MIN_SCORE_PACKETS,
         embed_every_packets: int = EMBED_EVERY_PACKETS,
+        packet_bytes: int = PACKET_BYTES,
     ) -> None:
         self.owner = owner
         self.stay_m = stay_m  # kiosk snapshot, absent for standalone gate replays
@@ -145,8 +153,10 @@ class GateSession:
         self.embedder = embedder
         self.separator = separator
         self._min_speech_dbfs = min_speech_dbfs
-        self._min_score_packets = min_score_packets
-        self._embed_every_packets = embed_every_packets
+        self._base_min_score_packets = min_score_packets
+        self._base_embed_every_packets = embed_every_packets
+        self._packet_bytes = packet_bytes
+        self._seen_packet = False
         # The lip-conditioned separator (AV-MossFormer2) and the guest's face crops (memory only,
         # never logged, written or captured). `av_off` says why AV does not serve (None: it may).
         self.av_separator = av_separator
@@ -154,7 +164,6 @@ class GateSession:
         self.av_off: str | None = (
             "not_loaded" if av_separator is None else "no_crops" if crops is None else None
         )
-        self._clock: deque[float] = deque(maxlen=CLOCK_PACKETS)
         self.clock_max_s = 0.0  # the largest |span.end - time.time()| this guest
         self._crops_from: tuple[int, float] | None = None  # bridge crop counter at start
         self.on_pcm = on_pcm
@@ -174,17 +183,11 @@ class GateSession:
         self._inbox: asyncio.Queue[tuple[bytes, Any, float, bool]] = asyncio.Queue()
         self._outbox: asyncio.Queue[Out] = asyncio.Queue()
         self._pending: deque[_Pending] = deque()
-        self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS)
-        self._history_spans: deque[Any] = deque(maxlen=HISTORY_PACKETS)  # each one's AudioSpan
-        self._pre_onset: deque[float] = deque(maxlen=ONSET_PRE_PACKETS)
         self._in_speech = False
         self._last_t = -math.inf
         self._playing = False
         # Voice scores: the current phrase's newest second of speech and its newest embedding.
         # A phrase runs on through pauses of up to PHRASE_GAP_PACKETS, as in the gate core.
-        self._window: deque[bytes] = deque(
-            maxlen=math.ceil(EMBED_WINDOW_S * SAMPLE_RATE * 2 / PACKET_BYTES)
-        )
         self._utterance = 0
         self._speech_packets = 0
         self._embedded_at = 0  # speech packets of the phrase at its newest embedding
@@ -202,15 +205,16 @@ class GateSession:
             None,
             None,
         )
-        self._window_asd: deque[float | None] = deque(maxlen=self._window.maxlen)  # per packet
-        self._window_t: deque[float] = deque(maxlen=self._window.maxlen)  # per packet's Signals.t
-        self._window_playing: deque[bool] = deque(maxlen=self._window.maxlen)  # per packet
         self._quiet = 0  # consecutive packets without speech
         self._recent: Any = None
         self._recent_win_len = 0  # packet count of the window that produced `_recent`
         self._recent_short = False  # `_recent` came from < MIN_SCORE_PACKETS (< ~1 s)
         self._recent_played = False  # `_recent`'s window included `playing=True` audio
         self._embedding = False
+        # Monotonic packet counter & streaming separator continuity tracking (e.g. VoxLock v2).
+        self._packet_seq = 0
+        self._voxlock_next_seq: int | None = None
+        self._voxlock_enrol_gen = -1
         # Enrolment: clear solo guest speech, embedded in VOICEPRINT_S chunks up to ENROL_S.
         self._enrolled: list[bytes] = []
         self._enrolled_bytes = 0
@@ -239,6 +243,42 @@ class GateSession:
         # the bridge before it connects: the bridge announces a console only when it has one.
         self.console = GateConsole(self, monitor)
         bridge.console = self.console
+        self._configure_packet_size(packet_bytes)
+
+    def _configure_packet_size(self, packet_bytes: int) -> None:
+        """Configure buffers, packet-count thresholds and VoiceGate for 40 ms or 80 ms packets."""
+        self._packet_bytes = packet_bytes
+        packet_samples = packet_bytes // 2
+        self._packet_s = packet_samples / SAMPLE_RATE
+        packet_ms = round(self._packet_s * 1000)
+        scale = max(1, round(80 / packet_ms))
+        self._scale = scale
+        self._min_score_packets = self._base_min_score_packets * scale
+        self._embed_every_packets = self._base_embed_every_packets * scale
+        self._full_score_packets = MIN_SCORE_PACKETS * scale
+        self._phrase_gap_packets = PHRASE_GAP_PACKETS * scale
+        self._contradiction_packets = CONTRADICTION_PACKETS * scale
+        self._clock_packets = CLOCK_PACKETS * scale
+        self._noise_floor_min_packets = NOISE_FLOOR_MIN_PACKETS * scale
+        win_max = math.ceil(EMBED_WINDOW_S * SAMPLE_RATE * 2 / packet_bytes)
+        self._window: deque[bytes] = deque(maxlen=win_max)
+        self._window_asd: deque[float | None] = deque(maxlen=win_max)
+        self._window_t: deque[float] = deque(maxlen=win_max)
+        self._window_playing: deque[bool] = deque(maxlen=win_max)
+        self._history: deque[bytes] = deque(maxlen=HISTORY_PACKETS * scale)
+        self._history_spans: deque[Any] = deque(maxlen=HISTORY_PACKETS * scale)
+        self._history_seqs: deque[int] = deque(maxlen=HISTORY_PACKETS * scale)
+        self._pre_onset: deque[float] = deque(maxlen=ONSET_PRE_PACKETS * scale)
+        self._noise_floor: deque[float] = deque(maxlen=NOISE_FLOOR_PACKETS * scale)
+        self._clock: deque[float] = deque(maxlen=self._clock_packets)
+        enrolled_hop = getattr(self.separator, "stream_hop_packets", None)
+        la_samples = int(getattr(self.separator, "stream_lookahead_samples", 0) or 0)
+        enrolled_la = math.ceil(la_samples / packet_samples) if la_samples > 0 else 0
+        self.gate.set_packet_ms(
+            packet_ms,
+            enrolled_hop_packets=enrolled_hop,
+            enrolled_lookahead_packets=enrolled_la,
+        )
 
     @property
     def enrolled_s(self) -> float:
@@ -258,7 +298,13 @@ class GateSession:
 
     def push_audio(self, pcm: bytes) -> None:
         """Offers the packet to the ASD link at once (its sample clock), then queues it."""
-        if len(pcm) != PACKET_BYTES:
+        if len(pcm) not in VALID_PACKET_BYTES:
+            return
+        if not self._seen_packet:
+            self._seen_packet = True
+            if len(pcm) != self._packet_bytes:
+                self._configure_packet_size(len(pcm))
+        elif len(pcm) != self._packet_bytes:
             return
         span = self.bridge.offer(pcm, SAMPLE_RATE, 1)
         self._check_clock(span.end - time.time())  # wall clock, not `arrival` (monotonic)
@@ -280,7 +326,7 @@ class GateSession:
         if self.av_off is not None:
             return
         self._clock.append(offset)
-        if len(self._clock) < CLOCK_PACKETS:
+        if len(self._clock) < self._clock_packets:
             return
         median = statistics.median(self._clock)
         if abs(median) > CLOCK_LIMIT_S:
@@ -306,6 +352,7 @@ class GateSession:
         dropped), held audio is silenced, enrolment stays."""
         self.owner = track_id
         self._contradictions = 0
+        self._voxlock_next_seq = None
         self.bridge.pin(track_id)
         if self.crops is not None:
             self.crops.set_track(track_id)
@@ -334,8 +381,14 @@ class GateSession:
         await asyncio.to_thread(self.console.close)
         self._runner = self._forwarder = None
         self._tasks.clear()
+        self._voxlock_next_seq = None
         if self._owns_tse_pool:
             self._tse_pool.shutdown(wait=False, cancel_futures=True)
+            if hasattr(self.separator, "clear_session"):
+                self.separator.clear_session()
+        elif hasattr(self.separator, "clear_session"):
+            with contextlib.suppress(RuntimeError):
+                self._tse_pool.submit(self.separator.clear_session)
         # A shared pool keeps running: cancelling the tasks above cancelled this guest's
         # separations that had not started; a running one finishes and is discarded.
         if self.crops is not None:
@@ -359,8 +412,10 @@ class GateSession:
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
         speech, rms = packet_activity(pcm, playing)
         owner = self.gate.owner
-        if speech and owner is not None and self._inbox.empty():
-            # Waiting is worth it only while nothing queues behind this packet.
+        bridge_flushed = not getattr(self.bridge, "_pending", b"")
+        if speech and owner is not None and self._inbox.empty() and bridge_flushed:
+            # Waiting is worth it only while nothing queues behind this packet and the bridge has
+            # already sent this packet's audio to Vision (avoids odd-40ms packet stalls).
             await self.bridge.wait_for_evidence(
                 self.faces, span.start, span.end, timeout=ASD_WAIT_S, track_id=owner
             )
@@ -371,6 +426,18 @@ class GateSession:
         if scope == "outside":
             # Even the solo ambient path, fade tail and future TSE context must be silent.
             pcm = bytes(len(pcm))
+        self._observe_noise(
+            pcm,
+            rms,
+            scope=scope,
+            guest_asd=guest_asd,
+            others_talking=others_talking,
+            playing=playing,
+        )
+        voice_min_dbfs = self._voice_min_dbfs()
+        silent_playback = (
+            playing and guest_asd is not None and guest_asd <= self.gate.thresholds.asd_reject
+        )
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         (
             guest_voice,
@@ -382,11 +449,12 @@ class GateSession:
             voice_played,
         ) = self._voice_scores(
             pcm,
-            speech and scope == "owner",
+            speech and scope == "owner" and not silent_playback,
             guest_asd,
             t,
             rms=rms,
             playing=playing,
+            min_dbfs=voice_min_dbfs,
         )
         onset = self._trace_onset(speech, rms)
         coverage = None
@@ -416,15 +484,17 @@ class GateSession:
         self._record(signals)
         self._history.append(bytes(len(pcm)) if scope == "group" else pcm)
         self._history_spans.append(span)
-        self._pending.append(_Pending(signals, arrival, owner, onset, coverage))
+        self._history_seqs.append(self._packet_seq)
+        self._packet_seq += 1
+        self._pending.append(
+            _Pending(signals, arrival, owner, onset, coverage, voice_min_dbfs=voice_min_dbfs)
+        )
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
-        if self.gate.may_enroll(signals) and (
-            self._min_speech_dbfs is None or rms >= self._min_speech_dbfs
-        ):
+        if self.gate.may_enroll(signals) and (voice_min_dbfs is None or rms >= voice_min_dbfs):
             self._enrol(pcm)
         if self.gate.contradicts_voiceprint(signals):
             self._contradictions += 1
-            if self._contradictions >= CONTRADICTION_PACKETS:
+            if self._contradictions >= self._contradiction_packets:
                 self._reset_enrolment("it matches while the guest's face is silent")
         elif (
             signals.voice_fresh
@@ -452,6 +522,14 @@ class GateSession:
             guest_asd = self.faces.active_speaker(
                 owner, span.start, span.end, stream_id=stream_id, now=now
             )
+            if guest_asd is None and self._packet_s < 0.08:
+                guest_asd = self.faces.active_speaker(
+                    owner,
+                    span.start - self._packet_s,
+                    span.end - self._packet_s,
+                    stream_id=stream_id,
+                    now=now,
+                )
         fresh = self.faces.fresh(now)
         guest_visible = owner is not None and fresh and self.faces.present(owner, t0, t1)
         others_talking = False
@@ -492,6 +570,14 @@ class GateSession:
                     asd = self.faces.active_speaker(
                         other, span.start, span.end, stream_id=stream_id, now=now
                     )
+                    if asd is None and self._packet_s < 0.08:
+                        asd = self.faces.active_speaker(
+                            other,
+                            span.start - self._packet_s,
+                            span.end - self._packet_s,
+                            stream_id=stream_id,
+                            now=now,
+                        )
                 if asd is None:
                     mouth = self.faces.mouth(other, t0, t1)
                     talking = mouth is not None and mouth >= MOUTH_ACTIVE
@@ -548,6 +634,41 @@ class GateSession:
             self._recent_played,
         )
 
+    def _observe_noise(
+        self,
+        pcm: bytes,
+        rms: float,
+        *,
+        scope: str,
+        guest_asd: float | None,
+        others_talking: bool,
+        playing: bool,
+    ) -> None:
+        """Track stationary room noise while the owner's face is silent."""
+        if (
+            self._min_speech_dbfs is None
+            or playing
+            or scope != "owner"
+            or others_talking
+            or guest_asd is None
+            or guest_asd > self.gate.thresholds.asd_reject
+            or not any(pcm)
+            or not math.isfinite(rms)
+            or rms > NOISE_FLOOR_MAX_DBFS
+        ):
+            return
+        self._noise_floor.append(rms)
+
+    def _voice_min_dbfs(self) -> float | None:
+        """Effective minimum RMS (dBFS) for CAM++ scoring and enrolment."""
+        if self._min_speech_dbfs is None:
+            return None
+        if len(self._noise_floor) < self._noise_floor_min_packets:
+            return self._min_speech_dbfs
+        ordered = sorted(self._noise_floor)
+        floor = ordered[int((len(ordered) - 1) * NOISE_FLOOR_QUANTILE)]
+        return max(self._min_speech_dbfs, floor + NOISE_MARGIN_DB)
+
     def _voice_scores(
         self,
         pcm: bytes,
@@ -557,6 +678,7 @@ class GateSession:
         *,
         rms: float | None = None,
         playing: bool = False,
+        min_dbfs: float | None = None,
     ) -> tuple[float | None, bool, bool, float | None, float | None, bool, bool]:
         """(guest voice, fresh, silent face, from, lips, short, played): the score of the phrase's
         newest embedding, whether it was taken mostly on this speech run's audio
@@ -566,12 +688,11 @@ class GateSession:
         `asd_reject` (`Signals.voice_lips`), whether the window was shorter than `MIN_SCORE_PACKETS`
         (`Signals.voice_short`), and whether it included `playing=True` audio
         (`Signals.voice_played`)."""
-        if not speech or (
-            rms is not None and self._min_speech_dbfs is not None and rms < self._min_speech_dbfs
-        ):
+        floor = self._voice_min_dbfs() if min_dbfs is None else min_dbfs
+        if not speech or (rms is not None and floor is not None and rms < floor):
             self._run_packets = 0
             self._quiet += 1
-            if self._quiet > PHRASE_GAP_PACKETS and self._speech_packets:
+            if self._quiet > self._phrase_gap_packets and self._speech_packets:
                 # The phrase ended; the next one may be another person: forget the old voice.
                 self._utterance += 1
                 self._window.clear()
@@ -606,7 +727,7 @@ class GateSession:
                 self._window_asd
             )
             win_len = len(self._window)
-            short = win_len < MIN_SCORE_PACKETS
+            short = win_len < self._full_score_packets
             played = any(self._window_playing)
             run = (
                 self._run_id,
@@ -697,6 +818,13 @@ class GateSession:
         self._voice_count = 0
         self._voiceprint = None
         self._contradictions = 0
+        self._voxlock_next_seq = None
+        if hasattr(self.separator, "clear_session"):
+            with contextlib.suppress(RuntimeError):
+                self._tse_pool.submit(self.separator.clear_session)
+        elif hasattr(self.separator, "reset_stream"):
+            with contextlib.suppress(RuntimeError):
+                self._tse_pool.submit(self.separator.reset_stream)
         self.enrol_resets += 1
         logger.warning("voice gate voiceprint discarded: %s", why)
         self._update_enrolment()
@@ -704,8 +832,28 @@ class GateSession:
     def _update_enrolment(self) -> None:
         voiceprint_ready = self._voiceprint is not None
         tse_ready = self.separator is not None and self._enrolled_bytes >= ENROL_S * SAMPLE_RATE * 2
+        was_tse_ready = self.gate.tse_ready
         if (voiceprint_ready, tse_ready) != (self.gate.voiceprint_ready, self.gate.tse_ready):
             self.gate.set_enrolment(voiceprint_ready, tse_ready)
+        if tse_ready and not was_tse_ready and hasattr(self.separator, "prepare_enrolment"):
+            enrolment = b"".join(self._enrolled)[-int(ENROL_S * SAMPLE_RATE) * 2 :]
+            self._spawn(self._prewarm_separator(enrolment, self._enrolment), "gate_tse_prewarm")
+
+    async def _prewarm_separator(self, enrolment: bytes, generation: int) -> None:
+        """Warm the causal separator's enrolment + LSTM state off-loop once 3 s are collected."""
+        import numpy as np
+
+        if generation != self._enrolment:
+            return
+        enroll = np.frombuffer(enrolment, dtype="<i2").astype(np.float32) / 32768.0
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                self._tse_pool, self.separator.prepare_enrolment, enroll
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - first separation call will retry prepare_enrolment
+            logger.exception("voice gate TSE enrolment pre-warm failed")
 
     # Target speaker extraction -----------------------------------------------------------------
 
@@ -726,10 +874,15 @@ class GateSession:
         import numpy as np
 
         kind, error, enroll, av_skip = None, None, None, None
+        lookahead_arr = context_arr = None
+        lookahead_spans: list[Any] | None = None
+        contiguous = False
+        orig_asds: list[float | None] = []
         enrolled = self.gate.tse_ready
         try:
             history = list(self._history)
             spans = list(self._history_spans)
+            seqs = list(self._history_seqs)
             n = len(request.packets)
             end = next(
                 i
@@ -751,6 +904,34 @@ class GateSession:
             if av is not None:
                 mix, lips, skip = av
                 kind = "av"
+            elif enrolled and hasattr(self.separator, "separate_stream"):
+                kind = getattr(self.separator, "tse_kind", "voxlock")
+                la_end = min(len(history), end + request.lookahead)
+                lookahead_bytes = b"".join(history[end:la_end])
+                lookahead_spans = spans[end:la_end]
+                start_seq = seqs[end - n]
+                contiguous = (
+                    start_seq == self._voxlock_next_seq
+                    and self._voxlock_enrol_gen == self._enrolment
+                )
+                la_bytes_needed = (
+                    int(getattr(self.separator, "stream_lookahead_samples", 0) or 0) * 2
+                )
+                self._voxlock_next_seq = (
+                    seqs[end - 1] + 1 if len(lookahead_bytes) >= la_bytes_needed else None
+                )
+                self._voxlock_enrol_gen = self._enrolment
+                context_s = getattr(self.separator, "context_s", TSE_CONTEXT_S)
+                if not contiguous:
+                    ctx_bytes = b"".join(history[: end - n])[-int(context_s * SAMPLE_RATE) * 2 :]
+                    context_arr = np.frombuffer(ctx_bytes, dtype="<i2").astype(np.float32) / 32768.0
+                mix = np.frombuffer(stretch, dtype="<i2").astype(np.float32) / 32768.0
+                lookahead_arr = (
+                    np.frombuffer(lookahead_bytes, dtype="<i2").astype(np.float32) / 32768.0
+                )
+                lips, skip = None, 0
+                pkt_by_id = {id(e.signals.pcm): e.signals.guest_asd for e in self._pending}
+                orig_asds = [pkt_by_id.get(id(p)) for p in request.packets]
             elif enrolled:
                 context_s = getattr(self.separator, "context_s", TSE_CONTEXT_S)
                 context = b"".join(history[: end - n])[-int(context_s * SAMPLE_RATE) * 2 :]
@@ -786,6 +967,11 @@ class GateSession:
                 len(stretch) // 2,
                 spans[end - n : end],
                 av_skip,
+                lookahead=lookahead_arr,
+                context=context_arr,
+                contiguous=contiguous,
+                orig_asds=orig_asds,
+                lookahead_spans=lookahead_spans,
             ),
             "gate_tse",
         )
@@ -817,7 +1003,8 @@ class GateSession:
         if self.av_off is not None:
             return None, "av_off"
         last = end + request.lookahead
-        if request.lookahead != av.lookahead_packets or last > len(history):
+        av_la = int(round(av.lookahead_packets * 0.08 / self._packet_s))
+        if request.lookahead != av_la or last > len(history):
             return None, "no_lookahead"
         after = b"".join(history[end:last])
         before = b"".join(history[: end - len(request.packets)])
@@ -848,17 +1035,30 @@ class GateSession:
         n: int,
         spans: list[Any],
         av_skip: str | None = None,
+        *,
+        lookahead: Any = None,
+        context: Any = None,
+        contiguous: bool = False,
+        orig_asds: list[float | None] | None = None,
+        lookahead_spans: list[Any] | None = None,
     ) -> None:
         import numpy as np
 
         pcm = None
         submitted = time.monotonic()
         began: list[float] = []  # when the TSE thread took the call (queue wait before it)
+        streaming = (
+            kind != "av" and lookahead is not None and hasattr(self.separator, "separate_stream")
+        )
 
         def call() -> Any:
             began.append(time.monotonic())
             if kind == "av":  # returns the stretch only
                 return self.av_separator.separate(mix, lips, enroll, skip, n)
+            if streaming:
+                return self.separator.separate_stream(
+                    mix, lookahead, enroll, context=context, contiguous=contiguous
+                )
             return self.separator.separate(mix, enroll)
 
         error_name = None
@@ -866,7 +1066,7 @@ class GateSession:
             future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
             out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             part = np.asarray(out, dtype=np.float32)
-            part = part.reshape(-1) if kind == "av" else part[skip : skip + n]
+            part = part.reshape(-1) if (kind == "av" or streaming) else part[skip : skip + n]
             if not np.isfinite(part).all():  # NaN survives np.clip and casts to garbage
                 raise ValueError("non-finite separation")
             pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
@@ -874,6 +1074,8 @@ class GateSession:
             raise
         except Exception as error:  # noqa: BLE001 - the stretch leaves as the mix instead
             error_name = type(error).__name__
+            if streaming:
+                self._voxlock_next_seq = None
         finally:
             now = time.monotonic()
             start = began[0] if began else now
@@ -914,9 +1116,54 @@ class GateSession:
             if asd is None:  # final review I1: today's failure path, not the own lag-0 scores
                 pcm = None
                 self.tse_calls[-1].update(ok=False, error="asd_reread")
-        # Only AV given the enrolment checked its own voice (pick ③: the core then skips the mix's).
-        voice_checked = kind == "av" and enroll is not None
+        elif (
+            streaming
+            and getattr(self.separator, "still_face_check", False)
+            and pcm is not None
+            and pcm.strip(b"\0")
+        ):
+            asd = self._refresh_asd(spans, orig_asds or [], lookahead_spans=lookahead_spans)
+        # AV given the enrolment checked its own voice (pick ③); causal separators like VoxLock
+        # also set `voice_checked=True` so raw-mix CAM++ rejects never drop separated guest speech
+        # while Light-ASD still_face_check blocks silent-face leakage.
+        voice_checked = (kind == "av" and enroll is not None) or (
+            streaming and bool(getattr(self.separator, "voice_checked", False))
+        )
         self._emit(self.gate.separated(request_id, pcm, kind, asd, voice_checked))
+        for next_request in self.gate.take_tse_requests():
+            self._request_tse(next_request)
+
+    def _refresh_asd(
+        self,
+        spans: list[Any],
+        fallback: list[float | None],
+        *,
+        lookahead_spans: list[Any] | None = None,
+    ) -> list[float | None]:
+        """Non-blocking fresh ASD lookup across each span and its streaming look-ahead."""
+        owner, stream_id = self.gate.owner, self.bridge.stream_id
+        now = time.time()
+        extra = lookahead_spans or ()
+        out: list[float | None] = []
+        for i, span in enumerate(spans):
+            scores: list[float] = []
+            if owner is not None and stream_id is not None:
+                for sp in (span, *extra):
+                    if sp.stream_id != stream_id:
+                        continue
+                    with contextlib.suppress(Exception):
+                        val = self.faces.active_speaker(
+                            owner, sp.start, sp.end, stream_id=stream_id, now=now
+                        )
+                        if val is not None:
+                            scores.append(val)
+            if scores:
+                out.append(max(scores))
+            elif i < len(fallback):
+                out.append(fallback[i])
+            else:
+                out.append(None)
+        return out
 
     def _reread_asd(self, spans: list[Any]) -> list[float | None] | None:
         """Each stretch packet's own guest ASD re-read from a Light-ASD window that ends after it
@@ -969,7 +1216,7 @@ class GateSession:
                 )
                 if not out.accepted and any(out.pcm):
                     pcm = out.pcm
-                    self._fader.passthrough(out.t)
+                    self._fader.passthrough(out.t, len(out.pcm) / 32000.0)
                 else:
                     pcm = self._fader.shape(out.t, out.pcm, out.accepted, original)
                 await self.on_pcm(pcm, out.accepted, out.reason)
@@ -1015,6 +1262,9 @@ class GateSession:
             "late": out.late,  # held or queued: its delay is not the live delay
             "dropped": self.dropped,
             "rms_dbfs": s.rms_dbfs,
+            "voice_min_dbfs": (
+                None if pending.voice_min_dbfs is None else round(pending.voice_min_dbfs, 1)
+            ),
             "tse_kind": out.tse_kind,  # the separator of a `separated` packet: "av", "voiceprint"
             "lips": s.lips,
             "crops_coverage": _round(pending.coverage),

@@ -43,16 +43,17 @@ class EdgeFader:
     """One guest session's forwarded stream, shaped packet by packet in forwarding order."""
 
     def __init__(self) -> None:
-        self._last_t: float | None = None
+        self._last_end: float | None = None
         self._last_voice = False  # the last forwarded packet carried kept (non-zero) audio
 
     def shape(self, t: float, pcm: bytes, accepted: bool, original: bytes | None) -> bytes:
         """The bytes to forward for the gate's Out at `t` (`pcm`, `accepted`). `original` is the
         packet's microphone audio, the source of the fade-out tail (None: no tail)."""
+        packet_s = len(pcm) / 32000.0 if pcm else PACKET_S
         follows = (
             self._last_voice
-            and self._last_t is not None
-            and abs(t - (self._last_t + PACKET_S)) <= CONTIGUOUS_S
+            and self._last_end is not None
+            and abs(t - self._last_end) <= CONTIGUOUS_S
         )
         voice = accepted and any(pcm)
         if voice and not follows:
@@ -61,9 +62,9 @@ class EdgeFader:
             out = _tail(original, len(pcm))
         else:
             out = pcm
-        self._last_t, self._last_voice = t, voice
+        self._last_end, self._last_voice = t + packet_s, voice
         return out
 
-    def passthrough(self, t: float) -> None:
+    def passthrough(self, t: float, packet_s: float = PACKET_S) -> None:
         """Record an un-gated continuous packet so a following silence fades out smoothly."""
-        self._last_t, self._last_voice = t, True
+        self._last_end, self._last_voice = t + packet_s, True

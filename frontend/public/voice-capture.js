@@ -1,7 +1,8 @@
-/* PCM16 mono 16 kHz, 80 ms packets. Output is silent: no local mic loopback.
+/* PCM16 mono 16 kHz, 40 ms packets (640 samples = 1280 bytes). Output is silent: no local mic loopback.
  * Linear-phase Blackman-windowed sinc low-pass FIR before decimation prevents
  * above-8 kHz energy from aliasing into the speech band (0.25 ms group delay at 48 kHz).
  */
+const PACKET_SAMPLES = 640
 function buildLowpassFir(taps, cutoffNorm) {
   const half = (taps - 1) / 2
   const kernel = new Float32Array(taps)
@@ -33,7 +34,7 @@ class TrendCapture extends AudioWorkletProcessor {
     this.phase = 0
     this.prevY = 0
     this.hasPrev = false
-    this.packet = new Int16Array(1280)
+    this.packet = new Int16Array(PACKET_SAMPLES)
     this.index = 0
     this.generation = 0
     this.port.onmessage = ({ data }) => {
@@ -46,18 +47,18 @@ class TrendCapture extends AudioWorkletProcessor {
         this.prevY = 0
         this.hasPrev = false
         this.index = 0
-        this.packet = new Int16Array(1280)
+        this.packet = new Int16Array(PACKET_SAMPLES)
       }
     }
   }
 
   _emit(value) {
     this.packet[this.index++] = Math.round(Math.max(-1, Math.min(1, value)) * 32767)
-    if (this.index === 1280) {
+    if (this.index === PACKET_SAMPLES) {
       this.port.postMessage({ generation: this.generation, data: this.packet.buffer }, [
         this.packet.buffer,
       ])
-      this.packet = new Int16Array(1280)
+      this.packet = new Int16Array(PACKET_SAMPLES)
       this.index = 0
     }
   }

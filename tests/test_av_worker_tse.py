@@ -37,7 +37,15 @@ class _Log:
         return self._add(level)
 
 
-def _fake_models(monkeypatch, worker_module, *, av_error=None, real_manifest=False, cuda=True):
+def _fake_models(
+    monkeypatch,
+    worker_module,
+    *,
+    av_error=None,
+    voxlock_error=None,
+    real_manifest=False,
+    cuda=True,
+):
     """Fake perception modules; the AV one raises `av_error` when built (None: it builds) and
     records whether TF32 was on when it was built."""
     built = []
@@ -55,6 +63,11 @@ def _fake_models(monkeypatch, worker_module, *, av_error=None, real_manifest=Fal
         if av_error is not None:
             raise av_error
         return model("av_mossformer2")(*args, **kwargs)
+
+    def voxlock_build(*args, **kwargs):
+        if voxlock_error is not None:
+            raise voxlock_error
+        return model("voxlock")(*args, **kwargs)
 
     audio = ModuleType("audio")
     audio.__file__ = str(worker_module.ROOT / "Audio/src/audio/__init__.py")
@@ -79,6 +92,9 @@ def _fake_models(monkeypatch, worker_module, *, av_error=None, real_manifest=Fal
         "audio.infrastructure.tse.av_mossformer2_separator": SimpleNamespace(
             AvMossFormer2Separator=av_build
         ),
+        "audio.infrastructure.tse.voxlock_separator": SimpleNamespace(
+            VoxLockSeparator=voxlock_build
+        ),
         "trendcoffee.vad": SimpleNamespace(SileroVad=model("silero")),
     }
     for name, module in fakes.items():
@@ -90,7 +106,7 @@ def _fake_models(monkeypatch, worker_module, *, av_error=None, real_manifest=Fal
     monkeypatch.setattr(
         gate_session, "tse_executor", lambda *separators: warmed.append(separators) or "pool"
     )
-    for name in ("TREND_TSE", "TREND_TSE_MODEL", "TREND_AV_TSE_MODEL"):
+    for name in ("TREND_TSE", "TREND_TSE_MODEL", "TREND_AV_TSE_MODEL", "TREND_VOXLOCK_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
     if not real_manifest:  # else the checkpoints (734 MB for AV's) would be hashed
@@ -573,3 +589,46 @@ def test_begin_gate_wires_bot_voiceprint_and_campp_short_window_settings(monkeyp
         await worker.end()
 
     asyncio.run(run())
+
+
+def test_tse_choice_accepts_voxlock_modes(monkeypatch, capsys):
+    worker_module = _worker_module()
+    for name in ("av_voxlock", "voxlock"):
+        monkeypatch.setenv("TREND_TSE", name)
+        assert worker_module.tse_choice() == name
+    assert capsys.readouterr().err == ""
+
+
+def test_voxlock_choices_load_voxlock_and_fallback_to_mossformer2(monkeypatch):
+    worker_module = _worker_module()
+
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    monkeypatch.setenv("TREND_TSE", "av_voxlock")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "voxlock"
+    assert worker.av_separator is not None and worker.av_separator.name == "av_mossformer2"
+    assert warmed == [(worker.separator, worker.av_separator)]
+    assert worker.separator.args == (str(worker_module.ROOT / worker_module.VOXLOCK_MODEL),)
+    assert worker.separator.kwargs == {"device": "cuda"}
+    assert "mossformer2" not in built
+
+    built, warmed = _fake_models(monkeypatch, worker_module)
+    monkeypatch.setenv("TREND_TSE", "voxlock")
+    monkeypatch.setenv("TREND_VOXLOCK_MODEL", "/models/voxlock-v2")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "voxlock"
+    assert worker.separator.args == ("/models/voxlock-v2",)
+    assert worker.av_separator is None
+    assert warmed == [(worker.separator,)]
+
+    built, warmed = _fake_models(
+        monkeypatch, worker_module, voxlock_error=FileNotFoundError("/models/missing/chunk.onnx")
+    )
+    monkeypatch.setenv("TREND_TSE", "av_voxlock")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "mossformer2"
+    assert worker.av_separator is not None and worker.av_separator.name == "av_mossformer2"
+    assert warmed == [(worker.separator, worker.av_separator)]

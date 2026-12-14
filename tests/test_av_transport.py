@@ -255,3 +255,44 @@ def test_the_app_server_uses_a_kiosk_codex_home_without_the_owners_agents_md(tmp
     assert (home / "auth.json").resolve() == (owner / "auth.json").resolve()
     # Running twice keeps the link.
     assert Path(CodexVoice(tmp_path).environment()["CODEX_HOME"]) == home
+
+
+def test_40ms_audio_packets_are_accepted_by_codex_voice_and_fusion():
+    from types import SimpleNamespace
+
+    from trendcoffee.av_transport import FusionProcess
+
+    async def run():
+        native = CodexVoice(".")
+        native.callbacks["thread"] = (None, None)
+        sent = []
+
+        async def request(method, params, **kwargs):
+            sent.append((method, params))
+            return {}
+
+        native.request = request
+        pcm40 = b"\x01\x00" * 640
+        await native.append_audio("thread", pcm40)
+        method, params = sent[-1]
+        assert method == "thread/realtime/appendAudio"
+        assert params["audio"]["samplesPerChannel"] == 640
+        assert base64.b64decode(params["audio"]["data"]) == pcm40
+
+        fusion = FusionProcess(".", None)
+        fusion.generation = 3
+        fusion.process = SimpleNamespace(
+            stdin=SimpleNamespace(transport=SimpleNamespace(get_write_buffer_size=lambda: 0))
+        )
+        written = []
+
+        async def write(message):
+            written.append(message)
+
+        fusion._write = write
+        await fusion.audio(pcm40)
+        assert len(written) == 1
+        assert written[0]["type"] == "audio"
+        assert base64.b64decode(written[0]["data"]) == pcm40
+
+    asyncio.run(run())

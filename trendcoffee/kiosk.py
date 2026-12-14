@@ -2173,7 +2173,7 @@ class InteractionHost:
                             await self.emit("voice_turn", role="user", hold=True)
                             self._stop_playback_now()
                     pcm = base64.b64decode(event["data"], validate=True)
-                    if len(pcm) == 2560:
+                    if len(pcm) in (1280, 2560):
                         await self.codex.append_audio(thread, pcm)
                         if hasattr(self.codex, "input_diagnostics"):
                             self.audio_metrics["native_input_transport"] = (
@@ -2299,12 +2299,12 @@ class InteractionHost:
 
     async def microphone(self, generation, pcm):
         self._check(generation)
-        if len(pcm) == 2560:
+        if len(pcm) in (1280, 2560):
             self.audio_packet("microphone")
             self.audio_level(pcm)
             self.last_microphone_at = self.clock()
             self.microphone_ready.set()
-        if self.voice_active and self.fusion and len(pcm) == 2560:
+        if self.voice_active and self.fusion and len(pcm) in (1280, 2560):
             try:
                 await self.fusion.audio(pcm)
             except Exception:
