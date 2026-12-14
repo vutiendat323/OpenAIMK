@@ -1658,6 +1658,13 @@ class InteractionHost:
         history = deque(maxlen=6)  # (role, text) of recent finished turns, for a recovery turn
         recovered = set()  # guest requests the kiosk already ran itself
         answered_mid_turn = [False]  # a Codex turn ran when the guest's last turn finished
+
+        def cli_voice():
+            """CLI-style voice (TREND_VOICE_HANDOFF=client, owner 2026-12-14): Codex CLI /voice
+            has none of the kiosk's own voice patches (unbacked paid stop, wrong card stop,
+            promise takeover, open-turn handover, spoken drinks to the screen), so they are off."""
+            return getattr(self.codex, "client_handoffs", False) is True
+
         # The QR sentence the kiosk had the voice say: when, and which reply carried it.
 
         async def stop_unbacked_result(note, *, payment=False):
@@ -1966,9 +1973,10 @@ class InteractionHost:
                         self._reply_cut(dropped)
                     open_turn["serial"] += 1
                     open_turn.update(open=True, at=self.clock())
-                    task = asyncio.create_task(watch_open_turn(open_turn["serial"]))
-                    self.cleanup_tasks.add(task)
-                    task.add_done_callback(self.cleanup_tasks.discard)
+                    if not cli_voice():
+                        task = asyncio.create_task(watch_open_turn(open_turn["serial"]))
+                        self.cleanup_tasks.add(task)
+                        task.add_done_callback(self.cleanup_tasks.discard)
                 else:
                     open_turn["open"] = False  # Trend answers: the guest turn is closed
                     reply_stopped[0] = False
@@ -2015,7 +2023,9 @@ class InteractionHost:
                         reply_open[0] = True
                 text = (transcript_buffers.get(key, "") + str(params.get("delta", "")))[:4000]
                 transcript_buffers[key] = text
-                if (
+                if cli_voice():
+                    pass  # no kiosk stop of what the voice says (the CLI has none)
+                elif (
                     role == "assistant"
                     and not paid_verified[0]
                     and str(turn_id) not in paid_flagged
@@ -2054,8 +2064,9 @@ class InteractionHost:
                 if role == "assistant":
                     guard.done(text, self.clock())
                     self._trend_said(text)
-                    show_spoken_items(text)
-                    if promises(text):
+                    if not cli_voice():
+                        show_spoken_items(text)
+                    if promises(text) and not cli_voice():
                         task = asyncio.create_task(take_over_promise())
                         self.cleanup_tasks.add(task)
                         task.add_done_callback(self.cleanup_tasks.discard)
@@ -3982,7 +3993,9 @@ class InteractionHost:
             if thread and hasattr(self.codex, "start_turn"):
                 try:
                     await self.codex.start_turn(thread, text)
-                    return
+                    # CLI-style voice says no kiosk turn's answer: the screen shows it instead.
+                    if getattr(self.codex, "client_handoffs", False) is not True:
+                        return
                 except Exception:
                     logging.getLogger(__name__).exception("Kiosk %s turn failed", kind)
             if self.active and generation == self.generation:

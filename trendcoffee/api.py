@@ -94,6 +94,15 @@ class HiddenVoucherUpdate(Input):
     code: str = Field(max_length=VOUCHER_CODE_CHARS)
 
 
+def voice_handoff_status(kiosk_host):
+    """How Codex answers reach the voice (TREND_VOICE_HANDOFF) and how they fared; {} unknown."""
+    codex = getattr(kiosk_host, "codex", None) if kiosk_host else None
+    if codex is None or not hasattr(codex, "handoff_metrics"):
+        return {}
+    mode = "client" if getattr(codex, "client_handoffs", False) else "server"
+    return {"mode": mode, **codex.handoff_metrics}
+
+
 def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     svc = service or Service(
         os.environ.get("TREND_DB", ".runtime/trendcoffee.db"),
@@ -259,6 +268,7 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
             "presence": kiosk_host.policy.diagnostics()
             if kiosk_host and hasattr(kiosk_host.policy, "diagnostics")
             else None,
+            "voice_handoff": voice_handoff_status(kiosk_host),
         }
 
     @app.get("/api/kiosk/timing")

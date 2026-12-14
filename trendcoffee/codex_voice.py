@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import shutil
+import time
 import tomllib
 import unicodedata
 from collections import Counter
 from pathlib import Path
 
 from . import menu_knowledge
+from .voice_handoff import speakable_text
 
 # Codex notifications the kiosk receives for its own thread. `turn/started` tells it Codex
 # took up work, so a voice that promised but never delegated can be caught (2026-11-06).
@@ -226,6 +228,14 @@ class CodexVoice:
         self._named = set()  # threads titled "Kiosk …": they served a guest
         self._running_turns = {}  # thread -> id of the Codex turn started and not yet completed
         self._voices = None
+        # CLI-style voice (owner 2026-12-14): Codex CLI /voice starts with clientManagedHandoffs
+        # and says each answer of a voice-delegated turn word for word with appendSpeech
+        # (codex-rs/tui/src/chatwidget/realtime.rs, rust-v0.177.4). `server` keeps the relay.
+        self.client_handoffs = os.environ.get("TREND_VOICE_HANDOFF", "server").strip() == "client"
+        self.handoff_metrics = {"handoff_spoken": 0, "handoff_failed": 0, "handoff_skipped": 0}
+        self._live_calls = set()  # threads whose realtime call is up
+        self._delegated_turns = {}  # thread -> Codex turns the voice handed over
+        self._speech_locks = {}  # thread -> one appendSpeech at a time, in completion order
 
     def environment(self):
         """The app-server's environment, with the kiosk's own CODEX_HOME.
@@ -424,7 +434,56 @@ class CodexVoice:
             "initialItems": [
                 {"role": "developer", "text": self._voice_contexts.get(thread, VOICE_CONTEXT)}
             ],
+            **({"clientManagedHandoffs": True} if self.client_handoffs else {}),
         }
+
+    def _client_handoff(self, method, thread, params):
+        """CLI-style voice: say a delegated turn's finished answer. Never awaits: it runs in
+        the reader loop, which must stay free to read the appendSpeech reply."""
+        if not self.client_handoffs or thread not in self.callbacks:
+            return
+        if thread not in self._live_calls:
+            return
+        item = params.get("item") or {}
+        turn = params.get("turnId")
+        if item.get("type") == "userMessage":
+            # The CLI's own test (realtime_delegation_input): the voice handed this turn over.
+            texts = [
+                str(c.get("text", "")) for c in item.get("content") or [] if isinstance(c, dict)
+            ]
+            if turn and any("<realtime_delegation>" in text for text in texts):
+                self._delegated_turns.setdefault(thread, set()).add(turn)
+            return
+        if method != "item/completed" or item.get("type") != "agentMessage":
+            return
+        delegated = turn in self._delegated_turns.get(thread, ())
+        text = speakable_text(item) if delegated else None
+        if text is None:
+            self.handoff_metrics["handoff_skipped"] += 1
+            return
+        task = asyncio.create_task(self._speak(thread, text))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _speak(self, thread, text):
+        lock = self._speech_locks.setdefault(thread, asyncio.Lock())
+        async with lock:
+            try:
+                await self.append_speech(thread, text)
+            except Exception as error:
+                self.handoff_metrics["handoff_failed"] += 1
+                logging.getLogger(__name__).warning(
+                    "Codex answer not spoken at %s: %s",
+                    time.strftime("%H:%M:%S"),
+                    type(error).__name__,
+                )
+                return
+            self.handoff_metrics["handoff_spoken"] += 1
+
+    def _forget_call(self, thread):
+        self._live_calls.discard(thread)
+        self._delegated_turns.pop(thread, None)
+        self._speech_locks.pop(thread, None)
 
     async def _write(self, message):
         if self.process is None or self.process.returncode is not None:
@@ -502,6 +561,8 @@ class CodexVoice:
                     self._running_turns[thread] = turn
                 elif method == "turn/completed" and self._running_turns.get(thread) == turn:
                     del self._running_turns[thread]
+                if method in ("item/started", "item/completed"):
+                    self._client_handoff(method, thread, params)
                 if method == "thread/realtime/started":
                     future = self.started.get(thread)
                     if future is not None and not future.done():
@@ -743,6 +804,7 @@ class CodexVoice:
             self.peers.pop(thread_id, None)
             await peer.close()
             raise
+        self._live_calls.add(thread_id)
 
     async def start_audio(self, thread_id):
         """Native CLI /voice over PCM; never negotiate a raw-microphone bypass."""
@@ -760,6 +822,7 @@ class CodexVoice:
                 },
             )
             await asyncio.wait_for(future, self.timeout)
+            self._live_calls.add(thread_id)
         finally:
             self.started.pop(thread_id, None)
 
@@ -812,12 +875,17 @@ class CodexVoice:
                     "transport": {"type": "webrtc", "sdp": sdp},
                 },
             )
-            return await asyncio.wait_for(future, self.timeout)
+            answer = await asyncio.wait_for(future, self.timeout)
+            self._live_calls.add(thread_id)
+            return answer
         finally:
             self.sdp.pop(thread_id, None)
 
     async def end_call(self, thread_id):
         """Stop only the realtime call; the guest's thread stays for the next call."""
+        # A reconnect reuses the thread while Codex's turn runs on: keep its delegated turns and
+        # the speech order lock, so that turn's answer is still said on the new call.
+        self._live_calls.discard(thread_id)
         peer = self.peers.pop(thread_id, None)
         if peer:
             await peer.close()
@@ -842,6 +910,7 @@ class CodexVoice:
         self._voice_contexts.pop(thread_id, None)
         self._thread_voices.pop(thread_id, None)
         self._thread_process.pop(thread_id, None)
+        self._forget_call(thread_id)
         peer = self.peers.pop(thread_id, None)
         if peer:
             await peer.close()
