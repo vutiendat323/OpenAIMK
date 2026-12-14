@@ -369,17 +369,29 @@ asyncio.run(run())
     assert report["barge_out"] == [True, "kept_barge_in"]
 
 
-def test_voxlock_thin_soft_still_face_guard_only_attenuates_long_bystander_overlap():
+def test_voxlock_thin_keeps_separated_speech_when_face_evidence_lags_or_conflicts():
     report = _run(
         """
 async def run():
-    peaks = []
-    faces = Faces(asd=0.92, dist=0.6, other_asd=None)
+    class Scene(Faces):
+        companion_m = 0.8
+
+        def tracks_at(self, t):
+            tracks = super().tracks_at(t)
+            for track in tracks:
+                if track['track_id'] == 3:
+                    track['distance_m'] = self.companion_m
+            return tracks
+
+        def mouth(self, track, t0, t1):
+            return 0.0 if track == 7 else self.other_asd
+
+    faces = Scene()
     sep = FakeVoxLock(out_amp=0.25)
+    outputs = []
 
     async def on_pcm(pcm, accepted, reason):
-        arr = np.frombuffer(pcm, dtype='<i2')
-        peaks.append(int(np.max(np.abs(arr))))
+        outputs.append((pcm, accepted, reason))
 
     s = ThinVoxLockSession(
         owner=7, bridge=Bridge(), faces=faces, separator=sep,
@@ -388,33 +400,327 @@ async def run():
     await s.start()
     for _ in range(75):
         s.push_audio(packet40(3000))
-        await until(lambda: s._inbox.empty())
-    await until(lambda: s._voxlock_ready)
+    assert await until(lambda: s._voxlock_ready)
+    outputs.clear()
 
-    # 1. Solo guest with oblique face (asd=0.05, other_asd=None) for 30 packets (1.2 s):
-    #    must NEVER be attenuated!
+    # The enrolled guest is still near. Hold each scene beyond the former one-second
+    # attenuation delay, including a quiet-looking guest while another face talks.
     faces.asd = 0.05
-    faces.other_asd = None
-    for _ in range(30):
-        s.push_audio(packet40(3000))
-        await until(lambda: s._inbox.empty())
-    solo_oblique_peak = peaks[-1]
+    for distance, other_asd in [(0.8, None), (2.0, 0.9), (0.8, 0.9), (None, 0.9)]:
+        faces.companion_m = distance
+        faces.other_asd = other_asd
+        expected = len(outputs) + 30
+        for _ in range(30 + int(not sep.calls)):
+            s.push_audio(packet40(3000))
+        assert await until(lambda: len(outputs) == expected)
 
-    # 2. Bystander talking (other_asd=0.90) while guest face still (asd=0.05) for 28 packets (>1.0 s):
-    #    softly attenuated by 0.10 (-20 dB), still non-zero!
-    faces.other_asd = 0.90
-    for _ in range(28):
-        s.push_audio(packet40(3000))
-        await until(lambda: s._inbox.empty())
-    bystander_peak = peaks[-1]
     await s.close()
-    report({'solo_oblique_peak': solo_oblique_peak, 'bystander_peak': bystander_peak})
+    report({
+        'unchanged': sum(pcm == packet40(8192) for pcm, _, _ in outputs),
+        'kept': sum(ok and reason == 'voxlock_stream' for _, ok, reason in outputs),
+        'continuous': all(c['contiguous'] for c in sep.calls[1:]),
+    })
 
 asyncio.run(run())
 """
     )
-    assert report["solo_oblique_peak"] > 7000
-    assert 600 < report["bystander_peak"] < 1000
+    assert report == {"unchanged": 120, "kept": 120, "continuous": True}
+
+
+def test_voxlock_native_delays_only_enrolment_and_keeps_streaming_through_track_loss():
+    result = _run("""
+async def main():
+    bridge, faces, vad = Bridge(), Faces(), FakeVad()
+    separator = FakeVoxLock(out_amp=0.25)
+    sent, records = [], []
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    def late_asd(track, t0, t1, *, stream_id, now):
+        return 0.95 if bridge.clock - t1 >= 0.12 else None
+
+    faces.active_speaker = late_asd
+    bridge.wait_for_evidence = None  # a live wait would break this session
+    session = ThinVoxLockSession(
+        7, bridge, faces, separator, on_pcm, records.append,
+        native_turns=True, vad=vad, stay_m=1.0,
+    )
+    await session.start()
+    try:
+        session.playback(True)
+        session.push_audio(packet40(9000))
+        assert await until(lambda: len(sent) == 1)
+        session.playback(False)
+        for _ in range(79):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: session.gate.tse_ready)
+        assert sent == [(packet40(9000), None, 'native_pre_enrol')] + [
+            (packet40(3000), None, 'native_pre_enrol')
+        ] * 79
+        assert vad.resets == 0 and vad.hangover_packets == 3
+        assert separator.prepared == [48000]
+        assert np.all(session._enroll_audio == 3000 / 32768)
+
+        session.playback(True)
+        session.push_audio(packet40(4000))
+        session.push_audio(packet40(0))
+        assert await until(lambda: len(sent) == 81)
+        assert sent[-1] == (packet40(8192), None, 'voxlock_stream')
+        session.set_owner(None)
+        faces.visible = False
+        separator.out_amp = 1 / 32768
+        for _ in range(150):
+            session.push_audio(packet40(0))
+        assert await until(lambda: len(sent) == 231)
+        assert all(p == (packet40(1), None, 'voxlock_stream') for p in sent[81:])
+        session.set_owner(7)
+        session.push_audio(packet40(6000))
+        session.push_audio(packet40(7000))
+        assert await until(lambda: len(sent) == 233)
+        assert all(record['accepted'] is None for record in records)
+        assert all(call['contiguous'] for call in separator.calls[1:])
+        report([len(separator.calls), separator.calls[0]['has_ctx']])
+    finally:
+        await session.close()
+
+asyncio.run(main())
+""")
+    assert result == [153, True]
+
+
+def test_native_enrolment_log_matches_original_audio_and_explains_every_exclusion():
+    result = _run("""
+import tempfile
+from pathlib import Path
+
+async def main(directory):
+    bridge, faces = Bridge(), Faces()
+    bridge.asd_age_ms = [23.25]
+    sent, records = [], []
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        7, bridge, faces, FakeVoxLock(), on_pcm, records.append,
+        native_turns=True, stay_m=1.0, log_dir=directory,
+    )
+    await session.start()
+    inputs = []
+
+    async def push(value):
+        inputs.append(packet40(value))
+        session.push_audio(inputs[-1])
+        assert await until(lambda: len(sent) == len(inputs))
+
+    try:
+        session.playback(True)
+        await push(12)
+        session.playback(False)
+        for _ in range(3):
+            await push(3000)
+        assert len(records) == 4  # live telemetry does not wait for ASD either
+        faces.asd, faces.dist, faces.other_asd = 0.3, 1.25, 0.8
+        await push(3000)
+        faces.asd, faces.dist, faces.other_asd = None, 0.6, None
+        await push(3000)
+        faces.asd, faces.visible = 0.95, False
+        await push(3000)
+        faces.visible, faces.dist = True, None
+        await push(3000)
+        faces.dist = 0.6
+        faces.fresh = lambda *a, **kw: False
+        await push(3000)
+        faces.fresh = lambda *a, **kw: True
+        faces.active_speaker = lambda track, t0, t1, **kw: 0.9 if t0 < 1000.19 else None
+        await push(3000)
+        session.set_owner(None)
+        await push(3000)
+        session.set_owner(7)
+        await push(3000)
+    finally:
+        await session.close()
+    rows = [json.loads(line) for line in next(directory.glob('native-*.jsonl')).read_text().splitlines()]
+    assert sent == [(pcm, None, 'native_pre_enrol') for pcm in inputs]
+    assert [r['t'] for r in rows] == [round(1000 + .04*i, 3) for i in range(len(inputs))]
+    assert all(r['accepted'] is None and r['reason'] == 'native_pre_enrol' for r in rows)
+    assert rows[0]['playing'] and rows[0]['rms_dbfs'] < -36
+    assert rows[0]['owner'] == 7 and rows[10]['owner'] is None
+    report([r['enrolment'] for r in rows])
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(Path(tmp)))
+""")
+    assert result[0]["status"] == "rejected"
+    assert set(result[0]["reasons"]) == {
+        "outside_range",
+        "playing",
+        "others_talking",
+        "asd_low",
+        "rms_low",
+    }
+    assert result[0]["distance_m"] == 1.25
+    assert result[0]["stay_m"] == 1.0
+    assert result[0]["guest_asd"] == 0.3
+    assert result[0]["other_speech_sources"] == ["asd"]
+    assert result[0]["min_asd"] == 0.7 and result[0]["min_rms_dbfs"] == -36
+    assert result[0]["latest_asd_latency_ms"] == 23.2
+    assert result[0]["decision_delay_ms"] >= 0
+    assert result[1]["reasons"] == ["asd_missing"]
+    assert "owner_not_visible" in result[2]["reasons"]
+    assert result[3]["reasons"] == ["distance_unknown"]
+    assert result[4]["reasons"] == ["faces_stale"]
+    assert result[5]["status"] == "selected" and result[5]["reasons"] == []
+    assert result[5]["asd_source"] == "previous_packet"
+    assert result[5]["enrolled_s"] == 0.04
+    assert [r["reasons"] for r in result[6:]] == [
+        *([["owner_changed"]] * 4),
+        ["no_owner"],
+        ["session_closed"],
+    ]
+    assert all(r["status"] == "skipped" for r in result[6:])
+
+
+def test_native_enrolment_prefers_near_guest_unless_asd_confirms_another_speaker():
+    result = _run("""
+import tempfile
+from pathlib import Path
+
+class Group(Faces):
+    def tracks_at(self, t):
+        return super().tracks_at(t) + [{'track_id': 9, 'distance_m': 1.8}]
+
+    def mouth(self, track, t0, t1):
+        return 0.99 if track == 9 else super().mouth(track, t0, t1)
+
+async def main(directory):
+    faces = Group(asd=0.99, dist=0.3, other_asd=0.50)
+    sent = []
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        7, Bridge(), faces, FakeVoxLock(), on_pcm, lambda record: None,
+        native_turns=True, stay_m=1.0, log_dir=directory,
+    )
+    await session.start()
+    try:
+        # Four packets of lag. Track 9 keeps moving its mouth without an ASD score.
+        for value in [5000, 4000, 3000, 3000, 3000]:
+            session.push_audio(packet40(value))
+        assert await until(lambda: len(sent) == 5)
+        faces.other_asd, faces.dist = None, 1.2
+        session.push_audio(packet40(3000))
+        assert await until(lambda: len(sent) == 6)
+        faces.dist = 0.3
+        for _ in range(74):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: len(sent) == 80)
+        assert session.enrolled_s == 2.96 and not session.gate.tse_ready
+        session.push_audio(packet40(3000))
+        assert await until(lambda: session.gate.tse_ready)
+        assert len(session._enroll_audio) == 48000
+        assert np.all(session._enroll_audio == 3000 / 32768)
+        assert sent == [(packet40(v), None, 'native_pre_enrol') for v in [5000, 4000] + [3000]*79]
+    finally:
+        await session.close()
+    log = next(directory.glob('native-*.jsonl'))
+    samples = [json.loads(line)['enrolment'] for line in log.read_text().splitlines()]
+    assert all(s['other_mouth_active'] for s in samples[:77])
+    assert samples[0]['other_speech_sources'] == ['asd']
+    assert all(not s['others_talking'] for s in samples[1:77])
+    report([samples[0]['reasons'], samples[1]['reasons'], sum(s['status']=='selected' for s in samples)])
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(Path(tmp)))
+""")
+    assert result == [["others_talking"], ["outside_range"], 75]
+
+
+def test_native_enrolment_log_finishes_pending_samples_before_streaming():
+    result = _run("""
+import tempfile
+from pathlib import Path
+
+async def main(directory):
+    sent = []
+    async def on_pcm(pcm, accepted, reason):
+        sent.append(reason)
+
+    session = ThinVoxLockSession(
+        7, Bridge(), Faces(), FakeVoxLock(), on_pcm, lambda record: None,
+        native_turns=True, log_dir=directory,
+    )
+    await session.start()
+    try:
+        for _ in range(79):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: session.gate.tse_ready)
+        session.push_audio(packet40(3000))
+        session.push_audio(packet40(3000))
+        assert await until(lambda: len(sent) == 80)
+    finally:
+        await session.close()
+    rows = [json.loads(line) for line in next(directory.glob('native-*.jsonl')).read_text().splitlines()]
+    assert [r['reason'] for r in rows] == sent
+    assert 'enrolment' not in rows[-1] and rows[-1]['reason'] == 'voxlock_stream'
+    samples = [r['enrolment'] for r in rows[:-1]]
+    assert all(s['status'] == 'selected' for s in samples[:75])
+    assert all(s['reasons'] == ['enrol_complete'] for s in samples[75:])
+    report([samples[74]['enrolled_s'], len(samples)])
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(Path(tmp)))
+""")
+    assert result == [3.0, 79]
+
+
+def test_voxlock_native_keeps_raw_audio_until_ready_and_retries_after_model_errors():
+    result = _run("""
+async def main():
+    class RetrySeparator(FakeVoxLock):
+        def prepare_enrolment(self, enroll):
+            super().prepare_enrolment(enroll)
+            if len(self.prepared) == 1:
+                raise RuntimeError('temporary embedding failure')
+
+    separator = RetrySeparator(fail_on={0}, out_amp=0.125)
+    sent = []
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        None, Bridge(), Faces(), separator, on_pcm, lambda record: None, native_turns=True,
+    )
+    await session.start()
+    try:
+        session.push_audio(packet40(12))
+        assert await until(lambda: len(sent) == 1)
+        assert sent[0] == (packet40(12), None, 'native_pre_enrol')
+        session.set_owner(7)
+        for _ in range(79):
+            session.push_audio(packet40(2000))
+        assert await until(lambda: separator.prepared and session.enrolled_s == 0)
+        for _ in range(79):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: session.gate.tse_ready)
+        assert len(sent) == 159
+        for sample in (4000, 5000, 6000):
+            session.push_audio(packet40(sample))
+        assert await until(lambda: len(sent) == 161)
+        assert sent[-2:] == [
+            (packet40(4000), None, 'voxlock_fallback'),
+            (packet40(4096), None, 'voxlock_stream'),
+        ]
+        report(separator.prepared)
+    finally:
+        await session.close()
+
+asyncio.run(main())
+""")
+    assert result == [48000, 48000]
 
 
 def test_av_worker_voxlock_thin_mode_loads_only_silero_and_voxlock(monkeypatch):
@@ -466,3 +772,113 @@ def test_av_worker_voxlock_thin_mode_loads_only_silero_and_voxlock(monkeypatch):
     assert worker.separator.name == "voxlock"
     assert worker.vad.name == "silero"
     assert warmed == [(worker.separator,)]
+
+
+def test_soft_onset_requires_fresh_silence_and_expires_even_with_quiet_input():
+    from trendcoffee.voxlock_thin import _SoftOnset
+
+    for packet_ms in (40, 80):
+        onset = _SoftOnset()
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+        for _ in range(160 // packet_ms):
+            assert onset.step(0.1, -16, False, packet_ms) == 0
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+
+        for _ in range(240 // packet_ms):
+            assert onset.step(0.1, -16, False, packet_ms) == 0
+        for _ in range(240 // packet_ms):
+            assert onset.step(0.9, -32, False, packet_ms) == 0
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+        assert onset.state == "steady"
+
+        for _ in range(240 // packet_ms):
+            assert onset.step(0.1, -16, False, packet_ms) == 0
+        assert onset.step(0.7, -28, False, packet_ms) > 0
+        assert onset.step(0.9, -16, True, packet_ms) == 0
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+
+        for _ in range(240 // packet_ms):
+            assert onset.step(0.1, -16, False, packet_ms) == 0
+        onset.previous_clear = True
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+        onset.previous_clear = False
+        assert onset.step(0.9, -16, False, packet_ms) == 0
+
+
+def test_soft_onset_blends_before_single_pass_in_both_modes():
+    result = _run("""
+async def run(native):
+    class Separator(FakeVoxLock):
+        def blend_cell_state(self, alpha):
+            events.append(('blend', len(self.calls), round(alpha, 2)))
+            return True
+
+        def separate_stream(self, *args, **kwargs):
+            events.append(('infer', len(self.calls)))
+            return super().separate_stream(*args, **kwargs)
+
+    events, sent, records = [], [], []
+    class WithBystander(Faces):
+        def tracks_at(self, t):
+            return super().tracks_at(t) + [{'track_id': 4, 'distance_m': 0.9}]
+
+        def mouth(self, track, t0, t1):
+            return 0.95 if track == 4 else super().mouth(track, t0, t1)
+
+    faces = WithBystander(asd=0.1)
+    sep = Separator(out_amp=0.001)
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((len(pcm), accepted, reason))
+
+    session = ThinVoxLockSession(7, Bridge(), faces, sep, on_pcm, records.append,
+                                 native_turns=native, packet_bytes=1280)
+    session._voxlock_ready = session._enrol_complete = True
+    session._enroll_audio = np.zeros(48000, dtype=np.float32)
+    # Use a constant loud input during playback, including when the owner is silent.
+    async def step(asd, other=None, visible=True):
+        faces.asd, faces.other_asd, faces.visible = asd, other, visible
+        pcm = packet40(5000)
+        span = session.bridge.offer(pcm, 16000, 1)
+        await session._step(pcm, span, 0., True)
+
+    try:
+        await step(0.1)  # stage first packet
+        for _ in range(5):
+            await step(0.1)
+        for _ in range(8):
+            await step(0.95)
+        for _ in range(5):
+            await step(0.1)
+        await step(0.95, other=0.95)
+        await step(0.95)
+        for _ in range(5):
+            await step(0.1)
+        await step(0.95)
+        await step(None)
+        await step(0.95)
+        await step(0.95, visible=False)
+        assert len(sent) == len(sep.calls) == 29
+        assert all(c['contiguous'] for c in sep.calls[1:])
+        for i, event in enumerate(events):
+            if event[0] == 'blend':
+                assert events[i + 1] == ('infer', event[1])
+        if native:
+            assert all(s == (1280, None, 'voxlock_stream') for s in sent)
+            assert records[4]['onset_state'] == 'silent'
+            assert records[5]['onset_state'] == 'onset'
+            assert records[11]['onset_state'] == 'steady'
+            assert records[18]['others_talking'] is True
+            assert records[26]['onset_state'] == records[28]['onset_state'] == 'lost'
+        assert [r['onset_alpha'] for r in records if r['onset_alpha']] == [
+            e[2] for e in events if e[0] == 'blend']
+        return [e[1:] for e in events if e[0] == 'blend']
+    finally:
+        await session.close()
+
+async def main():
+    report([await run(True), await run(False)])
+
+asyncio.run(main())
+""")
+    expected = [[5, 0.45], [6, 0.9], [7, 0.95], [8, 0.95], [9, 0.95], [10, 0.95], [25, 0.45]]
+    assert result == [expected, expected]

@@ -196,3 +196,53 @@ def test_real_voxlock_40ms_streaming_matches_offline_and_meets_latency():
     if sep.provider == "CUDAExecutionProvider":
         p50 = float(np.median(times_ms))
         assert p50 < 25.0, f"40 ms CUDA p50 too slow: {p50:.2f} ms"
+
+
+def test_blend_cell_state_only_changes_active_c_and_keeps_one_pass_per_packet():
+    sep, en, chunk = _fake_sep()
+    enroll = np.ones(ENROLL_SAMPLES, dtype=np.float32)
+    packet = np.full(640, 0.2, dtype=np.float32)
+    assert not sep.blend_cell_state(0.35)
+    sep.separate_stream(packet, packet, enroll, contiguous=False)
+    active, warm = sep._active, sep._warm_state
+    assert active is not None and warm is not None
+    warm_c = warm.c.copy()
+    active.c[:] = warm_c + 8.0
+    saved = {k: getattr(active, k).copy() for k in ("h", "buf", "head", "ola", "env")}
+    cursor = active.n_in, active.n_out, active.dropped
+    calls = chunk.calls
+
+    assert sep.blend_cell_state(0.25)
+    assert sep._active is active and sep._warm_state is warm
+    expected = warm_c + 8.0
+    expected[-2:] -= 2.0
+    np.testing.assert_array_equal(active.c, expected)
+    np.testing.assert_array_equal(warm.c, warm_c)
+    for key, before in saved.items():
+        np.testing.assert_array_equal(getattr(active, key), before)
+    assert cursor == (active.n_in, active.n_out, active.dropped)
+    assert sep._pushed_ahead == OLA_LAG and chunk.calls == calls
+
+    out = sep.separate_stream(packet, packet, enroll, contiguous=True)
+    np.testing.assert_allclose(out, packet, atol=1e-5)
+    np.testing.assert_array_equal(active.c, expected + 1.0)
+    assert chunk.calls == calls + 1 and en.calls == 1
+
+
+def test_blend_cell_state_rejects_invalid_weight_reference_and_discontinuity():
+    sep, _, _ = _fake_sep()
+    packet = np.ones(640, dtype=np.float32)
+    sep.separate_stream(packet, packet, np.ones(ENROLL_SAMPLES, dtype=np.float32))
+    active, warm = sep._active, sep._warm_state
+    assert active is not None and warm is not None
+    before = active.c.copy()
+    for alpha in (0.0, -0.1, 1.1, np.inf, np.nan):
+        assert not sep.blend_cell_state(alpha)
+    sep._pushed_ahead = 0
+    assert not sep.blend_cell_state(0.7)
+    sep._pushed_ahead = OLA_LAG
+    warm.c.flat[-1] = np.nan
+    assert not sep.blend_cell_state(0.7)
+    np.testing.assert_array_equal(active.c, before)
+    sep.reset_stream()
+    assert not sep.blend_cell_state(0.7)

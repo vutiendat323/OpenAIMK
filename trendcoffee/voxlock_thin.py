@@ -1,4 +1,4 @@
-"""Always-On VoxLock v2 + Thin Gate for the nearby kiosk guest (`TREND_VOICE_GATE=voxlock_thin`).
+"""Continuous VoxLock v2 streaming for voxlock_native and voxlock_thin.
 
 Designed for the "khách đứng gần" scenario where hard onset holds, binary VAD cut-offs, and
 raw-mix CAM++ rejections chop real Vietnamese words:
@@ -8,11 +8,11 @@ raw-mix CAM++ rejections chop real Vietnamese words:
   Silero VAD speech when loaded — Silero is NEVER used to drop/zero forwarded audio).
 - Phase 2 (after 3 s enrolment): Always-On contiguous 40 ms causal VoxLock v2 streaming with
   1 look-ahead packet (40 ms >= 24 ms OLA lag; ~9 ms GPU per 40 ms packet on RTX 3060).
-- Only three lightweight guards:
+  On solo guest speech onset, Light-ASD can briefly bias the LSTM cell toward enrolment.
+- voxlock_native delegates turns to Realtime. Only the enrolment samples wait for vision.
+- voxlock_thin adds local activity detection, edge fades and two guards:
   1. Distance grace (`DISTANCE_GRACE_S = 1.2 s`): transient track loss never cuts speech.
   2. Playback barge-in (`kept_barge_in`): only on audible guest speech (`>= -34 dBFS`, `asd >= 0.70`).
-  3. Soft still-face leak guard: `-20 dB` attenuation only after `1.0 s` of continuous
-     `guest_asd <= 0.15` while another face is talking (never hard-zero, never solo oblique cuts).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import statistics
 import sys
 import time
 from array import array
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -48,9 +48,6 @@ ENROL_MIN_ASD = 0.70
 ENROL_MIN_DBFS = -36.0
 ENROL_VAD_MIN = 0.30
 DISTANCE_GRACE_S = 1.2
-STILL_FACE_GRACE_S = 1.0
-STILL_FACE_ASD_MAX = 0.15
-STILL_FACE_GAIN = 0.10  # -20 dB soft attenuation
 ACTIVE_OUT_DBFS = -42.0
 BARGE_OUT_DBFS = -34.0
 PRE_ENROL_ACTIVE_DBFS = -28.0
@@ -60,6 +57,47 @@ HISTORY_S = 2.0
 NEAR_FACE_M = 0.8
 MOUTH_ACTIVE = 0.50
 ASD_LIPS = 0.50
+ONSET_MIN_ASD = 0.70
+ONSET_MIN_DBFS = -28.0
+ONSET_QUIET_MS = 200
+ONSET_WINDOW_MS = 240
+ONSET_STEP = 0.45
+ONSET_MAX_ALPHA = 0.95
+ONSET_CLEAR_LOSS_DB = 12.0
+
+
+@dataclass
+class _SoftOnset:
+    """A rising owner ASD score opens one short window, even during playback."""
+
+    state: str = "lost"
+    quiet_ms: int = 0
+    elapsed_ms: int = 0
+    previous_clear: bool = False
+
+    def step(self, asd: float | None, rms: float, other_asd: bool, packet_ms: int) -> float:
+        if asd is None or not math.isfinite(asd):
+            self.state = "lost"
+            self.quiet_ms = 0
+            return 0.0
+        if asd < ONSET_MIN_ASD:
+            self.state = "silent"
+            self.quiet_ms += packet_ms
+            return 0.0
+
+        # A missing track or a brief dip mid-sentence cannot re-arm the ramp.
+        if self.quiet_ms >= ONSET_QUIET_MS and not self.previous_clear:
+            self.state = "onset"
+            self.elapsed_ms = 0
+        self.quiet_ms = 0
+        if other_asd or self.state != "onset" or self.elapsed_ms >= ONSET_WINDOW_MS:
+            self.state = "steady"
+            return 0.0
+
+        self.elapsed_ms += packet_ms
+        if rms < ONSET_MIN_DBFS:
+            return 0.0
+        return min(ONSET_MAX_ALPHA, ONSET_STEP * self.elapsed_ms / 40)
 
 
 @dataclass
@@ -70,10 +108,13 @@ class _Staged:
     arrival: float
     playing: bool
     rms: float
-    vad_prob: float | None
-    guest_asd: float | None
-    guest_visible: bool
-    others_talking: bool
+    vad_prob: float | None = None
+    guest_asd: float | None = None
+    guest_visible: bool = False
+    others_talking: bool = False
+    onset_state: str | None = None
+    onset_alpha: float = 0.0
+    onset_asd: float | None = None
 
 
 class ThinVoxLockSession:
@@ -85,10 +126,11 @@ class ThinVoxLockSession:
         bridge: Any,
         faces: Any,
         separator: Any,
-        on_pcm: Callable[[bytes, bool, str], Awaitable[None]],
+        on_pcm: Callable[[bytes, bool | None, str], Awaitable[None]],
         on_decision: Callable[[dict], None],
         *,
         vad: Any = None,
+        native_turns: bool = False,
         log_dir: Path | None = None,
         monitor: TargetAudioMonitor | None = None,
         tse_pool: ThreadPoolExecutor | None = None,
@@ -99,8 +141,9 @@ class ThinVoxLockSession:
         self.bridge = bridge
         self.faces = faces
         self.separator = separator
-        self.vad = vad
-        self._base_vad_hangover = getattr(vad, "hangover_packets", None)
+        self.native_turns = native_turns
+        self.vad = None if native_turns else vad
+        self._base_vad_hangover = getattr(self.vad, "hangover_packets", None)
         self.on_pcm = on_pcm
         self.on_decision = on_decision
         self._log_dir = log_dir
@@ -110,7 +153,10 @@ class ThinVoxLockSession:
             max_workers=1, thread_name_prefix="thin-tse"
         )
         self.gate = SimpleNamespace(voiceprint_ready=False, tse_ready=False, owner=owner)
-        self._fader = EdgeFader()
+        if not native_turns:
+            self._fader = EdgeFader()
+        self._enrol_candidates: deque[tuple[_Staged, dict]] = deque()
+        self._enrol_counts: Counter[str] = Counter()
         self._inbox: asyncio.Queue[tuple[bytes, Any, float, bool]] = asyncio.Queue()
         self._playing = False
         self._seen_packet = False
@@ -123,10 +169,11 @@ class ThinVoxLockSession:
         self._voxlock_ready = False
         self._staged: _Staged | None = None
         self._contiguous = False
-        self._still_run = 0
         self._tse_ms: list[float] = []
         self._tse_ok = 0
         self._tse_total = 0
+        self._tse_blends = 0
+        self._onset = _SoftOnset()
         self._tasks: set[asyncio.Task] = set()
         self._runner: asyncio.Task | None = None
         self._log = None
@@ -139,7 +186,6 @@ class ThinVoxLockSession:
         self._packet_s = (packet_bytes // 2) / SAMPLE_RATE
         packet_ms = round(self._packet_s * 1000)
         scale = max(1, round(80 / packet_ms))
-        self._still_face_packets = max(1, round(STILL_FACE_GRACE_S / self._packet_s))
         self._history: deque[bytes] = deque(maxlen=max(1, round(HISTORY_S / self._packet_s)))
         if self.vad is not None and isinstance(self._base_vad_hangover, int):
             self.vad.hangover_packets = self._base_vad_hangover * scale
@@ -156,17 +202,20 @@ class ThinVoxLockSession:
         self._playing = playing
 
     def set_owner(self, track_id: int | None) -> None:
+        if track_id != self.owner:
+            self._skip_pending("owner_changed")
+            self._onset = _SoftOnset()
         self.owner = track_id
         self.gate.owner = track_id
-        self._contiguous = False
-        self._still_run = 0
+        if not self.native_turns:
+            self._contiguous = False
         if track_id is not None:
             self._last_near_t = None
         self.bridge.pin(track_id)
 
     def media_missing(self, now: float) -> list[str]:
         missing = []
-        if not self.bridge.ready:
+        if not self.native_turns and not self.bridge.ready:
             missing.append("asd_bridge_not_ready")
         if not self.faces.fresh(now, max_age=1.0):
             missing.append("faces_stale")
@@ -208,6 +257,7 @@ class ThinVoxLockSession:
         await asyncio.to_thread(self.console.close)
         self._runner = None
         self._tasks.clear()
+        self._skip_pending("session_closed")
         self._staged = None
         self._contiguous = False
         if self._owns_tse_pool:
@@ -219,11 +269,18 @@ class ThinVoxLockSession:
                 self._tse_pool.submit(self.separator.clear_session)
         p50 = round(statistics.median(self._tse_ms), 1) if self._tse_ms else 0.0
         print(
-            f"[voxlock_thin] calls {self._tse_total} (ok {self._tse_ok}, p50 {p50} ms); "
+            f"[voxlock_{'native' if self.native_turns else 'thin'}] "
+            f"calls {self._tse_total} (ok {self._tse_ok}, blends {self._tse_blends}, p50 {p50} ms); "
             f"enrolled {self.enrolled_s:.2f} s",
             file=sys.stderr,
             flush=True,
         )
+        if self._enrol_counts:
+            print(
+                f"[voxlock_native] enrolment {dict(self._enrol_counts)}",
+                file=sys.stderr,
+                flush=True,
+            )
         if self._log is not None:
             self._log.close()
             self._log = None
@@ -238,6 +295,9 @@ class ThinVoxLockSession:
 
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
         rms = _rms_dbfs(pcm)
+        if self.native_turns:
+            await self._step_native(_Staged(pcm, span, span.start, arrival, playing, rms))
+            return
         if self.vad is not None:
             vad_speech = bool(self.vad.packet(pcm))
             raw_prob = getattr(self.vad, "last_probability", None)
@@ -287,7 +347,6 @@ class ThinVoxLockSession:
             if self._staged is not None:
                 await self._flush_staged_silence()
             self._contiguous = False
-            self._still_run = 0
             out_pcm = self._fader.shape(t, bytes(len(pcm)), False, None)
             await self._emit_packet(
                 out_pcm,
@@ -363,6 +422,99 @@ class ThinVoxLockSession:
             await self._process_staged(lookahead=current)
         self._staged = current
 
+    async def _step_native(self, current: _Staged) -> None:
+        """Forward every packet. Only VoxLock needs a packet of lookahead."""
+        if self._voxlock_ready:
+            packet, self._staged = self._staged, current
+            if packet is None:
+                return
+            out, out_rms, fallback, elapsed = await self._separate(packet, current)
+            reason = "voxlock_fallback" if fallback else "voxlock_stream"
+        else:
+            packet = current
+            out, elapsed, reason = packet.pcm, None, "native_pre_enrol"
+            out_rms = packet.rms
+
+        self._history.append(packet.pcm)
+        await self._emit_packet(
+            out,
+            t=packet.t,
+            arrival=packet.arrival,
+            accepted=None,  # No local speech verdict or guest activity timer update.
+            reason=reason,
+            rms=packet.rms,
+            out_rms=out_rms,
+            vad_prob=None,
+            guest_asd=packet.onset_asd,
+            guest_visible=packet.guest_visible if packet.onset_state else None,
+            others_talking=packet.others_talking if packet.onset_state else None,
+            playing=packet.playing,
+            onset=packet,
+            tse_kind="voxlock" if reason == "voxlock_stream" else None,
+            tse_ms=elapsed,
+            enrol_candidate=packet if reason == "native_pre_enrol" else None,
+        )
+
+    def _collect_native_enrolment(self, packet: _Staged, record: dict) -> None:
+        from audio.domain.evidence import ASD_REREAD_LAG_SECS
+
+        if self._enrol_complete or self.owner is None:
+            reason = "enrol_complete" if self._enrol_complete else "no_owner"
+            self._log_enrolment(record, "skipped", [reason])
+            return
+        # Only the disk row waits with its sample. PCM and live telemetry already went out.
+        self._enrol_candidates.append((packet, record))
+        if len(self._enrol_candidates) <= round(ASD_REREAD_LAG_SECS / self._packet_s):
+            return
+        sample, original = self._enrol_candidates.popleft()
+        evidence = {}
+        asd, visible, near, others = self._face_signals(self.owner, sample.span, evidence)
+        reasons = self._maybe_enrol(
+            sample.pcm,
+            rms=sample.rms,
+            owner_near=near,
+            near_reason=evidence.pop("near_reason", "owner_not_near"),
+            playing=sample.playing,
+            others_talking=others,
+            guest_asd=asd,
+            vad_speech=False,
+            vad_prob=None,
+        )
+        ages = getattr(self.bridge, "asd_age_ms", None)
+        self._log_enrolment(
+            original,
+            "rejected" if reasons else "selected",
+            reasons,
+            **evidence,
+            guest_asd=float(asd) if asd is not None else None,
+            min_asd=ENROL_MIN_ASD,
+            min_rms_dbfs=ENROL_MIN_DBFS,
+            guest_visible=visible,
+            owner_near=near,
+            stay_m=self.stay_m,
+            others_talking=others,
+            latest_asd_latency_ms=round(ages[-1], 1) if ages else None,
+            decision_delay_ms=round((time.monotonic() - sample.arrival) * 1000, 1),
+        )
+        if self._enrol_complete:
+            self._skip_pending("enrol_complete")
+
+    def _skip_pending(self, reason: str) -> None:
+        while self._enrol_candidates:
+            _, record = self._enrol_candidates.popleft()
+            self._log_enrolment(record, "skipped", [reason])
+
+    def _log_enrolment(self, record: dict, status: str, reasons: list[str], **evidence) -> None:
+        self._enrol_counts[status] += 1
+        self._enrol_counts.update(reasons)
+        decision = {
+            "status": status,
+            "reasons": reasons,
+            "enrolled_s": round(self.enrolled_s, 2),
+            **evidence,
+        }
+        self._write_log({**record, "enrolment": decision})
+
     async def _flush_staged_silence(self) -> None:
         staged = self._staged
         self._staged = None
@@ -386,11 +538,37 @@ class ThinVoxLockSession:
             tse_ms=None,
         )
 
-    async def _process_staged(self, *, lookahead: _Staged) -> None:
+    def _onset_alpha(self, staged: _Staged) -> float:
+        """Use available vision for this packet without waiting or peeking at lookahead."""
+        if not self._contiguous:
+            self._onset = _SoftOnset()
+        evidence: dict = {}
+        try:
+            asd, visible, _, _ = self._face_signals(self.owner, staged.span, evidence)
+        except Exception:  # noqa: BLE001 - vision failure must leave filtering continuous
+            logger.debug("VoxLock onset evidence unavailable", exc_info=True)
+            asd, visible = None, False
+        if (
+            not visible
+            or not evidence.get("owner_tracked")
+            or (asd is not None and not math.isfinite(asd))
+        ):
+            asd = None
+        staged.onset_asd = asd
+        if self.native_turns:
+            staged.guest_visible = visible
+        staged.others_talking = bool(evidence.get("other_speech_sources"))
+        alpha = self._onset.step(
+            asd, staged.rms, staged.others_talking, round(self._packet_s * 1000)
+        )
+        staged.onset_state = self._onset.state
+        return alpha
+
+    async def _separate(
+        self, staged: _Staged, lookahead: _Staged
+    ) -> tuple[bytes, float, bool, float]:
         import numpy as np
 
-        staged = self._staged
-        assert staged is not None
         arr = np.frombuffer(staged.pcm, dtype="<i2").astype(np.float32) / 32768.0
         la = np.frombuffer(lookahead.pcm, dtype="<i2").astype(np.float32) / 32768.0
         ctx = None
@@ -399,51 +577,61 @@ class ThinVoxLockSession:
             ctx_bytes = b"".join(self._history)[-int(context_s * SAMPLE_RATE) * 2 :]
             ctx = np.frombuffer(ctx_bytes, dtype="<i2").astype(np.float32) / 32768.0
         contiguous = self._contiguous
+        alpha = self._onset_alpha(staged)
         self._tse_total += 1
         started = time.monotonic()
         fallback = False
 
-        def call() -> Any:
-            return self.separator.separate_stream(
+        def call() -> tuple[Any, bool]:
+            blended = False
+            if alpha and hasattr(self.separator, "blend_cell_state"):
+                try:
+                    blended = self.separator.blend_cell_state(alpha)
+                except Exception:  # noqa: BLE001 - continue with normal separation
+                    logger.warning("VoxLock cell blend failed", exc_info=True)
+            out = self.separator.separate_stream(
                 arr, la, self._enroll_audio, context=ctx, contiguous=contiguous
             )
+            return out, blended
 
         try:
             future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
-            out = await asyncio.wait_for(future, TSE_TIMEOUT_S)
+            out, blended = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             part = np.asarray(out, dtype=np.float32).reshape(-1)
             if len(part) != len(arr) or not np.isfinite(part).all():
                 raise ValueError("non-finite or mis-sized VoxLock output")
             out_pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
             self._contiguous = True
             self._tse_ok += 1
+            if blended:
+                self._tse_blends += 1
+                staged.onset_alpha = alpha
             tse_ms = round((time.monotonic() - started) * 1000, 2)
             self._tse_ms.append(tse_ms)
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - fall back to raw packet, never drop speech
             logger.warning(
-                "voxlock_thin separation failed (%s: %s); falling back", type(error).__name__, error
+                "VoxLock separation failed (%s: %s); falling back", type(error).__name__, error
             )
             self._contiguous = False
             out_pcm = staged.pcm
             fallback = True
             tse_ms = round((time.monotonic() - started) * 1000, 2)
 
-        eff_asd = self._refresh_asd(staged, lookahead)
-        if (
-            staged.guest_visible
-            and eff_asd is not None
-            and eff_asd <= STILL_FACE_ASD_MAX
-            and staged.others_talking
-        ):
-            self._still_run += 1
-        else:
-            self._still_run = 0
-        if self._still_run >= self._still_face_packets:
-            out_pcm = _scale_pcm(out_pcm, STILL_FACE_GAIN)
+        out_rms = staged.rms if fallback else _rms_dbfs(out_pcm)
+        # ASD can rise after the first syllable. Avoid starting a new ramp if
+        # the previous packet already passed through with little attenuation.
+        self._onset.previous_clear = (
+            out_rms >= ACTIVE_OUT_DBFS and staged.rms - out_rms < ONSET_CLEAR_LOSS_DB
+        )
+        return out_pcm, out_rms, fallback, tse_ms
 
-        out_rms = _rms_dbfs(out_pcm)
+    async def _process_staged(self, *, lookahead: _Staged) -> None:
+        staged = self._staged
+        assert staged is not None
+        out_pcm, out_rms, fallback, tse_ms = await self._separate(staged, lookahead)
+        eff_asd = self._refresh_asd(staged, lookahead)
         if (
             staged.playing
             and out_rms >= BARGE_OUT_DBFS
@@ -477,6 +665,7 @@ class ThinVoxLockSession:
             guest_visible=staged.guest_visible,
             others_talking=staged.others_talking,
             playing=staged.playing,
+            onset=staged,
             tse_kind=None if fallback else "voxlock",
             tse_ms=tse_ms,
         )
@@ -494,27 +683,38 @@ class ThinVoxLockSession:
         guest_asd: float | None,
         vad_speech: bool,
         vad_prob: float | None,
-    ) -> None:
+        near_reason: str = "owner_not_near",
+    ) -> list[str]:
         if self._enrol_complete or self.separator is None:
-            return
+            return ["enrol_complete" if self._enrol_complete else "separator_missing"]
+        # Use the same predicates for selection and diagnosis, including concurrent failures.
+        reasons = []
+        if not owner_near:
+            reasons.append(near_reason)
+        if playing:
+            reasons.append("playing")
+        if others_talking:
+            reasons.append("others_talking")
+        if guest_asd is None:
+            reasons.append("asd_missing")
+        elif not (guest_asd >= ENROL_MIN_ASD):
+            reasons.append("asd_low")
+        if not (rms >= ENROL_MIN_DBFS):
+            reasons.append("rms_low")
         vad_ok = (
             self.vad is None or vad_speech or (vad_prob is not None and vad_prob >= ENROL_VAD_MIN)
         )
-        if (
-            owner_near
-            and not playing
-            and not others_talking
-            and guest_asd is not None
-            and guest_asd >= ENROL_MIN_ASD
-            and rms >= ENROL_MIN_DBFS
-            and vad_ok
-        ):
-            self._enrolled.append(pcm)
-            self._enrolled_bytes += len(pcm)
-            if self._enrolled_bytes >= ENROL_BYTES:
-                self._enrol_complete = True
-                raw = b"".join(self._enrolled)[-ENROL_BYTES:]
-                self._spawn(self._prewarm(raw), "voxlock_thin_prewarm")
+        if not vad_ok:
+            reasons.append("vad_low")
+        if reasons:
+            return reasons
+        self._enrolled.append(pcm)
+        self._enrolled_bytes += len(pcm)
+        if self._enrolled_bytes >= ENROL_BYTES:
+            self._enrol_complete = True
+            raw = b"".join(self._enrolled)[-ENROL_BYTES:]
+            self._spawn(self._prewarm(raw), "voxlock_thin_prewarm")
+        return reasons
 
     async def _prewarm(self, raw_enrolment: bytes) -> None:
         import numpy as np
@@ -528,8 +728,14 @@ class ThinVoxLockSession:
                 )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - retry on next separation if needed
-            logger.exception("voxlock_thin enrolment pre-warm failed")
+        except Exception:  # noqa: BLE001 - keep the live audio flowing
+            logger.exception("VoxLock enrolment pre-warm failed")
+            if self.native_turns:
+                # A failed embedding must not leave an entire session in passthrough.
+                self._enroll_audio = None
+                self._enrolled.clear()
+                self._enrolled_bytes = 0
+                self._enrol_complete = False
             return
         self._voxlock_ready = True
         self.gate.tse_ready = True
@@ -537,17 +743,21 @@ class ThinVoxLockSession:
 
     # Vision evidence ---------------------------------------------------------------------------
 
-    def _face_signals(self, owner: int | None, span: Any) -> tuple[float | None, bool, bool, bool]:
+    def _face_signals(
+        self, owner: int | None, span: Any, evidence: dict | None = None
+    ) -> tuple[float | None, bool, bool, bool]:
         from audio.domain.evidence import VISION_WINDOW_SECS
 
         now = time.time()
         t0, t1 = span.start - VISION_WINDOW_SECS, span.end + VISION_WINDOW_SECS
         stream_id = self.bridge.stream_id
         guest_asd = None
+        asd_source = "no_stream" if stream_id is None else "stream_mismatch"
         if owner is not None and stream_id is not None and span.stream_id == stream_id:
             guest_asd = self.faces.active_speaker(
                 owner, span.start, span.end, stream_id=stream_id, now=now
             )
+            asd_source = "current_packet" if guest_asd is not None else "missing"
             if guest_asd is None and self._packet_s < 0.08:
                 guest_asd = self.faces.active_speaker(
                     owner,
@@ -556,10 +766,15 @@ class ThinVoxLockSession:
                     stream_id=stream_id,
                     now=now,
                 )
+                if guest_asd is not None:
+                    asd_source = "previous_packet"
         fresh = self.faces.fresh(now)
         guest_visible = owner is not None and fresh and self.faces.present(owner, t0, t1)
         owner_near = False
+        owner_tracked = False
+        distance = None
         others_talking = False
+        other_mouth_active = False
         limit = self.stay_m
         if fresh:
             for track in self.faces.tracks_at(span.start):
@@ -568,14 +783,11 @@ class ThinVoxLockSession:
                     continue
                 dist = track.get("distance_m")
                 if tid == owner:
-                    if limit is None:
-                        owner_near = bool(guest_visible)
-                    else:
-                        owner_near = (
-                            type(dist) in (int, float)
-                            and 0 < dist < limit
-                            and self.faces.present(tid, t0, t1)
-                        )
+                    owner_tracked = True
+                    valid = type(dist) in (int, float) and 0 < dist < math.inf
+                    distance = dist if valid else None
+                    if limit is not None:
+                        owner_near = distance is not None and distance < limit and guest_visible
                     continue
                 asd = None
                 if stream_id is not None and span.stream_id == stream_id:
@@ -592,12 +804,35 @@ class ThinVoxLockSession:
                         )
                 if asd is None:
                     mouth = self.faces.mouth(tid, t0, t1)
-                    talking = mouth is not None and mouth >= MOUTH_ACTIVE
-                else:
-                    talking = asd >= ASD_LIPS
-                others_talking |= talking
+                    other_mouth_active |= mouth is not None and mouth >= MOUTH_ACTIVE
+                elif asd >= ASD_LIPS:
+                    others_talking = True
+                    if evidence is not None:
+                        evidence.setdefault("other_speech_sources", []).append("asd")
+        # In native mode a bystander's mouth movement alone cannot veto the nearby guest.
+        if not self.native_turns:
+            others_talking |= other_mouth_active
         if owner is not None and limit is None:
             owner_near = bool(guest_visible)
+        if evidence is not None:
+            if not owner_near:
+                if not fresh:
+                    evidence["near_reason"] = "faces_stale"
+                elif not guest_visible:
+                    evidence["near_reason"] = "owner_not_visible"
+                elif not owner_tracked:
+                    evidence["near_reason"] = "owner_track_missing"
+                elif distance is None:
+                    evidence["near_reason"] = "distance_unknown"
+                else:
+                    evidence["near_reason"] = "outside_range"
+            evidence.update(
+                faces_fresh=fresh,
+                owner_tracked=owner_tracked,
+                distance_m=distance,
+                asd_source=asd_source,
+                other_mouth_active=other_mouth_active,
+            )
         return guest_asd, bool(guest_visible), owner_near, others_talking
 
     def _refresh_asd(self, staged: _Staged, lookahead: _Staged) -> float | None:
@@ -627,24 +862,26 @@ class ThinVoxLockSession:
         *,
         t: float,
         arrival: float,
-        accepted: bool,
+        accepted: bool | None,
         reason: str,
         rms: float,
         out_rms: float,
         vad_prob: float | None,
         guest_asd: float | None,
-        guest_visible: bool,
-        others_talking: bool,
+        guest_visible: bool | None,
+        others_talking: bool | None,
         playing: bool,
         tse_kind: str | None,
         tse_ms: float | None,
+        onset: _Staged | None = None,
+        enrol_candidate: _Staged | None = None,
     ) -> None:
         await self.on_pcm(pcm, accepted, reason)
         try:
-            self.console.forwarded(pcm, accepted)
+            self.console.forwarded(pcm, accepted is not False)
         except Exception:  # noqa: BLE001 - monitor must not stop audio
             logger.exception("voxlock_thin monitor playback failed")
-        if not accepted and reason == "thin_idle":
+        if reason == "thin_idle" and not (onset and onset.onset_alpha):
             return
         record = {
             "t": round(t, 3),
@@ -664,18 +901,31 @@ class ThinVoxLockSession:
             "enrolled_s": round(self.enrolled_s, 2),
             "delay_ms": round((time.monotonic() - arrival) * 1000, 1),
         }
+        if onset is not None and onset.onset_state is not None:
+            record.update(
+                onset_state=onset.onset_state,
+                onset_alpha=_round(onset.onset_alpha),
+                onset_asd=_round(onset.onset_asd),
+            )
+        if enrol_candidate is None:
+            self._write_log(record)
+        try:
+            if accepted is not None:
+                self.console.decided(record)
+        except Exception:  # noqa: BLE001 - telemetry must not stop audio
+            logger.exception("voxlock_thin console decision failed")
+        self.on_decision(record)
+        if enrol_candidate is not None:
+            self._collect_native_enrolment(enrol_candidate, record)
+
+    def _write_log(self, record: dict) -> None:
         if self._log is not None:
             try:
                 self._log.write(json.dumps(record) + "\n")
                 self._log.flush()
-            except OSError:
+            except (OSError, TypeError, ValueError):
                 logger.exception("voxlock_thin log write failed")
                 self._log = None
-        try:
-            self.console.decided(record)
-        except Exception:  # noqa: BLE001 - telemetry must not stop audio
-            logger.exception("voxlock_thin console decision failed")
-        self.on_decision(record)
 
     def _open_log(self) -> None:
         if self._log_dir is None:
@@ -683,7 +933,8 @@ class ThinVoxLockSession:
         try:
             self._log_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%H%M%S")
-            self._log = (self._log_dir / f"thin-{stamp}-{self.owner}.jsonl").open("a")
+            mode = "native" if self.native_turns else "thin"
+            self._log = (self._log_dir / f"{mode}-{stamp}-{self.owner}.jsonl").open("a")
         except OSError:
             logger.exception("voxlock_thin log open failed")
 
@@ -701,18 +952,6 @@ class ThinVoxLockSession:
 
 def _round(value: float | None) -> float | None:
     return None if value is None else round(value, 3)
-
-
-def _scale_pcm(pcm: bytes, gain: float) -> bytes:
-    samples = array("h")
-    samples.frombytes(pcm[: len(pcm) // 2 * 2])
-    if sys.byteorder != "little":
-        samples.byteswap()
-    for i, s in enumerate(samples):
-        samples[i] = max(-32768, min(32767, round(s * gain)))
-    if sys.byteorder != "little":
-        samples.byteswap()
-    return samples.tobytes()
 
 
 def _rms_dbfs(pcm: bytes) -> float:
