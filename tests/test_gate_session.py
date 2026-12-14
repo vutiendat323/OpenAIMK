@@ -3469,3 +3469,96 @@ asyncio.run(run())
     assert report["reasons"]["3.16"] == ["separated", "voxlock"]
     assert report["reasons"]["3.20"][0] == "silenced_overlap"
     assert report["cleared"] >= 1
+
+
+def test_silero_vad_blocks_cafe_noise_enables_enrolment_and_scales_hangover_at_40ms():
+    report = _run(
+        """
+def packet40(value):
+    return np.full(640, value, dtype='<i2').tobytes()
+
+
+class FakeVad:
+    def __init__(self):
+        self.hangover_packets = 3
+        self.last_probability = 0.0
+        self.resets = 0
+        self.next_result = (False, 0.001)
+
+    def reset(self):
+        self.resets += 1
+
+    def packet(self, pcm):
+        sp, prob = self.next_result
+        self.last_probability = prob
+        return sp
+
+
+async def run():
+    vad = FakeVad()
+    faces = Faces(asd=0.04)
+    emb = Embedder()
+    decisions = []
+    s = GateSession(
+        owner=7,
+        bridge=Bridge(),
+        faces=faces,
+        embedder=emb,
+        separator=Separator(),
+        on_pcm=lambda p, a, r: asyncio.sleep(0),
+        on_decision=decisions.append,
+        log_dir=None,
+        solo_fast=True,
+        vad=vad,
+    )
+    await s.start()
+    # 1. 20 packets of -30 dBFS café noise (vad=False): doubles hangover at 40 ms,
+    #    never sets _solo_muted, never enters CAM++ or enrolment.
+    vad.next_result = (False, 0.001)
+    for _ in range(20):
+        s.push_audio(packet40(1050))  # ~-30 dBFS steady café noise
+        await until(lambda: s._inbox.empty() and not s._embedding)
+    hangover_40 = vad.hangover_packets
+    muted_after_noise = s.gate._solo_muted
+    embeds_after_noise = len(emb.calls)
+
+    # 2. 76 packets of Silero-confirmed guest speech at -31 dBFS (quieter than -30 + 3 dB!)
+    #    with asd=0.95 -> enrols past 3.0 s so TSE becomes ready!
+    faces.asd = 0.95
+    vad.next_result = (True, 0.95)
+    for _ in range(76):
+        s.push_audio(packet40(920))  # ~-31 dBFS real guest speech
+        await until(lambda: s._inbox.empty())
+    enrolled_s = s.enrolled_s
+    tse_ready = s.gate.tse_ready
+
+    # 3. Open-turn unvoiced consonant (rms=-20 dBFS, asd=0.65, vad_prob=0.01) stays speech=True.
+    faces.asd = 0.65
+    vad.next_result = (False, 0.01)
+    s.push_audio(packet40(3200))  # ~-20 dBFS unvoiced consonant
+    await until(lambda: s._inbox.empty())
+    await until(lambda: len(decisions) >= 77)
+    last_dec = decisions[-1]
+    await s.close()
+    report({
+        'resets': vad.resets,
+        'hangover_40': hangover_40,
+        'muted_after_noise': muted_after_noise,
+        'embeds_after_noise': embeds_after_noise,
+        'enrolled_s': round(enrolled_s, 2),
+        'tse_ready': tse_ready,
+        'unvoiced_speech': last_dec['speech'],
+        'unvoiced_accepted': last_dec['accepted'],
+        'unvoiced_vad': last_dec['vad'],
+    })
+
+asyncio.run(run())
+"""
+    )
+    assert report["resets"] == 1
+    assert report["hangover_40"] == 6
+    assert report["muted_after_noise"] is False
+    assert report["embeds_after_noise"] == 0
+    assert report["enrolled_s"] >= 3.0 and report["tse_ready"] is True
+    assert report["unvoiced_speech"] is True and report["unvoiced_accepted"] is True
+    assert report["unvoiced_vad"] == 0.01

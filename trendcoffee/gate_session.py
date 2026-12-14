@@ -88,9 +88,12 @@ ONSET_NEAR_DB = 10.0
 ENROL_MIN_DBFS = -50.0  # keep muted audio out of enrolment and voice matching
 NOISE_FLOOR_PACKETS = 50  # 4 s of silent-face room audio used to track ambient noise
 NOISE_FLOOR_MIN_PACKETS = 4  # samples needed before raising CAM++ floor above ENROL_MIN_DBFS
-NOISE_FLOOR_MAX_DBFS = -28.0  # ignore louder bursts so bystanders never inflate the room floor
+NOISE_FLOOR_MAX_DBFS = -32.0  # cap room floor so loud café AGC never starves guest enrolment
 NOISE_FLOOR_QUANTILE = 0.6  # slightly above median to tolerate Easy Effects compressor ripple
-NOISE_MARGIN_DB = 6.0  # SNR margin above room floor for CAM++ scoring and enrolment
+NOISE_MARGIN_DB = 3.0  # SNR margin above room floor when VAD is absent
+VAD_LIP_MIN = 0.15  # Silero floor for soft mid-turn / high-ASD guest speech
+OPEN_TURN_UNVOICED_DBFS = -26.0  # keep unvoiced consonants mid-turn while guest lips move
+ENROL_VAD_MIN_DBFS = -35.0  # enrolment & CAM++ RMS floor when Silero VAD confirms real speech
 
 
 def packet_activity(pcm: bytes, playing: bool) -> tuple[bool, float]:
@@ -145,6 +148,7 @@ class GateSession:
         min_score_packets: int = MIN_SCORE_PACKETS,
         embed_every_packets: int = EMBED_EVERY_PACKETS,
         packet_bytes: int = PACKET_BYTES,
+        vad: Any = None,
     ) -> None:
         self.owner = owner
         self.stay_m = stay_m  # kiosk snapshot, absent for standalone gate replays
@@ -152,6 +156,8 @@ class GateSession:
         self.faces = faces
         self.embedder = embedder
         self.separator = separator
+        self.vad = vad
+        self._base_vad_hangover = getattr(vad, "hangover_packets", None)
         self._min_speech_dbfs = min_speech_dbfs
         self._base_min_score_packets = min_score_packets
         self._base_embed_every_packets = embed_every_packets
@@ -279,6 +285,8 @@ class GateSession:
             enrolled_hop_packets=enrolled_hop,
             enrolled_lookahead_packets=enrolled_la,
         )
+        if self.vad is not None and isinstance(self._base_vad_hangover, int):
+            self.vad.hangover_packets = self._base_vad_hangover * scale
 
     @property
     def enrolled_s(self) -> float:
@@ -286,6 +294,8 @@ class GateSession:
 
     async def start(self) -> None:
         self.gate.reset(self.owner)
+        if self.vad is not None and hasattr(self.vad, "reset"):
+            self.vad.reset()
         self._open_log()
         self._open_capture()
         await self.bridge.start()
@@ -410,10 +420,22 @@ class GateSession:
             await self._step(pcm, span, arrival, playing)
 
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
-        speech, rms = packet_activity(pcm, playing)
+        pcm_speech, rms = packet_activity(pcm, playing)
+        if self.vad is not None:
+            vad_speech = bool(self.vad.packet(pcm))
+            raw_prob = getattr(self.vad, "last_probability", None)
+            vad_prob = None if raw_prob is None else float(raw_prob)
+            p = 0.0 if vad_prob is None else vad_prob
+            candidate_speech = (
+                vad_speech
+                or p >= VAD_LIP_MIN
+                or (self.gate.turn_open and rms >= OPEN_TURN_UNVOICED_DBFS)
+            )
+        else:
+            vad_speech, vad_prob, p, candidate_speech = pcm_speech, None, 0.0, pcm_speech
         owner = self.gate.owner
         bridge_flushed = not getattr(self.bridge, "_pending", b"")
-        if speech and owner is not None and self._inbox.empty() and bridge_flushed:
+        if candidate_speech and owner is not None and self._inbox.empty() and bridge_flushed:
             # Waiting is worth it only while nothing queues behind this packet and the bridge has
             # already sent this packet's audio to Vision (avoids odd-40ms packet stalls).
             await self.bridge.wait_for_evidence(
@@ -426,6 +448,25 @@ class GateSession:
         if scope == "outside":
             # Even the solo ambient path, fade tail and future TSE context must be silent.
             pcm = bytes(len(pcm))
+        if self.vad is None:
+            speech = pcm_speech
+        elif playing:
+            speech = bool(vad_speech and any(pcm) and rms >= ONSET_SPEECH_DBFS)
+        else:
+            th = self.gate.thresholds
+            speech = bool(
+                any(pcm)
+                and (
+                    vad_speech
+                    or (guest_asd is not None and guest_asd >= th.asd_accept and p >= VAD_LIP_MIN)
+                    or (
+                        self.gate.turn_open
+                        and guest_asd is not None
+                        and guest_asd >= th.asd_lips
+                        and (p >= VAD_LIP_MIN or rms >= OPEN_TURN_UNVOICED_DBFS)
+                    )
+                )
+            )
         self._observe_noise(
             pcm,
             rms,
@@ -433,10 +474,30 @@ class GateSession:
             guest_asd=guest_asd,
             others_talking=others_talking,
             playing=playing,
+            vad_speech=vad_speech,
         )
         voice_min_dbfs = self._voice_min_dbfs()
+        score_floor = (
+            None
+            if voice_min_dbfs is None
+            else (
+                min(voice_min_dbfs, ENROL_VAD_MIN_DBFS)
+                if (self.vad is not None and vad_speech)
+                else voice_min_dbfs
+            )
+        )
         silent_playback = (
             playing and guest_asd is not None and guest_asd <= self.gate.thresholds.asd_reject
+        )
+        voice_speech = (
+            speech
+            and scope == "owner"
+            and not silent_playback
+            and (
+                self.vad is None
+                or vad_speech
+                or (guest_asd is not None and guest_asd >= self.gate.thresholds.asd_accept)
+            )
         )
         t = max(span.start, self._last_t + 1e-6)  # strictly increasing: Outs are matched by t
         (
@@ -449,12 +510,12 @@ class GateSession:
             voice_played,
         ) = self._voice_scores(
             pcm,
-            speech and scope == "owner" and not silent_playback,
+            voice_speech,
             guest_asd,
             t,
             rms=rms,
             playing=playing,
-            min_dbfs=voice_min_dbfs,
+            min_dbfs=score_floor,
         )
         onset = self._trace_onset(speech, rms)
         coverage = None
@@ -475,6 +536,7 @@ class GateSession:
             voice_from=voice_from,
             voice_lips=voice_lips,
             rms_dbfs=rms,
+            vad=vad_prob,
             lips=coverage is not None and coverage >= CROPS_MIN_COVERAGE,
             voice_short=voice_short,
             voice_played=voice_played,
@@ -487,10 +549,14 @@ class GateSession:
         self._history_seqs.append(self._packet_seq)
         self._packet_seq += 1
         self._pending.append(
-            _Pending(signals, arrival, owner, onset, coverage, voice_min_dbfs=voice_min_dbfs)
+            _Pending(signals, arrival, owner, onset, coverage, voice_min_dbfs=score_floor)
         )
         self._emit(self.gate.step(signals))  # before any `separated` Outs a request may release
-        if self.gate.may_enroll(signals) and (voice_min_dbfs is None or rms >= voice_min_dbfs):
+        if (
+            self.gate.may_enroll(signals)
+            and (self.vad is None or vad_speech)
+            and (score_floor is None or rms >= score_floor)
+        ):
             self._enrol(pcm)
         if self.gate.contradicts_voiceprint(signals):
             self._contradictions += 1
@@ -643,11 +709,13 @@ class GateSession:
         guest_asd: float | None,
         others_talking: bool,
         playing: bool,
+        vad_speech: bool = False,
     ) -> None:
         """Track stationary room noise while the owner's face is silent."""
         if (
             self._min_speech_dbfs is None
             or playing
+            or (self.vad is not None and vad_speech)
             or scope != "owner"
             or others_talking
             or guest_asd is None
@@ -1237,8 +1305,8 @@ class GateSession:
             "owner": pending.owner,
             "reason": out.reason,
             "accepted": out.accepted,
-            "speech": s.speech,  # PCM candidate, retained for offline replay
-            "vad": None,  # compatibility with older gate logs
+            "speech": s.speech,  # Silero VAD / PCM speech decision, retained for offline replay
+            "vad": _round(s.vad),
             "guest_asd": _round(s.guest_asd),
             "guest_visible": s.guest_visible,
             "others_talking": s.others_talking,

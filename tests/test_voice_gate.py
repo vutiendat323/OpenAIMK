@@ -2899,3 +2899,42 @@ def test_enrolled_causal_stream_uses_one_packet_hop_and_lookahead():
     outs1 = gate.separated(req1.id, sep_pcm, kind="voxlock", asd=[0.10], voice_checked=True)
     assert (outs1[0].accepted, outs1[0].reason) == (False, "silenced_overlap")
     assert not any(outs1[0].pcm)
+
+
+def test_group_scope_preserves_active_owner_onset_and_confirmed_turn():
+    # Live 2026-12-14 gate-095310-29: flickering group <-> owner scope while the owner speaks must
+    # neither drop held moving-lip onset packets as silenced_unconfirmed nor drop _confirmed.
+    gate = VoiceGate(solo_fast=True, packet_ms=40)
+    gate.reset(7)
+
+    def sig40(i, **kw):
+        base = dict(
+            t=i * 0.04,
+            pcm=(i + 1).to_bytes(2, "little") * 640,
+            speech=True,
+            guest_asd=0.55,
+            guest_visible=True,
+            others_talking=False,
+            others_near=True,
+            playing=False,
+            scope="owner",
+        )
+        return Signals(**{**base, **kw})
+
+    # 1. Owner starts talking (held onset with rising ASD), then scope switches to group:
+    assert gate.step(sig40(0, guest_asd=0.15)) == []
+    assert gate.step(sig40(1, guest_asd=0.45)) == []
+    outs = gate.step(sig40(2, guest_asd=0.85, others_talking=True, scope="group"))
+    assert [(o.accepted, o.reason) for o in outs] == [(True, "kept_nearby")] * 3
+    assert gate.turn_open is True
+
+    # 2. Scope returns to owner while owner is still moving lips -> stays kept_confirmed!
+    (next_out,) = gate.step(sig40(3, guest_asd=0.55, others_talking=False, scope="owner"))
+    assert (next_out.accepted, next_out.reason) == (True, "kept_confirmed")
+
+    # 3. Companion-only group speech (silent owner face) does NOT leave turn_open for owner.
+    comp = VoiceGate(solo_fast=True, packet_ms=40)
+    comp.reset(7)
+    (c_out,) = comp.step(sig40(0, guest_asd=0.05, others_talking=True, scope="group"))
+    assert (c_out.accepted, c_out.reason) == (True, "kept_nearby")
+    assert comp.turn_open is False

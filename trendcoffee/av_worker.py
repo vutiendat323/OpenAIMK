@@ -28,6 +28,7 @@ CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each
 MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
 AV_MOSSFORMER2_MODEL = ".runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt"
 VOXLOCK_MODEL = ".runtime/models/voxlock/onnx/v2"
+SILERO_VAD_MODEL = ".runtime/models/silero_vad.onnx"
 BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
 VALID_PCM_BYTES = (1280, 2560)  # 40 ms or 80 ms of 16 kHz mono int16
 # Speech-level RMS (~-38 dBFS on 16-bit PCM) used only for activity/idle bookkeeping in
@@ -39,21 +40,27 @@ logger = logging.getLogger("trendcoffee.av_worker")
 
 def voice_gate_mode():
     """`TREND_VOICE_GATE`: "fusion" (today's gate, the default), "gate" (the kiosk voice gate),
+    "voxlock_thin" (always-on VoxLock v2 causal streaming + thin guards for a nearby guest),
     or "passthrough" (A/B test mode: forwards raw post-EasyEffects PCM directly to native voice
     without gating).
 
     Rollback is setting it back and restarting the API; any other value keeps Fusion and says so.
     """
     value = os.environ.get("TREND_VOICE_GATE", "").strip()
-    if value in ("", "fusion", "gate", "passthrough"):
+    if value in ("", "fusion", "gate", "voxlock_thin", "passthrough"):
         return value or "fusion"
     print(
         f"[av_worker] TREND_VOICE_GATE={value[:32]!r} is not one of 'fusion', 'gate', "
-        "'passthrough'; using fusion",
+        "'voxlock_thin', 'passthrough'; using fusion",
         file=sys.stderr,
         flush=True,
     )
     return "fusion"
+
+
+def vad_enabled():
+    """`TREND_GATE_VAD`: Silero v5 ONNX VAD for gate mode (default on; `0`/`off` disables it)."""
+    return os.environ.get("TREND_GATE_VAD", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def tse_choice():
@@ -189,6 +196,7 @@ class Worker:
         self.output = asyncio.Queue(maxsize=16)
         self.last_level = 0.0
         self.bridge = None
+        self.vad = None  # gate mode: Silero v5 ONNX VAD when loaded (load())
         self.av_separator = None  # gate mode: AV-MossFormer2 when it loaded (load())
         self.crops = None  # this guest's face crops (memory only), while AV is loaded
         self.preroll = FusionPreroll()
@@ -214,11 +222,31 @@ class Worker:
 
     def load(self):
         if self.mode == "passthrough":
-            self.diarizer = self.embedder = self.separator = self.av_separator = None
+            self.diarizer = self.embedder = self.separator = self.av_separator = self.vad = None
             logger.warning(
                 "voice gate: PASSTHROUGH A/B mode active (TREND_VOICE_GATE=passthrough); "
                 "forwarding raw PCM directly to native voice without gating"
             )
+            return
+        if self.mode == "voxlock_thin":
+            import audio
+            import torch
+
+            if not Path(audio.__file__).resolve().is_relative_to(ROOT / "Audio/src"):
+                raise RuntimeError("audio_import_outside_workspace")
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.diarizer = self.embedder = self.av_separator = None
+            self.vad = self.load_vad() if vad_enabled() else None
+            self.separator = self.load_voxlock(device)
+            if self.separator is None:
+                from audio.infrastructure.tse.bsrnn import TseSeparator
+
+                checkpoint = str(ROOT / BSRNN_MODEL)
+                self.separator = TseSeparator(checkpoint, device=device)
+                logger.warning("voxlock_thin: VoxLock failed, fell back to BSRNN %s", checkpoint)
+            from .gate_session import tse_executor
+
+            self.tse_pool = tse_executor(self.separator)
             return
         if av_compile():
             # Before torch is imported (inductor reads them once): the compiled kernels survive
@@ -239,8 +267,10 @@ class Worker:
         if self.mode == "gate":
             # VoiceGate uses face and voice evidence directly on the incoming PCM.
             self.diarizer = None
+            self.vad = self.load_vad() if vad_enabled() else None
         else:
             self.diarizer = SortformerDiarizer(device=device)
+            self.vad = None
         self.embedder = None
         self.embedder_kind = "titanet"
         if embedder_choice() == "campp":
@@ -282,6 +312,25 @@ class Worker:
             self.tse_pool = tse_executor(
                 *(s for s in (self.separator, self.av_separator) if s is not None)
             )
+
+    def load_vad(self):
+        """Silero v5 ONNX VAD for gate mode, or None after a warning (falls back to PCM activity)."""
+        checkpoint = os.environ.get("TREND_VAD_MODEL", str(ROOT / SILERO_VAD_MODEL))
+        try:
+            from .vad import SileroVad
+
+            vad = SileroVad(checkpoint)
+        except Exception as error:  # noqa: BLE001 - falls back to PCM activity
+            logger.warning(
+                "voice gate VAD: Silero from %s failed to load (%s: %s); falling back to PCM "
+                "activity",
+                checkpoint,
+                type(error).__name__,
+                error,
+            )
+            return None
+        logger.info("voice gate VAD: Silero from %s", checkpoint)
+        return vad
 
     def load_campp(self, device):
         """The CAM++ ONNX speaker embedder, or None after an ERROR line (falls back to TitaNet)."""
@@ -458,6 +507,9 @@ class Worker:
             return
         if self.mode == "gate":
             await self.begin_gate(message)
+            return
+        if self.mode == "voxlock_thin":
+            await self.begin_voxlock_thin(message)
             return
         from audio.application.stream import SpeakerStream
         from audio.domain.evidence import FaceTrackBuffer
@@ -664,8 +716,85 @@ class Worker:
             av_after_enrol=av_after_enrol(),
             solo_fast=solo_fast_enabled(),
             stay_m=message.get("presence_stay_m", 1.0),
+            vad=self.vad,
             **embed_kwargs,
             **({"av_separator": self.av_separator, **av_kwargs} if av_kwargs else {}),
+        )
+        self.faces_task = asyncio.create_task(self.listen_faces(url, generation))
+        await self.session.start()
+        try:
+            async with asyncio.timeout(10):
+                while not self.media_ready():
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            print(self.media_report(time.time(), "begin"), file=sys.stderr, flush=True)
+            raise
+
+    async def begin_voxlock_thin(self, message):
+        """Start one guest's Always-On VoxLock v2 + Thin Gate session."""
+        from audio.domain.evidence import FaceTrackBuffer
+        from audio.infrastructure.vision.asd_bridge import VisionAudioBridge
+
+        from .gate_console import TargetAudioMonitor
+        from .voxlock_thin import ThinVoxLockSession
+
+        await self.end()
+        self.generation = message["generation"]
+        generation = self.generation
+        self.track_id = message.get("track_id")
+        self.faces = FaceTrackBuffer()
+        url = os.environ.get("TREND_VISUAL_URL", "ws://127.0.0.1:9877")
+        bridge = VisionAudioBridge(url, message["session_id"], self.faces)
+        self.bridge = bridge
+
+        async def on_pcm(pcm, accepted, reason):
+            if self.generation != generation:
+                return
+            await self.offer_pcm(
+                {
+                    "type": "pcm",
+                    "generation": generation,
+                    "data": base64.b64encode(pcm).decode("ascii"),
+                    "accepted": accepted,
+                    "reason": reason,
+                }
+            )
+
+        def on_decision(record):
+            if self.generation != generation:
+                return
+            self.offer(
+                {
+                    "type": "fusion",
+                    "generation": generation,
+                    "locked": record.get("owner") is not None,
+                    "verdict": "ACCEPT" if record.get("accepted") else "REJECT",
+                    "source": record.get("reason"),
+                    "tse_ready": bool(record.get("tse_ready")),
+                    "diagnostics": {
+                        "input_rms": round(self.last_level, 1),
+                        "asd_probability": record.get("guest_asd"),
+                        "mouth": None,
+                        "labels": [],
+                        "echo_rejects": 0,
+                        "asd_late": 0,
+                        "asd_wait_timed_out": False,
+                    },
+                }
+            )
+
+        self.session = ThinVoxLockSession(
+            owner=self.track_id,
+            bridge=bridge,
+            faces=self.faces,
+            separator=self.separator,
+            on_pcm=on_pcm,
+            on_decision=on_decision,
+            vad=self.vad,
+            log_dir=GATE_LOG_DIR,
+            monitor=TargetAudioMonitor(),
+            tse_pool=self.tse_pool,
+            stay_m=message.get("presence_stay_m", 1.0),
         )
         self.faces_task = asyncio.create_task(self.listen_faces(url, generation))
         await self.session.start()
@@ -681,7 +810,7 @@ class Worker:
         """The conditions that keep the voice session from starting (empty when ready)."""
         if self.mode == "passthrough":
             return [] if self.generation is not None else ["no_session"]
-        if self.mode == "gate":
+        if self.mode in ("gate", "voxlock_thin"):
             return self.session.media_missing(now) if self.session else ["no_session"]
         missing = []
         if not self.stream:

@@ -370,6 +370,8 @@ def _fake_models(monkeypatch, worker_module):
         gate_session, "tse_executor", lambda separator: warmed.append(separator) or "pool"
     )
     monkeypatch.setenv("TREND_TSE", "mossformer2")
+    monkeypatch.setenv("TREND_SPEAKER_EMBEDDER", "titanet")
+    monkeypatch.setenv("TREND_GATE_VAD", "0")
     monkeypatch.delenv("TREND_TSE_MODEL", raising=False)
     return built, warmed
 
@@ -499,22 +501,33 @@ def test_a_mossformer2_checkpoint_that_fails_its_manifest_falls_back_to_bsrnn(
     assert any(level == "warning" and "no manifest" in line for level, line in log.lines)
 
 
-def test_gate_mode_does_not_load_silero_or_the_diarizer(monkeypatch):
+def test_gate_mode_loads_silero_without_the_diarizer(monkeypatch):
     worker_module = _worker_module()
     built, warmed = _fake_models(monkeypatch, worker_module)
     monkeypatch.setenv("TREND_VOICE_GATE", "gate")
+    monkeypatch.delenv("TREND_GATE_VAD", raising=False)
     worker = worker_module.Worker()
     worker.load()
-    assert sorted(built) == ["mossformer2", "titanet"]
+    assert sorted(built) == ["mossformer2", "silero", "titanet"]
+    assert worker.vad is not None and worker.vad.name == "silero"
     # One warmed TSE thread per worker, shared by every guest's gate session.
     assert warmed == [worker.separator] and worker.tse_pool == "pool"
 
     built.clear()
+    monkeypatch.setenv("TREND_GATE_VAD", "0")
+    worker = worker_module.Worker()
+    worker.load()
+    assert sorted(built) == ["mossformer2", "titanet"]
+    assert worker.vad is None
+
+    built.clear()
     monkeypatch.delenv("TREND_VOICE_GATE")
+    monkeypatch.delenv("TREND_GATE_VAD", raising=False)
     worker = worker_module.Worker()
     worker.load()
     assert sorted(built) == ["bsrnn", "sortformer", "titanet"]  # today's Fusion is unchanged
-    assert worker.tse_pool is None and len(warmed) == 1  # Fusion has its own TSE path
+    assert worker.vad is None
+    assert worker.tse_pool is None and len(warmed) == 2  # Fusion has its own TSE path
 
 
 def test_fusion_process_sends_owner_only_during_a_session():

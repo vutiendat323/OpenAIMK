@@ -454,6 +454,36 @@ class VoiceGate:
         for held in self._pending_reject:
             self._silence(outs, held, "silenced_other_voice")
         self._pending_reject.clear()
+        keep_group = s.scope == "group" and self.owner is not None and s.speech
+        owner_moving = s.guest_asd is not None and s.guest_asd >= self.thresholds.asd_lips
+        if (
+            keep_group
+            and self._held
+            and (
+                owner_moving
+                or any(
+                    h.guest_asd is not None and h.guest_asd > self.thresholds.asd_reject
+                    for h in self._held
+                )
+            )
+        ):
+            self._release_lead_in(outs, accepted=True)
+            for h in self._held:
+                if h.speech:
+                    self._accept(outs, h, "kept_nearby")
+                else:
+                    self._silence(outs, h, "silenced_no_voice")
+            self._held.clear()
+            self._vetoes = 0
+            self._close_stretch()
+            self._accept(outs, s, "kept_nearby")
+            self._confirmed = owner_moving
+            self._kept_last = owner_moving
+            self._silent_face = 0
+            self._gap = 0
+            return
+        if keep_group and owner_moving and not self._held and self._lead_in:
+            self._release_lead_in(outs, accepted=True)
         self._end_utterance(outs)
         self._release_lead_in(outs, accepted=False)
         self._kept_last = False
@@ -467,8 +497,13 @@ class VoiceGate:
             self._overlap(outs, s)
             return
         self._close_stretch()
-        if s.scope == "group" and self.owner is not None and s.speech:
+        if keep_group:
             self._accept(outs, s, "kept_nearby")
+            if owner_moving:
+                self._confirmed = True
+                self._kept_last = True
+                self._silent_face = 0
+                self._gap = 0
         else:
             self._silence(
                 outs, s, "silenced_no_voice" if s.scope == "group" else "silenced_outside_range"
