@@ -342,5 +342,5 @@ def test_saying_voucher_without_the_camera_keeps_to_the_code_field(svc):
 
 def test_the_voucher_tool_tells_trend_to_offer_scan_or_typing():
     description = next(t for t in TOOLS if t["name"] == "kiosk_voucher")["description"]
-    assert "Bạn đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé" in description
+    assert "Anh chị đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé" in description
     assert "never ask the guest to say or read a code" in description

@@ -10,9 +10,9 @@ from test_service_vouchers import VoucherShop
 from trendcoffee.kiosk import TOOLS
 from trendcoffee.next_say import held_say, stop_say
 
-HOW = "Bạn dùng tại quán hay mang đi, có ghi chú gì không ạ?"
-PAY = "Bạn trả bằng VietQR hay Xu ạ?"
-PLACE = "Mình đặt đơn luôn nhé?"
+HOW = "Anh chị dùng tại quán hay mang đi, có ghi chú gì không ạ?"
+PAY = "Anh chị trả bằng VietQR hay Xu ạ?"
+PLACE = "Em đặt đơn luôn nhé?"
 
 
 def test_held_sentences_are_the_approved_ones():
@@ -21,7 +21,7 @@ def test_held_sentences_are_the_approved_ones():
         f"Dạ, đã thêm Latte. {PAY}"
     )
     assert held_say([("Latte", 2)], "", note_asked=True) == (
-        "Dạ, đã thêm 2 Latte. Bạn dùng tại quán hay mang đi ạ?"
+        "Dạ, đã thêm 2 Latte. Anh chị dùng tại quán hay mang đi ạ?"
     )
     assert held_say([], "takeaway", note_asked=True, member=True) == f"Dạ, mang đi ạ. {PAY}"
     assert held_say([], "at_table", note_asked=True, member=True) == f"Dạ, tại quán ạ. {PAY}"
@@ -32,7 +32,7 @@ def test_a_walk_in_guest_is_asked_to_place_not_how_to_pay():
     assert held_say([("Latte", 1)], "takeaway", note_asked=False) == f"Dạ, đã thêm Latte. {PLACE}"
     assert held_say([], "at_table", note_asked=True) == f"Dạ, tại quán ạ. {PLACE}"
     assert stop_say("points_applied", points=0, payable=93253) == (
-        "Tổng là 93.253 đồng. Mình đặt đơn luôn nhé?"
+        "Tổng là 93.253 đồng. Em đặt đơn luôn nhé?"
     )
 
 
@@ -79,11 +79,11 @@ def test_stop_sentences_are_the_approved_ones():
         f"Đã dùng 2.747 điểm, còn 93.253 đồng. {PAY}"
     )
     assert stop_say("points_applied", points=2747, payable=93253, method="vietqr") == (
-        "Đã dùng 2.747 điểm, còn 93.253 đồng. Mình đặt đơn luôn nhé?"
+        "Đã dùng 2.747 điểm, còn 93.253 đồng. Em đặt đơn luôn nhé?"
     )
-    assert stop_say("total_changed", payable=65000) == "Tổng giờ là 65.000 đồng. Mình đặt luôn nhé?"
+    assert stop_say("total_changed", payable=65000) == "Tổng giờ là 65.000 đồng. Em đặt luôn nhé?"
     assert stop_say("voucher_dropped", payable=65000) == (
-        "Voucher không còn dùng được, tổng là 65.000 đồng. Mình đặt luôn nhé?"
+        "Voucher không còn dùng được, tổng là 65.000 đồng. Em đặt luôn nhé?"
     )
 
 
@@ -136,7 +136,7 @@ def test_the_points_stop_has_its_sentence_and_next_step(svc):
         await act(host, type="member_phone", value=PHONE)
         stop = await host._tool("kiosk_checkout", {"fulfillment": "takeaway", "method": "vietqr"})
         assert stop["error"] == "points_applied" and "điểm" in stop["say"]
-        assert "Mình đặt đơn luôn nhé?" in stop["say"] and "wait" in stop["next"]
+        assert "Em đặt đơn luôn nhé?" in stop["say"] and "wait" in stop["next"]
 
     asyncio.run(run())
 

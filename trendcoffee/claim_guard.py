@@ -173,7 +173,7 @@ def takeover_note(request, *, promise=False):
         "that one request itself, so do not delegate that same request again and do not state "
         "its result yourself; relay the result when Codex returns it. This check is private: "
         "never mention this check, delegating, Codex or waiting for a response to the guest; if "
-        'you speak before the result, say only "Dạ, bạn chờ em một chút nhé." This applies only '
+        'you speak before the result, say only "Dạ, anh chị chờ em một chút nhé." This applies only '
         "to that request: delegate every new guest request to Codex as usual, right away."
     )
 

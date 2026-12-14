@@ -980,11 +980,11 @@ def test_a_new_guest_starts_with_scanning_off_and_no_hints(svc):
 
 def test_trend_is_told_how_the_camera_reads_the_app_codes():
     assert xu_scan_sentence(4) == (
-        "Bạn mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé, "
-        "thẻ của bạn là số 4."
+        "Anh chị mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé, "
+        "thẻ của anh chị là số 4."
     )
     assert xu_scan_sentence(None) == (
-        "Bạn mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé."
+        "Anh chị mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé."
     )
     tools = {tool["name"]: tool["description"] for tool in TOOLS}
     assert (

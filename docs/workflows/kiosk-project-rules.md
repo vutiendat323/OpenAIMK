@@ -37,12 +37,12 @@ and test counts describe their recorded runs, not current runtime state.
 - Voice tone (updated 2026-11-03): warm, friendly-barista tone with light emotion in Vietnamese;
   2–3 short sentences (~40 words max) for conversation/suggestions; 1–2 friendly sentences (~25 words)
   after tool results; acknowledgment remains 4–8 words. Locked rules remain: exact QR payment sentence
-  ('Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.' with the order's pickup
+  ('Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số N.' with the order's pickup
   card, from the tool's `qr_reply`; user decision 2026-11-06; orders without a card keep
-  'Bạn quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
+  'Anh chị quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
   2026-11-05; amended 2026-11-14): only after a tool reports paid, Trend confirms naturally, may
   mention at most two drinks and "tại bàn"/"mang đi", but never speaks a table number or label.
-  Every verified-paid reply ends with "Quý khách lấy thẻ và nhận nước tại quầy bên trong giúp nhé."
+  Every verified-paid reply ends with "Anh chị lấy thẻ và nhận nước tại quầy bên trong giúp em nhé."
   The two-sentence reply may use about 40 words including that reminder. Do not promise table
   delivery or that drinks are ready. Applies to automatic notices and payment questions;
   `claim_guard.PAID` recognises free wording;
@@ -89,7 +89,7 @@ and test counts describe their recorded runs, not current runtime state.
 - `kiosk_checkout` lines name each drink in full (2026-11-13): a drink already waiting in the cart is
   replaced (new total quantity, note), other drinks stay; resends no longer order a drink twice.
   When the requested order has a pending QR, final speech is only the tool's `qr_reply`
-  (“Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số N.”). Verified paid status
+  (“Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số N.”). Verified paid status
   gets a paid answer. Pickup cards: every new order gets card 1–10 (16 until the user's 2026-11-16 decision), rotating, advancing only past a paid order (an unpaid order, even with a live QR, leaves the number for the next order); it is in the merchant
   order description (no card header on the printed invoice, user decision 2026-11-06); see `docs/superpowers/specs/2026-11-06-vibrating-card-design.md`.
   See `docs/evals/qr-checkout-flow.md` for the payment contract and fixture evidence.

@@ -9,7 +9,7 @@ The kiosk starts the turn; Codex's answer reaches the realtime voice like any ot
 - The time limit: Trend warns `warning_seconds` before the session reaches its maximum.
 """
 
-QR_SENTENCE = "Bạn quét QR trên màn hình để thanh toán nhé."
+QR_SENTENCE = "Anh chị quét QR trên màn hình để thanh toán nhé."
 
 
 def qr_sentence(card):
@@ -18,10 +18,10 @@ def qr_sentence(card):
     Orders created before pickup cards keep the original sentence."""
     if not card:
         return QR_SENTENCE
-    return f"Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số {card}."
+    return f"Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số {card}."
 
 
-XU_QR_SENTENCE = "Bạn mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé"
+XU_QR_SENTENCE = "Anh chị mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé"
 
 
 def xu_qr_sentence(card):
@@ -29,10 +29,10 @@ def xu_qr_sentence(card):
     web or app, whose account pays in Xu. Without a card it drops the card, as qr_sentence."""
     if not card:
         return XU_QR_SENTENCE + "."
-    return f"{XU_QR_SENTENCE}, thẻ của bạn là số {card}."
+    return f"{XU_QR_SENTENCE}, thẻ của anh chị là số {card}."
 
 
-XU_SCAN_SENTENCE = "Bạn mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé"
+XU_SCAN_SENTENCE = "Anh chị mở app Trend, chọn Thanh toán bằng Xu rồi đưa mã QR lại gần camera nhé"
 
 
 def xu_scan_sentence(card):
@@ -41,7 +41,7 @@ def xu_scan_sentence(card):
     xu_qr_sentence."""
     if not card:
         return XU_SCAN_SENTENCE + "."
-    return f"{XU_SCAN_SENTENCE}, thẻ của bạn là số {card}."
+    return f"{XU_SCAN_SENTENCE}, thẻ của anh chị là số {card}."
 
 
 _NO_CHANGE = (

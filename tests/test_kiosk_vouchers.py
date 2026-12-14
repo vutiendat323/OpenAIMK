@@ -637,7 +637,7 @@ def test_kiosk_voucher_schema_is_flat_and_rules_stay_under_the_cap():
     described = tools["kiosk_voucher"]["description"]
     for words in (
         "Trend never reads or spells a code",
-        "'Bạn đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé'",
+        "'Anh chị đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé'",
         "'Mã này cần tài khoản Trend, bạn đọc hoặc gõ số điện thoại giúp mình nhé.'",
         "'Bạn được giảm <percent> % theo ưu đãi <title>, còn <payable> đồng'",
         "'không dùng voucher' (off), 'dùng lại voucher' (on) or pick another (choose)",

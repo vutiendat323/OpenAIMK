@@ -270,11 +270,11 @@ def test_points_and_member_lock_once_the_qr_exists(svc):
 
 def test_the_xu_qr_reply_tells_how_to_scan(svc, monkeypatch):
     assert xu_qr_sentence(4) == (
-        "Bạn mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé, "
-        "thẻ của bạn là số 4."
+        "Anh chị mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé, "
+        "thẻ của anh chị là số 4."
     )
     assert xu_qr_sentence(None) == (
-        "Bạn mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé."
+        "Anh chị mở web hoặc app Trend, chọn Quét QR trả bằng xu rồi quét mã trên màn hình nhé."
     )
 
     async def run():

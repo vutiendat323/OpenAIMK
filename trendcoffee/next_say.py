@@ -4,11 +4,11 @@ Tool results carry it as `say`, as `qr_reply` already did: Codex says it and nee
 Wording: docs/superpowers/specs/2026-12-03-kiosk-agent-say-design.md.
 """
 
-PAY = "Bạn trả bằng VietQR hay Xu ạ?"
-PLACE = "Mình đặt đơn luôn nhé?"
-VOUCHER_POPUP = "Bạn đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé."
-MEMBER_CAMERA = "Bạn đưa Mã QR của tôi trước camera, hoặc đọc số điện thoại ạ."
-MEMBER_PHONE = "Bạn đọc số điện thoại giúp mình ạ."
+PAY = "Anh chị trả bằng VietQR hay Xu ạ?"
+PLACE = "Em đặt đơn luôn nhé?"
+VOUCHER_POPUP = "Anh chị đưa mã QR voucher vào camera, hoặc chạm ô để gõ mã nhé."
+MEMBER_CAMERA = "Anh chị đưa Mã QR của tôi trước camera, hoặc đọc số điện thoại ạ."
+MEMBER_PHONE = "Anh chị đọc số điện thoại giúp em ạ."
 SERVED = {"takeaway": "mang đi", "at_table": "tại quán"}
 NEXT = {
     "points_applied": (
@@ -60,9 +60,9 @@ def held_say(
     if fulfillment:
         parts.append(PAY if member else PLACE)
     elif note_asked:
-        parts.append("Bạn dùng tại quán hay mang đi ạ?")
+        parts.append("Anh chị dùng tại quán hay mang đi ạ?")
     else:
-        parts.append("Bạn dùng tại quán hay mang đi, có ghi chú gì không ạ?")
+        parts.append("Anh chị dùng tại quán hay mang đi, có ghi chú gì không ạ?")
     return " ".join(parts)
 
 
@@ -70,8 +70,8 @@ def stop_say(error, *, payable, points=0, method=None, member=False):
     """A checkout that placed nothing (`error`, a key of NEXT): why, and the question."""
     total = _number(payable)
     if error == "total_changed":
-        return f"Tổng giờ là {total} đồng. Mình đặt luôn nhé?"
+        return f"Tổng giờ là {total} đồng. Em đặt luôn nhé?"
     if error == "voucher_dropped":
-        return f"Voucher không còn dùng được, tổng là {total} đồng. Mình đặt luôn nhé?"
+        return f"Voucher không còn dùng được, tổng là {total} đồng. Em đặt luôn nhé?"
     used = f"Đã dùng {_number(points)} điểm, còn" if points else "Tổng là"
     return f"{used} {total} đồng. {PLACE if method or not member else PAY}"

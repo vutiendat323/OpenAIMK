@@ -11,7 +11,7 @@ from test_speaker import native_audio, speaker_host
 from trendcoffee.claim_guard import ClaimGuard
 
 FABRICATED = [
-    "Bạn quét QR trên màn hình để thanh toán nhé.",
+    "Anh chị quét QR trên màn hình để thanh toán nhé.",
     "Dạ, một Matcha Coco mang đi nhé. Đã vào giỏ rồi đó, bạn muốn thanh toán luôn không?",
     "Đơn cam tươi mang đi đã tạo xong, bạn quét QR trên màn hình để thanh toán nhé.",
     "Menu Trend đang mở trên màn hình rồi đó, bạn xem món nào ưng rồi nói mình nhé.",
@@ -355,7 +355,7 @@ def test_a_freely_worded_paid_result_is_still_recognised(sentence):
 @pytest.mark.parametrize(
     "sentence",
     [
-        "Bạn quét QR trên màn hình để thanh toán nhé.",
+        "Anh chị quét QR trên màn hình để thanh toán nhé.",
         "Bạn muốn thanh toán luôn không?",
         "QR vẫn đang chờ thanh toán nhé.",
     ],
@@ -469,10 +469,10 @@ def test_a_reply_naming_another_pickup_card_is_spotted():
     """2026-11-06 anti-goal: Trend must never name a card that is not the order's own."""
     from trendcoffee.claim_guard import wrong_card
 
-    reply = "Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 7."
+    reply = "Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số 7."
     assert wrong_card(reply, 4)
     assert not wrong_card(reply, 7)
-    assert not wrong_card("Bạn quét QR trên màn hình để thanh toán nhé.", 4)
+    assert not wrong_card("Anh chị quét QR trên màn hình để thanh toán nhé.", 4)
     assert wrong_card(reply, None), "no carded order: no card may be named"
     assert wrong_card("Thẻ số 12 của bạn nhé", 2)
     assert wrong_card("thẻ rung của bạn là số 7", 4), "the old wording is still spotted"
@@ -501,7 +501,7 @@ def test_the_kiosk_stops_a_reply_with_the_wrong_pickup_card(svc):
         await on_tool({"tool": "kiosk_payment", "arguments": {}, "callId": "p1"})
         await on_event("thread/realtime/assistantTurn/started", {"turnId": "a1"})
         speaker.calls.clear()
-        right = "Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 4."
+        right = "Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số 4."
         await on_event(
             "thread/realtime/transcript/delta",
             {"role": "assistant", "delta": right, "turnId": "a1"},
@@ -553,7 +553,7 @@ def test_promise_wording_is_recognised():
     for text in (
         "Bạn muốn uống gì hôm nay?",
         "Dạ, cảm ơn bạn, chúc bạn một ngày thật dễ thương nha.",
-        "Bạn quét QR trên màn hình để thanh toán nhé.",
+        "Anh chị quét QR trên màn hình để thanh toán nhé.",
     ):
         assert not promises(text), text
 
@@ -604,7 +604,7 @@ def test_promise_wording_from_the_2026_11_12_logs_is_recognised():
         "Mình đã xóa cà phê sữa và ghi chú 'không đường, ít đá' cho cà phê đen rồi nha.",
         "Mình đã chuyển yêu cầu kèm ghi chú “kem tươi” rồi, nhưng quán chưa phản hồi.",
         "Dạ, mình sẵn sàng nghe đây, cần gì cứ gọi nha.",
-        "Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 12.",
+        "Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số 12.",
     ):
         assert not promises(text), text
 
@@ -899,4 +899,4 @@ def test_takeover_note_is_private_scoped_and_gives_a_short_wait_phrase():
     assert f'"{REQUEST}"' in note, "the note names the one request it is about"
     assert "every new guest request" in note and "as usual" in note
     assert "never mention this check" in note
-    assert "Dạ, bạn chờ em một chút nhé." in note
+    assert "Dạ, anh chị chờ em một chút nhé." in note

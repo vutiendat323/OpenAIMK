@@ -295,7 +295,7 @@ def test_the_prompt_asks_before_paying_and_locks_a_placed_order():
     assert "Reply with its `say`, which asks the one thing still owed" in flat
     assert "never place an order without the guest's yes" in flat.lower()
     assert "PLACED ORDERS ARE LOCKED" in flat
-    assert "Dạ, đơn này đã chốt rồi ạ. Bạn có muốn thanh toán đơn này trước không ạ?" in flat
+    assert "Dạ, đơn này đã chốt rồi ạ. Anh chị có muốn thanh toán đơn này trước không ạ?" in flat
     assert "never ask for confirmation" not in flat.lower()
     assert "Never checkout an older cart instead of adding the customer's newly named" in flat
 
@@ -357,8 +357,8 @@ def test_qr_sentence_names_the_card():
     """User decision 2026-11-06: exact sentence, with the order's real pickup card."""
     from trendcoffee.session_notices import qr_sentence
 
-    assert qr_sentence(7) == ("Bạn quét QR trên màn hình để thanh toán nhé, thẻ của bạn là số 7.")
-    assert qr_sentence(None) == "Bạn quét QR trên màn hình để thanh toán nhé."
+    assert qr_sentence(7) == ("Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số 7.")
+    assert qr_sentence(None) == "Anh chị quét QR trên màn hình để thanh toán nhé."
 
 
 def test_checkout_and_payment_results_carry_the_exact_qr_reply(catalog):
