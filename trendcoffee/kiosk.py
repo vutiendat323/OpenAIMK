@@ -714,6 +714,7 @@ class InteractionHost:
         speaker_factory=SpeakerPeer,
         camera_factory=CameraPeer,
         timing=None,
+        local_mic=None,
     ):
         self.service = service
         # Staff-tuned session boundaries; a guest keeps the values their session began with.
@@ -807,6 +808,9 @@ class InteractionHost:
         self.send = None
         self.controller = None
         self.camera_source = "local"
+        self.local_mic = local_mic
+        self.mic_source = "browser"
+        self._last_mic_level_emit = 0.0
         self.voice = None
         self.session_voice = None
         self.greeted = False
@@ -869,28 +873,89 @@ class InteractionHost:
         return {"voice": voice, "applies": "next_session" if self.active else "next_voice"}
 
     async def attach(
-        self, token, send, *, camera_source="local", voice=None, require_microphone=False
+        self,
+        token,
+        send,
+        *,
+        camera_source="local",
+        mic_source="browser",
+        voice=None,
+        require_microphone=False,
     ):
         self.service.memory(token)
         if camera_source not in ("local", "device"):
             raise KioskError("invalid_camera_source")
+        if mic_source not in ("local", "browser"):
+            raise KioskError("invalid_mic_source")
         await self.validate_voice(voice)
         if self.controller is not None:
             raise KioskError("kiosk_busy", 409)
         self.controller = secrets.token_urlsafe(24)
         self.loop = asyncio.get_running_loop()
         self.camera_source = camera_source
+        self.mic_source = mic_source
+        self._last_mic_level_emit = 0.0
         logging.getLogger(__name__).warning(
-            "Kiosk controller attached at %s (camera %s)", time.strftime("%H:%M:%S"), camera_source
+            "Kiosk controller attached at %s (camera %s, mic %s)",
+            time.strftime("%H:%M:%S"),
+            camera_source,
+            mic_source,
         )
         self.require_microphone = require_microphone
         self.voice = self.codex.voice = voice
         self.send = send
-        await self.emit("status", status="waiting", message="Đang chờ khách trước kiosk.")
+        if self.mic_source == "local":
+            if self.local_mic is not None:
+                available = await self.local_mic.check()
+                error = self.local_mic.error
+                await self.local_mic.start(self._local_microphone_pcm, self._local_microphone_status)
+            else:
+                available, error = False, "local_mic_unconfigured"
+            if available:
+                await self.emit("status", status="waiting", message="Đang chờ khách trước kiosk.")
+            else:
+                await self.emit(
+                    "status", status="unavailable", message=self._local_mic_error_message()
+                )
+            await self.emit("microphone", source="local", local_available=available, error=error)
+        else:
+            if self.local_mic is not None:
+                await self.local_mic.stop()
+            await self.emit("status", status="waiting", message="Đang chờ khách trước kiosk.")
         return self.controller
+
+    def _local_mic_error_message(self):
+        source = self.local_mic.source if self.local_mic is not None else "easyeffects_source"
+        return f"Không tìm thấy nguồn micro {source} trên kiosk. Kiểm tra Easy Effects."
+
+    async def _local_microphone_pcm(self, pcm):
+        if self.controller is None or self.mic_source != "local" or not self.active:
+            return
+        with contextlib.suppress(KioskError):
+            await self.microphone(self.generation, pcm)
+
+    async def _local_microphone_status(self, available, error):
+        if self.controller is None or self.mic_source != "local":
+            return
+        source = self.local_mic.source if self.local_mic is not None else "easyeffects_source"
+        if not available:
+            logging.getLogger(__name__).warning(
+                "Local microphone %s unavailable: %s", source, error
+            )
+        with contextlib.suppress(Exception):
+            await self.emit("microphone", source="local", local_available=available, error=error)
+            if not available:
+                await self.emit(
+                    "status", status="unavailable", message=self._local_mic_error_message()
+                )
+            elif not self.active:
+                await self.emit("status", status="waiting", message="Đang chờ khách trước kiosk.")
 
     async def warmup(self):
         # Warm only local audio/vision models; no idle Codex thread or voice call.
+        if self.local_mic is not None:
+            with contextlib.suppress(Exception):
+                await self.local_mic.check()
         work = [self.fusion.start()] if self.fusion else []
         results = await asyncio.gather(*work, return_exceptions=True)
         return all(not isinstance(result, BaseException) for result in results)
@@ -1515,6 +1580,7 @@ class InteractionHost:
         metric["last_rms"] = rms
         metric["peak_rms"] = max(metric["peak_rms"], rms)
         metric["speech_packets"] += rms >= SPEECH_RMS
+        return rms
 
     async def state(self):
         await self._refresh_vouchers()
@@ -2294,10 +2360,20 @@ class InteractionHost:
         async with asyncio.timeout(30):
             while self.last_microphone_at is None or self.clock() - self.last_microphone_at > 1:
                 self.microphone_ready.clear()
+                if self.mic_source == "local":
+                    wait_message = (
+                        f"Đang chờ micro {self.local_mic.source} trên kiosk…"
+                        if self.local_mic is not None and self.local_mic.available
+                        else self._local_mic_error_message()
+                    )
+                else:
+                    wait_message = (
+                        "Đang chờ micro. Chạm màn hình để bật âm thanh nếu trình duyệt đang tạm dừng."
+                    )
                 await self.emit(
                     "status",
                     status="connecting",
-                    message="Đang chờ micro. Chạm màn hình để bật âm thanh nếu trình duyệt đang tạm dừng.",
+                    message=wait_message,
                 )
                 self._check(generation)
                 if (
@@ -2310,9 +2386,10 @@ class InteractionHost:
 
     async def microphone(self, generation, pcm):
         self._check(generation)
+        rms = None
         if len(pcm) in (1280, 2560):
             self.audio_packet("microphone")
-            self.audio_level(pcm)
+            rms = self.audio_level(pcm)
             self.last_microphone_at = self.clock()
             self.microphone_ready.set()
         if self.voice_active and self.fusion and len(pcm) in (1280, 2560):
@@ -2330,6 +2407,12 @@ class InteractionHost:
                 )
                 if was_ready and (self.recovery_task is None or self.recovery_task.done()):
                     self.recovery_task = asyncio.create_task(self._connect_voice(generation))
+        if rms is not None and self.mic_source == "local" and self.send is not None:
+            now = self.clock()
+            if now - self._last_mic_level_emit >= 0.08:
+                self._last_mic_level_emit = now
+                with contextlib.suppress(Exception):
+                    await self.emit("mic_level", rms=rms)
 
     def _changed(self):
         self.revision += 1
@@ -4106,8 +4189,9 @@ class InteractionHost:
             await self.codex.stop_voice(thread)  # archives it only if it never served a guest
 
     async def detach(self, controller):
-        if controller != self.controller:
+        if controller is None or controller != self.controller:
             return
+        self.controller = None
         logging.getLogger(__name__).warning(
             "Kiosk controller detached at %s", time.strftime("%H:%M:%S")
         )
@@ -4115,7 +4199,10 @@ class InteractionHost:
             await self.end("disconnected")
         await self._close_speaker()
         await self._close_camera()
-        self.controller, self.send = None, None
+        if self.local_mic is not None:
+            await self.local_mic.stop()
+        self.mic_source = "browser"
+        self.send = None
         tasks = [
             task
             for task in (self.start_task, self.recovery_task, self.vision_task, self.tick_task)
@@ -4321,6 +4408,8 @@ class InteractionHost:
         if listeners is not None and self._order_paid in listeners:
             listeners.remove(self._order_paid)
         await self.detach(self.controller)
+        if self.local_mic is not None:
+            await self.local_mic.stop()
         await asyncio.gather(*self.cleanup_tasks, return_exceptions=True)
         await self.codex.close()
         if self.fusion:

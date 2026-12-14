@@ -7,7 +7,13 @@ import { AvatarPlayer } from './avatarPlayer'
 import { RtcSpeaker } from './speakerRtc'
 import { RtcCamera } from './cameraRtc'
 import type { VoiceAudio } from './voiceAudio'
-import { appendTranscript, waveformLevels, SpeakingIndicator } from './assistantState'
+import {
+  appendTranscript,
+  levelWaveform,
+  shouldUseBackendMic,
+  SpeakingIndicator,
+  waveformLevels,
+} from './assistantState'
 import type { VoiceMessage } from './assistantState'
 import { voiceTurnAction } from './voiceTurn'
 import { ApiError } from './api'
@@ -32,6 +38,8 @@ export interface KioskEvent extends Partial<KioskState> {
   partial?: boolean
   voice?: string | null
   local_available?: boolean
+  source?: string
+  rms?: number
   locked?: boolean
   audio?: VoiceAudio
   // Without audio when the WebRTC speaker already plays the clip.
@@ -48,8 +56,12 @@ export interface KioskEvent extends Partial<KioskState> {
   result?: unknown
 }
 type CameraSource = 'local' | 'device'
+type MicSource = 'local' | 'browser'
 interface Runtime {
   cameraSource: CameraSource
+  micSource: MicSource
+  backendMicRms: number
+  backendMicAt: number
   socket: WebSocket | null
   stream: MediaStream | null
   context: AudioContext | null
@@ -111,7 +123,10 @@ function saveCameraSource(source: CameraSource) {
 export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') {
   const { character } = usePreferences()
   const [enabled, setEnabled] = useState(false)
+  const [serverLocalMic, setServerLocalMic] = useState(false)
+  const serverLocalMicRef = useRef(false)
   const [cameraSource, setStoredCameraSource] = useState<CameraSource>(storedCameraSource)
+  const [micSource, setMicSource] = useState<MicSource>('browser')
   function setCameraSource(source: CameraSource) {
     saveCameraSource(source)
     setStoredCameraSource(source)
@@ -147,6 +162,9 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
   const callback = useRef(onEvent)
   const rt = useRef<Runtime>({
     cameraSource: storedCameraSource(),
+    micSource: 'browser',
+    backendMicRms: 0,
+    backendMicAt: 0,
     socket: null,
     stream: null,
     context: null,
@@ -178,6 +196,9 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       .then(async (v) => {
         if (!live) return
         setEnabled(v.enabled === true)
+        const hasLocalMic = v.client_local === true && v.local_mic_configured === true
+        serverLocalMicRef.current = hasLocalMic
+        setServerLocalMic(hasLocalMic)
         if (!v.enabled) return
         try {
           const response = await fetch('/api/kiosk/voices')
@@ -212,6 +233,15 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
   useEffect(() => {
     if (!enabled || !token || !voiceOptionsReady || autoArmAttempted.current) return
     autoArmAttempted.current = true
+    if (
+      shouldUseBackendMic(
+        { client_local: serverLocalMic, local_mic_configured: serverLocalMic },
+        cameraSource,
+      )
+    ) {
+      void armRef.current(token)
+      return
+    }
     let live = true
     void navigator.permissions
       ?.query({ name: 'microphone' as PermissionName })
@@ -222,7 +252,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
     return () => {
       live = false
     }
-  }, [enabled, token, voiceOptionsReady])
+  }, [enabled, token, voiceOptionsReady, serverLocalMic, cameraSource])
   useEffect(() => {
     const resume = () => {
       if (rt.current.context?.state === 'suspended')
@@ -392,6 +422,9 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
     runtime.playing = false
     runtime.announcement = false
     runtime.locked = false
+    runtime.micSource = 'browser'
+    runtime.backendMicRms = 0
+    runtime.backendMicAt = 0
     runtime.worklet?.disconnect()
     runtime.worklet = null
     runtime.stream?.getTracks().forEach((track) => track.stop())
@@ -416,6 +449,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       setArmed(false)
       setActive(false)
       setBusy(false)
+      setMicSource('browser')
       setLocked(false)
       setTranscript('')
       setMessages([])
@@ -433,56 +467,69 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
     setStatus('Đang kết nối…')
     const runtime = rt.current
     const attempt = ++runtime.sessionEpoch
+    const useBackendMic = shouldUseBackendMic(
+      { client_local: serverLocalMicRef.current, local_mic_configured: serverLocalMicRef.current },
+      cameraSource,
+    )
     runtime.cameraSource = cameraSource
+    runtime.micSource = useBackendMic ? 'local' : 'browser'
+    runtime.backendMicRms = 0
+    runtime.backendMicAt = 0
+    setMicSource(runtime.micSource)
     runtime.cameraWanted = cameraSource === 'device'
     try {
       const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
       runtime.context = context
       void context.resume().catch(() => {})
-      const audio = {
-        channelCount: 1,
-        // One AEC (owner 2026-12-07): Easy Effects' canceller runs first on the raw mic. Chromium's
-        // AEC3 saw the signal after RNNoise and the +12 dB compressor, leaked Trend at guest level
-        // and muted guests who spoke over Trend.
-        echoCancellation: false,
-        // Fusion handles speech filtering. Browser AGC can change the OS input
-        // level and suppression can remove quiet Vietnamese word boundaries.
-        noiseSuppression: false,
-        autoGainControl: false,
+      let stream: MediaStream | null = null
+      let video: HTMLVideoElement | null = null
+      let node: AudioWorkletNode | null = null
+      if (!useBackendMic) {
+        const audio = {
+          channelCount: 1,
+          // One AEC (owner 2026-12-07): Easy Effects' canceller runs first on the raw mic. Chromium's
+          // AEC3 saw the signal after RNNoise and the +12 dB compressor, leaked Trend at guest level
+          // and muted guests who spoke over Trend.
+          echoCancellation: false,
+          // Fusion handles speech filtering. Browser AGC can change the OS input
+          // level and suppression can remove quiet Vietnamese word boundaries.
+          noiseSuppression: false,
+          autoGainControl: false,
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio,
+          video:
+            cameraSource === 'device'
+              ? {
+                  facingMode: { ideal: 'user' },
+                  width: { ideal: 640 },
+                  height: { ideal: 480 },
+                  frameRate: { ideal: 15, max: 20 },
+                }
+              : false,
+        })
+        if (runtime.sessionEpoch !== attempt) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        runtime.stream = stream
+        video = document.createElement('video')
+        video.muted = true
+        video.playsInline = true
+        video.srcObject = stream
+        runtime.video = video
+        if (stream.getVideoTracks().length) await video.play()
+        await context.audioWorklet.addModule('/voice-capture.js')
+        if (runtime.sessionEpoch !== attempt) return
+        node = new AudioWorkletNode(context, 'trend-pcm-capture')
+        runtime.worklet = node
+        const source = context.createMediaStreamSource(stream)
+        runtime.inputMeter = context.createAnalyser()
+        runtime.inputMeter.fftSize = 256
+        source.connect(runtime.inputMeter)
+        source.connect(node)
+        node.connect(context.destination)
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio,
-        video:
-          cameraSource === 'device'
-            ? {
-                facingMode: { ideal: 'user' },
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-                frameRate: { ideal: 15, max: 20 },
-              }
-            : false,
-      })
-      if (runtime.sessionEpoch !== attempt) {
-        stream.getTracks().forEach((t) => t.stop())
-        return
-      }
-      runtime.stream = stream
-      const video = document.createElement('video')
-      video.muted = true
-      video.playsInline = true
-      video.srcObject = stream
-      runtime.video = video
-      if (stream.getVideoTracks().length) await video.play()
-      await context.audioWorklet.addModule('/voice-capture.js')
-      if (runtime.sessionEpoch !== attempt) return
-      const node = new AudioWorkletNode(context, 'trend-pcm-capture')
-      runtime.worklet = node
-      const source = context.createMediaStreamSource(stream)
-      runtime.inputMeter = context.createAnalyser()
-      runtime.inputMeter.fftSize = 256
-      source.connect(runtime.inputMeter)
-      source.connect(node)
-      node.connect(context.destination)
       runtime.outputMeter = context.createAnalyser()
       runtime.outputMeter.fftSize = 256
       runtime.outputMeter.connect(context.destination)
@@ -532,25 +579,28 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
         `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/kiosk`,
       )
       runtime.socket = socket
-      node.port.onmessage = ({
-        data: captured,
-      }: MessageEvent<{ generation: number; data: ArrayBuffer }>) => {
-        if (captured.generation !== runtime.generation) return
-        // AudioWorklet keeps its capture clock when background tab timers slow down.
-        // Pump the camera even while waiting for a guest, before the mic-send guard.
-        captureCamera()
-        const data = captured.data
-        if (
-          !runtime.active ||
-          socket.readyState !== WebSocket.OPEN ||
-          socket.bufferedAmount > 65536
-        )
-          return
-        const packet = new Uint8Array(5 + data.byteLength)
-        packet[0] = 1
-        new DataView(packet.buffer).setUint32(1, runtime.generation, true)
-        packet.set(new Uint8Array(data), 5)
-        socket.send(packet)
+      if (node) {
+        node.port.onmessage = ({
+          data: captured,
+        }: MessageEvent<{ generation: number; data: ArrayBuffer }>) => {
+          if (captured.generation !== runtime.generation) return
+          // AudioWorklet keeps its capture clock when background tab timers slow down.
+          // Pump the camera even while waiting for a guest, before the mic-send guard.
+          captureCamera()
+          const data = captured.data
+          if (
+            runtime.micSource !== 'browser' ||
+            !runtime.active ||
+            socket.readyState !== WebSocket.OPEN ||
+            socket.bufferedAmount > 65536
+          )
+            return
+          const packet = new Uint8Array(5 + data.byteLength)
+          packet[0] = 1
+          new DataView(packet.buffer).setUint32(1, runtime.generation, true)
+          packet.set(new Uint8Array(data), 5)
+          socket.send(packet)
+        }
       }
       socket.onopen = () => {
         if (runtime.socket !== socket || runtime.sessionEpoch !== attempt) return
@@ -564,6 +614,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
             type: 'auth',
             session_token: token,
             camera_source: runtime.cameraSource,
+            mic_source: runtime.micSource,
             voice: selectedVoice || null,
           }),
         )
@@ -598,9 +649,28 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
         if (typeof data !== 'string' || data.length > 1000000) return
         const event = JSON.parse(data) as KioskEvent
         if (event.generation < runtime.generation) return
+        if (event.type === 'mic_level' && typeof event.rms === 'number') {
+          runtime.backendMicRms = event.rms
+          runtime.backendMicAt = performance.now()
+          return
+        }
+        if (event.type === 'microphone') {
+          if (event.source === 'local' || event.source === 'browser') {
+            runtime.micSource = event.source
+            setMicSource(event.source)
+          }
+          if (event.source === 'local' && event.local_available === false) {
+            setStatus(
+              'Không tìm thấy nguồn micro easyeffects_source trên kiosk. Kiểm tra Easy Effects.',
+            )
+          }
+          return
+        }
         if (event.type === 'session' || event.type === 'ended') {
           runtime.player?.stop()
           runtime.generation = event.generation
+          runtime.backendMicRms = 0
+          runtime.backendMicAt = 0
           runtime.worklet?.port.postMessage({ generation: event.generation })
           runtime.player?.resume()
           if (runtime.player instanceof AvatarPlayer) {
@@ -710,7 +780,9 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
         scheduleReconnect(token)
       }
       const cameraLive = () =>
-        stream.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted)
+        Boolean(
+          stream?.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted),
+        )
       const canvas = document.createElement('canvas')
       canvas.width = 640
       canvas.height = 480
@@ -721,6 +793,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
       function captureCamera() {
         const now = performance.now()
         if (
+          !video ||
           socket.readyState !== WebSocket.OPEN ||
           socket.bufferedAmount > 65536 ||
           encoding ||
@@ -759,16 +832,18 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
           0.65,
         )
       }
-      runtime.timer = window.setInterval(captureCamera, 1000 / 15)
-      stream.getAudioTracks().forEach((track) =>
-        track.addEventListener(
-          'ended',
-          () => {
-            if (runtime.sessionEpoch === attempt) shutdown()
-          },
-          { once: true },
-        ),
-      )
+      if (!useBackendMic) {
+        runtime.timer = window.setInterval(captureCamera, 1000 / 15)
+        stream?.getAudioTracks().forEach((track) =>
+          track.addEventListener(
+            'ended',
+            () => {
+              if (runtime.sessionEpoch === attempt) shutdown()
+            },
+            { once: true },
+          ),
+        )
+      }
     } catch (error) {
       shutdown()
       // While the API restarts, an automatic reconnect fails before its socket opens (the audio
@@ -796,6 +871,7 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
   return {
     enabled,
     cameraSource,
+    micSource,
     setCameraSource,
     voices,
     selectedVoice,
@@ -826,16 +902,26 @@ export function useKioskVoice(onEvent: (event: KioskEvent) => void, token = '') 
     state,
     audioLevels: () => {
       const runtime = rt.current
-      const meter = runtime.playing
-        ? ((runtime.player instanceof RtcSpeaker ? runtime.player.meter : null) ??
-          runtime.outputMeter)
-        : runtime.active
-          ? runtime.inputMeter
-          : null
-      if (!meter) return new Array<number>(24).fill(0)
-      const samples = new Uint8Array(meter.fftSize)
-      meter.getByteTimeDomainData(samples)
-      return waveformLevels(samples)
+      if (runtime.playing) {
+        const meter =
+          (runtime.player instanceof RtcSpeaker ? runtime.player.meter : null) ??
+          runtime.outputMeter
+        if (!meter) return new Array<number>(24).fill(0)
+        const samples = new Uint8Array(meter.fftSize)
+        meter.getByteTimeDomainData(samples)
+        return waveformLevels(samples)
+      }
+      if (!runtime.active) return new Array<number>(24).fill(0)
+      if (runtime.inputMeter) {
+        const samples = new Uint8Array(runtime.inputMeter.fftSize)
+        runtime.inputMeter.getByteTimeDomainData(samples)
+        return waveformLevels(samples)
+      }
+      if (runtime.micSource === 'local') {
+        const fresh = performance.now() - runtime.backendMicAt <= 300 ? runtime.backendMicRms : 0
+        return levelWaveform(fresh, 24, performance.now() / 160)
+      }
+      return new Array<number>(24).fill(0)
     },
     arm,
     disarm: () => shutdown(),

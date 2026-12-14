@@ -2,6 +2,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {
   appendTranscript,
   assistantPhase,
+  levelWaveform,
+  shouldUseBackendMic,
   waveformLevels,
   SpeakingIndicator,
 } from './assistantState'
@@ -87,4 +89,27 @@ test('speaking label bridges clause pauses without delaying an explicit interrup
   indicator.update(false)
   vi.advanceTimersByTime(750)
   expect(changed.mock.calls.map((call) => call[0])).toEqual([true, false, true, false])
+})
+
+test('backend local mic is used only on the kiosk server with local camera selected', () => {
+  expect(shouldUseBackendMic({ client_local: true, local_mic_configured: true }, 'local')).toBe(
+    true,
+  )
+  expect(shouldUseBackendMic({ client_local: true, local_mic_configured: true }, 'device')).toBe(
+    false,
+  )
+  expect(shouldUseBackendMic({ client_local: false, local_mic_configured: true }, 'local')).toBe(
+    false,
+  )
+  expect(shouldUseBackendMic({ client_local: true, local_mic_configured: false }, 'local')).toBe(
+    false,
+  )
+  expect(shouldUseBackendMic({}, 'local')).toBe(false)
+})
+
+test('levelWaveform renders silence as flat bars and speech rms as bounded bars', () => {
+  expect(levelWaveform(0)).toEqual(new Array(24).fill(0))
+  const bars = levelWaveform(1800, 24, 1.2)
+  expect(bars).toHaveLength(24)
+  expect(bars.every((v) => v > 0 && v <= 1)).toBe(true)
 })

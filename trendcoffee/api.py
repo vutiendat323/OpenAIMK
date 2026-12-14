@@ -11,6 +11,7 @@ import struct
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+import ipaddress
 from pathlib import Path
 from typing import Literal
 
@@ -94,6 +95,44 @@ class HiddenVoucherUpdate(Input):
     code: str = Field(max_length=VOUCHER_CODE_CHARS)
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    cleaned = host.strip().lower()
+    if cleaned == "localhost":
+        return True
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if "%" in cleaned:
+        cleaned = cleaned.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def _resolve_mic_source(
+    client_host: str | None,
+    *,
+    camera_source: str,
+    requested_mic_source: str | None,
+    local_mic_configured: bool,
+) -> str:
+    """Use the server's PipeWire microphone only for local kiosk sessions; remote browsers use their own."""
+    if not local_mic_configured:
+        return "browser"
+    if not _is_loopback_host(client_host):
+        return "browser"
+    if camera_source != "local":
+        return "browser"
+    if requested_mic_source == "browser":
+        return "browser"
+    return "local"
+
+
 def voice_handoff_status(kiosk_host):
     """How Codex answers reach the voice (TREND_VOICE_HANDOFF) and how they fared; {} unknown."""
     codex = getattr(kiosk_host, "codex", None) if kiosk_host else None
@@ -140,14 +179,21 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
     if kiosk_host is None and os.environ.get("TREND_CODEX_VOICE") == "1":
         from .av_transport import FusionProcess
         from .kiosk import InteractionHost
+        from .local_mic import LocalMicrophone
 
         root = Path(__file__).resolve().parent.parent
         visual_url = "ws://127.0.0.1:9877"
+        local_mic = (
+            None
+            if os.environ.get("TREND_LOCAL_MIC", "").strip().lower() in ("0", "off", "false", "no")
+            else LocalMicrophone()
+        )
         kiosk_host = InteractionHost(
             svc,
             visual_url=visual_url,
             fusion=FusionProcess(root, visual_url),
             timing=session_bounds,
+            local_mic=local_mic,
         )
         from .face_id import profiles_for
 
@@ -241,11 +287,26 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
         return {"session_token": svc.new_session(), "expires_in_days": 30}
 
     @app.get("/api/kiosk/status")
-    def kiosk_status():
+    async def kiosk_status(request: Request):
+        local_mic = getattr(kiosk_host, "local_mic", None) if kiosk_host else None
+        if local_mic is not None and not local_mic.running:
+            with contextlib.suppress(Exception):
+                await local_mic.check()
+        client_local = _is_loopback_host(request.client.host if request.client else None)
         return {
             "enabled": kiosk_host is not None,
             "input": "av_fusion_pcm16",
             "voice": "codex_cli_native",
+            "client_local": client_local,
+            "local_mic_configured": local_mic is not None,
+            "local_mic_source": local_mic.source if local_mic is not None else None,
+            "local_mic_available": bool(local_mic is not None and local_mic.available),
+            "local_mic_error": local_mic.error if local_mic is not None else None,
+            "mic_source": (
+                getattr(kiosk_host, "mic_source", "browser")
+                if kiosk_host and kiosk_host.controller is not None
+                else ("local" if (local_mic is not None and client_local) else "browser")
+            ),
             "session_active": bool(kiosk_host and kiosk_host.active),
             "voice_ready": bool(kiosk_host and kiosk_host.voice_ready),
             "voice_prepared": bool(
@@ -358,10 +419,18 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
             auth = json.loads(message)
             if auth.get("type") != "auth":
                 raise ServiceError("session_required", 401)
+            camera_source = auth.get("camera_source", "local")
+            mic_source = _resolve_mic_source(
+                socket.client.host if socket.client else None,
+                camera_source=camera_source,
+                requested_mic_source=auth.get("mic_source"),
+                local_mic_configured=getattr(kiosk_host, "local_mic", None) is not None,
+            )
             controller = await kiosk_host.attach(
                 auth.get("session_token", ""),
                 send,
-                camera_source=auth.get("camera_source", "local"),
+                camera_source=camera_source,
+                mic_source=mic_source,
                 voice=auth.get("voice"),
                 require_microphone=True,
             )
@@ -380,9 +449,10 @@ def create_app(service=None, staff_token=None, semantic=None, kiosk_host=None):
                     if not raw or len(raw) > 256001:
                         raise ServiceError("invalid_media_packet")
                     if raw[0] == 1 and len(raw) in (1285, 2565):
-                        generation = struct.unpack("<I", raw[1:5])[0]
-                        if generation == kiosk_host.generation and kiosk_host.active:
-                            await kiosk_host.microphone(generation, raw[5:])
+                        if getattr(kiosk_host, "mic_source", "browser") == "browser":
+                            generation = struct.unpack("<I", raw[1:5])[0]
+                            if generation == kiosk_host.generation and kiosk_host.active:
+                                await kiosk_host.microphone(generation, raw[5:])
                     elif raw[0] == 2:
                         await kiosk_host.camera(raw[1:])
                     continue

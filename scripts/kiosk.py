@@ -208,8 +208,14 @@ def local_settings(path):
 def service_environment(environ, settings_path):
     """The services' environment: exported values win over the local settings file."""
     base = {**local_settings(settings_path), **environ}
+    runtime_dir = base.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        candidate = Path(f"/run/user/{os.getuid()}")
+        if candidate.is_dir():
+            runtime_dir = str(candidate)
     return {
         **base,
+        **({"XDG_RUNTIME_DIR": runtime_dir} if runtime_dir else {}),
         "TREND_CODEX_VOICE": "1",
         "TREND_AVATAR_URL": base.get("TREND_AVATAR_URL", "http://127.0.0.1:8010"),
         "TREND_MERCHANT_ENABLED": base.get("TREND_MERCHANT_ENABLED", "1"),

@@ -81,3 +81,21 @@ export function waveformLevels(samples: Uint8Array, count = 24) {
     return Math.min(1, Math.sqrt(power / Math.max(1, end - start)) * 3)
   })
 }
+export function shouldUseBackendMic(
+  status: { client_local?: boolean; local_mic_configured?: boolean },
+  cameraSource: 'local' | 'device',
+) {
+  return (
+    status.client_local === true && status.local_mic_configured === true && cameraSource === 'local'
+  )
+}
+export function levelWaveform(rms: number, count = 24, phase = 0) {
+  if (!Number.isFinite(rms) || rms <= 0) return new Array<number>(count).fill(0)
+  const level = Math.min(1, (rms / 32768) * 12)
+  return Array.from({ length: count }, (_, index) => {
+    const center = (index + 0.5) / count
+    const envelope = Math.sin(center * Math.PI)
+    const ripple = 0.65 + 0.35 * Math.sin(phase + index * 0.7)
+    return Math.min(1, level * envelope * ripple)
+  })
+}
