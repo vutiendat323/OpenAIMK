@@ -28,6 +28,7 @@ CAMPP_EMBED_EVERY_PACKETS = 2  # 0.16 s between CAM++ embeddings (~7 ms CPU each
 MOSSFORMER2_MODEL = ".runtime/models/mossformer2_ss_16k/last_best_checkpoint.pt"
 AV_MOSSFORMER2_MODEL = ".runtime/models/av_mossformer2_tse_16k/last_best_checkpoint.pt"
 VOXLOCK_MODEL = ".runtime/models/voxlock/onnx/v2"
+DPDFNET_MODEL = ".runtime/models/dpdfnet/dpdfnet4.onnx"
 SILERO_VAD_MODEL = ".runtime/models/silero_vad.onnx"
 BSRNN_MODEL = ".runtime/models/bsrnn_spk_emb_100.ts"
 VALID_PCM_BYTES = (1280, 2560)  # 40 ms or 80 ms of 16 kHz mono int16
@@ -41,17 +42,18 @@ logger = logging.getLogger("trendcoffee.av_worker")
 def voice_gate_mode():
     """`TREND_VOICE_GATE`: "fusion" (today's gate, the default), "gate" (the kiosk voice gate),
     "voxlock_thin" (always-on VoxLock v2 causal streaming + thin guards for a nearby guest),
+    "voxlock_native" (VoxLock v2 separation with turn detection entirely in Realtime),
     or "passthrough" (A/B test mode: forwards raw post-EasyEffects PCM directly to native voice
     without gating).
 
     Rollback is setting it back and restarting the API; any other value keeps Fusion and says so.
     """
     value = os.environ.get("TREND_VOICE_GATE", "").strip()
-    if value in ("", "fusion", "gate", "voxlock_thin", "passthrough"):
+    if value in ("", "fusion", "gate", "voxlock_thin", "voxlock_native", "passthrough"):
         return value or "fusion"
     print(
         f"[av_worker] TREND_VOICE_GATE={value[:32]!r} is not one of 'fusion', 'gate', "
-        "'voxlock_thin', 'passthrough'; using fusion",
+        "'voxlock_thin', 'voxlock_native', 'passthrough'; using fusion",
         file=sys.stderr,
         flush=True,
     )
@@ -61,6 +63,11 @@ def voice_gate_mode():
 def vad_enabled():
     """`TREND_GATE_VAD`: Silero v5 ONNX VAD for gate mode (default on; `0`/`off` disables it)."""
     return os.environ.get("TREND_GATE_VAD", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def dpdfnet_enabled():
+    """`TREND_DPDFNET`: DPDFNet4 causal 16 kHz denoiser before VoxLock (default on; `0`/`off` disables)."""
+    return os.environ.get("TREND_DPDFNET", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def tse_choice():
@@ -197,6 +204,7 @@ class Worker:
         self.last_level = 0.0
         self.bridge = None
         self.vad = None  # gate mode: Silero v5 ONNX VAD when loaded (load())
+        self.denoiser = None  # voxlock modes: DPDFNet4 causal 16 kHz CPU denoiser when loaded
         self.av_separator = None  # gate mode: AV-MossFormer2 when it loaded (load())
         self.crops = None  # this guest's face crops (memory only), while AV is loaded
         self.preroll = FusionPreroll()
@@ -228,7 +236,7 @@ class Worker:
                 "forwarding raw PCM directly to native voice without gating"
             )
             return
-        if self.mode == "voxlock_thin":
+        if self.mode in ("voxlock_thin", "voxlock_native"):
             import audio
             import torch
 
@@ -236,9 +244,12 @@ class Worker:
                 raise RuntimeError("audio_import_outside_workspace")
             device = "cuda" if torch.cuda.is_available() else "cpu"
             self.diarizer = self.embedder = self.av_separator = None
-            self.vad = self.load_vad() if vad_enabled() else None
+            self.vad = self.load_vad() if self.mode == "voxlock_thin" and vad_enabled() else None
+            self.denoiser = self.load_dpdfnet()
             self.separator = self.load_voxlock(device)
             if self.separator is None:
+                if self.mode == "voxlock_native":
+                    raise RuntimeError("voxlock_native requires VoxLock v2")
                 from audio.infrastructure.tse.bsrnn import TseSeparator
 
                 checkpoint = str(ROOT / BSRNN_MODEL)
@@ -393,8 +404,7 @@ class Worker:
         return separator
 
     def load_voxlock(self, device):
-        """The gate's VoxLock v2 causal streaming separator, or None after an ERROR line:
-        degrades to MossFormer2 (then BSRNN), never stops voice."""
+        """Load VoxLock v2 or let the selected mode decide how to handle a failure."""
         model_dir = (
             os.environ.get("TREND_VOXLOCK_MODEL", "").strip()
             or (os.environ.get("TREND_TSE_MODEL", "").strip() if tse_choice() == "voxlock" else "")
@@ -410,9 +420,7 @@ class Worker:
             separator = VoxLockSeparator(model_dir, device=device)
         except Exception as error:  # noqa: BLE001 - falls back to MossFormer2 / BSRNN
             logger.error(
-                "gate separator: VoxLock from %s failed to load (%s: %s); falling back to "
-                "MossFormer2. Set TREND_TSE=av_mossformer2 in .runtime/kiosk.env to choose it "
-                "outright.",
+                "gate separator: VoxLock from %s failed to load (%s: %s)",
                 model_dir,
                 type(error).__name__,
                 error,
@@ -426,6 +434,33 @@ class Worker:
                 model_dir,
             )
         return separator
+
+    def load_dpdfnet(self):
+        """Load DPDFNet4 16 kHz causal CPU denoiser, or None on opt-out/missing/failure."""
+        if not dpdfnet_enabled():
+            logger.info("voice denoiser: DPDFNet disabled via TREND_DPDFNET")
+            return None
+        model_path = os.environ.get("TREND_DPDFNET_MODEL", "").strip() or str(ROOT / DPDFNET_MODEL)
+        if not Path(model_path).is_file():
+            logger.warning(
+                "voice denoiser: DPDFNet model not found at %s; continuing without denoiser",
+                model_path,
+            )
+            return None
+        try:
+            from audio.infrastructure.tse.dpdfnet_denoiser import DPDFNetDenoiser
+
+            denoiser = DPDFNetDenoiser(model_path, threads=1)
+        except Exception as error:  # noqa: BLE001 - never stop VoxLock if denoiser fails
+            logger.error(
+                "voice denoiser: DPDFNet from %s failed to load (%s: %s); continuing without denoiser",
+                model_path,
+                type(error).__name__,
+                error,
+            )
+            return None
+        logger.info("voice denoiser: DPDFNet from %s on %s", model_path, denoiser.provider)
+        return denoiser
 
     def load_av_mossformer2(self, device):
         """The gate's AV-MossFormer2 separator, or None after an ERROR line: a missing or corrupt
@@ -508,8 +543,8 @@ class Worker:
         if self.mode == "gate":
             await self.begin_gate(message)
             return
-        if self.mode == "voxlock_thin":
-            await self.begin_voxlock_thin(message)
+        if self.mode in ("voxlock_thin", "voxlock_native"):
+            await self.begin_voxlock(message)
             return
         from audio.application.stream import SpeakerStream
         from audio.domain.evidence import FaceTrackBuffer
@@ -730,8 +765,8 @@ class Worker:
             print(self.media_report(time.time(), "begin"), file=sys.stderr, flush=True)
             raise
 
-    async def begin_voxlock_thin(self, message):
-        """Start one guest's Always-On VoxLock v2 + Thin Gate session."""
+    async def begin_voxlock(self, message):
+        """Start one guest's VoxLock session with local or Realtime turn detection."""
         from audio.domain.evidence import FaceTrackBuffer
         from audio.infrastructure.vision.asd_bridge import VisionAudioBridge
 
@@ -763,12 +798,13 @@ class Worker:
         def on_decision(record):
             if self.generation != generation:
                 return
+            verdict = "ACCEPT" if record.get("accepted") else "REJECT"
             self.offer(
                 {
                     "type": "fusion",
                     "generation": generation,
                     "locked": record.get("owner") is not None,
-                    "verdict": "ACCEPT" if record.get("accepted") else "REJECT",
+                    "verdict": "FORWARD" if self.mode == "voxlock_native" else verdict,
                     "source": record.get("reason"),
                     "tse_ready": bool(record.get("tse_ready")),
                     "diagnostics": {
@@ -785,12 +821,14 @@ class Worker:
 
         self.session = ThinVoxLockSession(
             owner=self.track_id,
+            native_turns=self.mode == "voxlock_native",
             bridge=bridge,
             faces=self.faces,
             separator=self.separator,
             on_pcm=on_pcm,
             on_decision=on_decision,
             vad=self.vad,
+            denoiser=self.denoiser,
             log_dir=GATE_LOG_DIR,
             monitor=TargetAudioMonitor(),
             tse_pool=self.tse_pool,
@@ -810,7 +848,7 @@ class Worker:
         """The conditions that keep the voice session from starting (empty when ready)."""
         if self.mode == "passthrough":
             return [] if self.generation is not None else ["no_session"]
-        if self.mode in ("gate", "voxlock_thin"):
+        if self.mode in ("gate", "voxlock_thin", "voxlock_native"):
             return self.session.media_missing(now) if self.session else ["no_session"]
         missing = []
         if not self.stream:

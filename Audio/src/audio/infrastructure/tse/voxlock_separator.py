@@ -153,6 +153,11 @@ def _rms(audio: np.ndarray) -> float:
     )
 
 
+def _rms_dbfs(audio: np.ndarray) -> float:
+    level = _rms(audio)
+    return max(-96.0, 20.0 * float(np.log10(max(level, 1e-12))))
+
+
 def _enrolment_key(sample: np.ndarray) -> bytes:
     return np.clip(np.round(sample * 32768.0), -32768, 32767).astype(np.int16).tobytes()
 
@@ -373,6 +378,57 @@ class VoxLockSeparator:
         if len(out) != n or not np.isfinite(out).all():
             raise ValueError("non-finite or mis-sized VoxLock fallback output")
         return out
+
+    def rescue_stream(
+        self,
+        stretch: np.ndarray,
+        lookahead: np.ndarray,
+        enroll: np.ndarray,
+        *,
+        current_out: np.ndarray,
+        min_gain_db: float = 8.0,
+        max_loss_db: float = 10.0,
+        min_out_dbfs: float = -26.0,
+    ) -> tuple[np.ndarray, bool]:
+        """Try recovering trapped owner speech from a fresh cloned ``_warm_state``.
+
+        Probes a clean enrolled stream without altering internal LSTM tensors,
+        and atomically commits it as ``_active`` ONLY when fresh VoxLock itself
+        recovers strong owner speech. Otherwise rolls back completely.
+        """
+        arr = np.asarray(stretch, dtype=np.float32).reshape(-1)
+        cur = np.asarray(current_out, dtype=np.float32).reshape(-1)
+        la = np.asarray(lookahead, dtype=np.float32).reshape(-1)
+        n = len(arr)
+        if n == 0 or len(cur) != n or len(la) < OLA_LAG or n < OLA_LAG or n % HOP != 0:
+            return cur, False
+        self.prepare_enrolment(enroll)
+        if self._warm_state is None:
+            return cur, False
+
+        candidate = self._warm_state.clone()
+        seg = np.concatenate([arr, la[:OLA_LAG]])
+        y = candidate.push(self._chunk, seg)
+        out = y[OLA_LAG : OLA_LAG + n]
+        if (
+            len(out) != n
+            or not np.isfinite(y).all()
+            or not np.isfinite(candidate.ola).all()
+        ):
+            return cur, False
+
+        in_db = _rms_dbfs(arr)
+        cur_db = _rms_dbfs(cur)
+        fresh_db = _rms_dbfs(out)
+        if (
+            fresh_db >= cur_db + min_gain_db
+            and fresh_db >= in_db - max_loss_db
+            and fresh_db >= min_out_dbfs
+        ):
+            self._active = candidate
+            self._pushed_ahead = OLA_LAG
+            return out, True
+        return cur, False
 
     def separate(self, mix: np.ndarray, enroll: np.ndarray) -> np.ndarray:
         """Non-streaming entry point (used by warm-up and generic callers)."""

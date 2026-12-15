@@ -57,6 +57,14 @@ HISTORY_S = 2.0
 NEAR_FACE_M = 0.8
 MOUTH_ACTIVE = 0.50
 ASD_LIPS = 0.50
+# Audio-visual selective rescue for VoxLock LSTM suppression traps on onset/barge-in:
+# probes a cloned _warm_state when Light-ASD confirms solo owner speech while
+# continuous VoxLock is crushing loud input; commits only if fresh VoxLock recovers speech.
+RESCUE_MIN_ASD = 0.70
+RESCUE_MIN_IN_DBFS = -28.0
+RESCUE_MAX_OUT_DBFS = -28.0
+RESCUE_SUPPRESS_DB = 14.0
+RESCUE_COOLDOWN_S = 0.48
 
 
 @dataclass
@@ -71,6 +79,8 @@ class _Staged:
     guest_asd: float | None = None
     guest_visible: bool = False
     others_talking: bool = False
+    raw_rms: float | None = None
+    denoise_ms: float | None = None
 
 
 class ThinVoxLockSession:
@@ -86,6 +96,7 @@ class ThinVoxLockSession:
         on_decision: Callable[[dict], None],
         *,
         vad: Any = None,
+        denoiser: Any = None,
         native_turns: bool = False,
         log_dir: Path | None = None,
         monitor: TargetAudioMonitor | None = None,
@@ -97,6 +108,7 @@ class ThinVoxLockSession:
         self.bridge = bridge
         self.faces = faces
         self.separator = separator
+        self.denoiser = denoiser
         self.native_turns = native_turns
         self.vad = None if native_turns else vad
         self._base_vad_hangover = getattr(self.vad, "hangover_packets", None)
@@ -128,6 +140,9 @@ class ThinVoxLockSession:
         self._tse_ms: list[float] = []
         self._tse_ok = 0
         self._tse_total = 0
+        self._tse_rescues = 0
+        self._last_rescue_t = -math.inf
+        self._denoise_ms: list[float] = []
         self._tasks: set[asyncio.Task] = set()
         self._runner: asyncio.Task | None = None
         self._log = None
@@ -181,6 +196,8 @@ class ThinVoxLockSession:
     async def start(self) -> None:
         if self.vad is not None and hasattr(self.vad, "reset"):
             self.vad.reset()
+        if self.denoiser is not None and hasattr(self.denoiser, "reset"):
+            self.denoiser.reset()
         self._open_log()
         await self.bridge.start()
         self.bridge.pin(self.owner)
@@ -217,14 +234,25 @@ class ThinVoxLockSession:
             self._tse_pool.shutdown(wait=False, cancel_futures=True)
             if hasattr(self.separator, "clear_session"):
                 self.separator.clear_session()
-        elif hasattr(self.separator, "clear_session"):
-            with contextlib.suppress(RuntimeError):
-                self._tse_pool.submit(self.separator.clear_session)
+            if self.denoiser is not None and hasattr(self.denoiser, "reset"):
+                self.denoiser.reset()
+        else:
+            if hasattr(self.separator, "clear_session"):
+                with contextlib.suppress(RuntimeError):
+                    self._tse_pool.submit(self.separator.clear_session)
+            if self.denoiser is not None and hasattr(self.denoiser, "reset"):
+                with contextlib.suppress(RuntimeError):
+                    self._tse_pool.submit(self.denoiser.reset)
         p50 = round(statistics.median(self._tse_ms), 1) if self._tse_ms else 0.0
+        denoise_info = (
+            f"; denoise p50 {round(statistics.median(self._denoise_ms), 1)} ms"
+            if self._denoise_ms
+            else ""
+        )
         print(
             f"[voxlock_{'native' if self.native_turns else 'thin'}] "
-            f"calls {self._tse_total} (ok {self._tse_ok}, p50 {p50} ms); "
-            f"enrolled {self.enrolled_s:.2f} s",
+            f"calls {self._tse_total} (ok {self._tse_ok}, rescues {self._tse_rescues}, "
+            f"p50 {p50} ms){denoise_info}; enrolled {self.enrolled_s:.2f} s",
             file=sys.stderr,
             flush=True,
         )
@@ -246,10 +274,47 @@ class ThinVoxLockSession:
             pcm, span, arrival, playing = await self._inbox.get()
             await self._step(pcm, span, arrival, playing)
 
+    async def _denoise(self, pcm: bytes) -> tuple[bytes, float | None]:
+        if self.denoiser is None:
+            return pcm, None
+        started = time.monotonic()
+        try:
+            future = asyncio.get_running_loop().run_in_executor(
+                self._tse_pool, self.denoiser.denoise_pcm16, pcm
+            )
+            cleaned = await asyncio.wait_for(future, TSE_TIMEOUT_S)
+            if not isinstance(cleaned, (bytes, bytearray)) or len(cleaned) != len(pcm):
+                raise ValueError("mis-sized denoiser output")
+            elapsed = round((time.monotonic() - started) * 1000, 2)
+            self._denoise_ms.append(elapsed)
+            return bytes(cleaned), elapsed
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - fall back to raw packet, never stop audio
+            logger.warning(
+                "DPDFNet denoise failed (%s: %s); falling back to raw packet",
+                type(error).__name__,
+                error,
+            )
+            return pcm, None
+
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
+        raw_rms = _rms_dbfs(pcm)
+        pcm, denoise_ms = await self._denoise(pcm)
         rms = _rms_dbfs(pcm)
         if self.native_turns:
-            await self._step_native(_Staged(pcm, span, span.start, arrival, playing, rms))
+            await self._step_native(
+                _Staged(
+                    pcm,
+                    span,
+                    span.start,
+                    arrival,
+                    playing,
+                    rms,
+                    raw_rms=raw_rms,
+                    denoise_ms=denoise_ms,
+                )
+            )
             return
         if self.vad is not None:
             vad_speech = bool(self.vad.packet(pcm))
@@ -356,6 +421,8 @@ class ThinVoxLockSession:
                 playing=playing,
                 tse_kind=None,
                 tse_ms=None,
+                raw_rms=raw_rms,
+                denoise_ms=denoise_ms,
             )
             return
 
@@ -370,6 +437,8 @@ class ThinVoxLockSession:
             guest_asd=guest_asd,
             guest_visible=guest_visible,
             others_talking=others_talking,
+            raw_rms=raw_rms,
+            denoise_ms=denoise_ms,
         )
         if self._staged is not None:
             await self._process_staged(lookahead=current)
@@ -391,6 +460,25 @@ class ThinVoxLockSession:
                 )
             except Exception:  # noqa: BLE001 - telemetry must not interrupt audio
                 logger.debug("VoxLock face telemetry unavailable", exc_info=True)
+            if not fallback:
+                (
+                    out,
+                    out_rms,
+                    rescued,
+                    extra_ms,
+                    guest_asd,
+                    others_talking,
+                ) = await self._maybe_rescue(
+                    packet,
+                    current,
+                    out,
+                    out_rms,
+                    guest_asd=guest_asd,
+                    others_talking=others_talking,
+                )
+                if rescued:
+                    reason = "voxlock_rescue"
+                    elapsed = round(elapsed + extra_ms, 2)
         else:
             packet = current
             out, elapsed, reason = packet.pcm, None, "native_pre_enrol"
@@ -410,9 +498,11 @@ class ThinVoxLockSession:
             guest_visible=guest_visible,
             others_talking=others_talking,
             playing=packet.playing,
-            tse_kind="voxlock" if reason == "voxlock_stream" else None,
+            tse_kind="voxlock" if reason in ("voxlock_stream", "voxlock_rescue") else None,
             tse_ms=elapsed,
             enrol_candidate=packet if reason == "native_pre_enrol" else None,
+            raw_rms=packet.raw_rms,
+            denoise_ms=packet.denoise_ms,
         )
 
     def _collect_native_enrolment(self, packet: _Staged, record: dict) -> None:
@@ -545,11 +635,95 @@ class ThinVoxLockSession:
         out_rms = staged.rms if fallback else _rms_dbfs(out_pcm)
         return out_pcm, out_rms, fallback, tse_ms
 
+    async def _maybe_rescue(
+        self,
+        staged: _Staged,
+        lookahead: _Staged,
+        out_pcm: bytes,
+        out_rms: float,
+        *,
+        guest_asd: float | None = None,
+        others_talking: bool | None = None,
+    ) -> tuple[bytes, float, bool, float, float | None, bool | None]:
+        """Unstick VoxLock's causal LSTM when visual ASD proves solo owner speech is crushed."""
+        if (
+            self.owner is None
+            or not hasattr(self.separator, "rescue_stream")
+            or staged.rms < RESCUE_MIN_IN_DBFS
+            or out_rms > RESCUE_MAX_OUT_DBFS
+            or out_rms > staged.rms - RESCUE_SUPPRESS_DB
+            or (staged.t - self._last_rescue_t) < RESCUE_COOLDOWN_S
+        ):
+            return out_pcm, out_rms, False, 0.0, guest_asd, others_talking
+
+        if guest_asd is None or others_talking is None:
+            sig_asd, _, _, sig_others = self._face_signals(self.owner, staged.span)
+            if guest_asd is None:
+                guest_asd = sig_asd
+            if others_talking is None:
+                others_talking = sig_others
+        if guest_asd is None:
+            guest_asd = self._refresh_asd(staged, lookahead)
+        if guest_asd is None or guest_asd < RESCUE_MIN_ASD or others_talking:
+            return out_pcm, out_rms, False, 0.0, guest_asd, others_talking
+
+        import numpy as np
+
+        arr = np.frombuffer(staged.pcm, dtype="<i2").astype(np.float32) / 32768.0
+        la = np.frombuffer(lookahead.pcm, dtype="<i2").astype(np.float32) / 32768.0
+        cur = np.frombuffer(out_pcm, dtype="<i2").astype(np.float32) / 32768.0
+        started = time.monotonic()
+
+        def call() -> Any:
+            return self.separator.rescue_stream(arr, la, self._enroll_audio, current_out=cur)
+
+        try:
+            future = asyncio.get_running_loop().run_in_executor(self._tse_pool, call)
+            rescued_arr, committed = await asyncio.wait_for(future, TSE_TIMEOUT_S)
+            extra_ms = round((time.monotonic() - started) * 1000, 2)
+            if not committed:
+                return out_pcm, out_rms, False, extra_ms, guest_asd, others_talking
+            part = np.asarray(rescued_arr, dtype=np.float32).reshape(-1)
+            if len(part) != len(arr) or not np.isfinite(part).all():
+                return out_pcm, out_rms, False, extra_ms, guest_asd, others_talking
+            rescued_pcm = np.clip(np.round(part * 32768.0), -32768, 32767).astype("<i2").tobytes()
+            rescued_rms = _rms_dbfs(rescued_pcm)
+            self._contiguous = True
+            self._tse_rescues += 1
+            self._last_rescue_t = staged.t
+            logger.info(
+                "VoxLock rescue at t=%.3f (asd=%.2f in=%.1f out=%.1f->%.1f dBFS, +%.1f ms)",
+                staged.t,
+                guest_asd,
+                staged.rms,
+                out_rms,
+                rescued_rms,
+                extra_ms,
+            )
+            return rescued_pcm, rescued_rms, True, extra_ms, guest_asd, others_talking
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - never break audio stream on rescue error
+            logger.warning("VoxLock rescue failed (%s: %s)", type(error).__name__, error)
+            return out_pcm, out_rms, False, 0.0, guest_asd, others_talking
+
     async def _process_staged(self, *, lookahead: _Staged) -> None:
         staged = self._staged
         assert staged is not None
         out_pcm, out_rms, fallback, tse_ms = await self._separate(staged, lookahead)
         eff_asd = self._refresh_asd(staged, lookahead)
+        rescued = False
+        if not fallback:
+            out_pcm, out_rms, rescued, extra_ms, eff_asd, _ = await self._maybe_rescue(
+                staged,
+                lookahead,
+                out_pcm,
+                out_rms,
+                guest_asd=eff_asd,
+                others_talking=staged.others_talking,
+            )
+            if rescued:
+                tse_ms = round(tse_ms + extra_ms, 2)
         if (
             staged.playing
             and out_rms >= BARGE_OUT_DBFS
@@ -559,7 +733,10 @@ class ThinVoxLockSession:
             accepted, reason = True, "kept_barge_in"
         elif out_rms >= ACTIVE_OUT_DBFS:
             accepted = True
-            reason = "voxlock_fallback" if fallback else "voxlock_stream"
+            if rescued:
+                reason = "voxlock_rescue"
+            else:
+                reason = "voxlock_fallback" if fallback else "voxlock_stream"
         else:
             accepted, reason = False, "thin_idle"
 
@@ -585,6 +762,8 @@ class ThinVoxLockSession:
             playing=staged.playing,
             tse_kind=None if fallback else "voxlock",
             tse_ms=tse_ms,
+            raw_rms=staged.raw_rms,
+            denoise_ms=staged.denoise_ms,
         )
 
     # Enrolment ---------------------------------------------------------------------------------
@@ -791,6 +970,8 @@ class ThinVoxLockSession:
         tse_kind: str | None,
         tse_ms: float | None,
         enrol_candidate: _Staged | None = None,
+        raw_rms: float | None = None,
+        denoise_ms: float | None = None,
     ) -> None:
         await self.on_pcm(pcm, accepted, reason)
         try:
@@ -817,6 +998,9 @@ class ThinVoxLockSession:
             "enrolled_s": round(self.enrolled_s, 2),
             "delay_ms": round((time.monotonic() - arrival) * 1000, 1),
         }
+        if denoise_ms is not None:
+            record["raw_rms_dbfs"] = raw_rms
+            record["denoise_ms"] = denoise_ms
         if enrol_candidate is None:
             self._write_log(record)
         try:

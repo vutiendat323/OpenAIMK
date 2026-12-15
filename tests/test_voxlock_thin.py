@@ -723,7 +723,7 @@ asyncio.run(main())
     assert result == [48000, 48000]
 
 
-def test_av_worker_voxlock_thin_mode_loads_only_silero_and_voxlock(monkeypatch):
+def test_av_worker_voxlock_modes_load_only_the_selected_models(monkeypatch):
     stdout = sys.stdout
     try:
         worker_module = importlib.import_module("trendcoffee.av_worker")
@@ -773,6 +773,17 @@ def test_av_worker_voxlock_thin_mode_loads_only_silero_and_voxlock(monkeypatch):
     assert worker.vad.name == "silero"
     assert warmed == [(worker.separator,)]
 
+    built.clear()
+    warmed.clear()
+    monkeypatch.setenv("TREND_VOICE_GATE", "voxlock_native")
+    monkeypatch.setenv("TREND_GATE_VAD", "1")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.mode == "voxlock_native"
+    assert worker.vad is None
+    assert built == ["voxlock"]
+    assert warmed == [(worker.separator,)]
+
 
 def test_voxlock_both_modes_stream_once_per_packet_across_silence_and_asd_changes():
     result = _run("""
@@ -815,3 +826,144 @@ async def main():
 asyncio.run(main())
 """)
     assert result == [160, 160]
+
+
+def test_voxlock_native_denoiser_lifecycle_telemetry_and_fallback():
+    result = _run("""
+class FakeDenoiser:
+    def __init__(self, *, fail_on=None):
+        self.resets = 0
+        self.calls = 0
+        self.fail_on = fail_on
+
+    def reset(self):
+        self.resets += 1
+
+    def denoise_pcm16(self, pcm):
+        self.calls += 1
+        if self.fail_on == self.calls:
+            raise RuntimeError("boom")
+        # Clean noisy packet (400 -> 0) while preserving loud speech (4000 -> 3800)
+        arr = np.frombuffer(pcm, dtype='<i2')
+        val = int(arr[0])
+        out_val = 0 if abs(val) <= 500 else int(val * 0.95)
+        return packet40(out_val)
+
+async def main():
+    sent, records, bridge_seen = [], [], []
+    class SpyBridge(Bridge):
+        def offer(self, audio, rate, channels):
+            bridge_seen.append(audio)
+            return super().offer(audio, rate, channels)
+
+    bridge = SpyBridge()
+    faces = Faces(asd=0.95)
+    sep = FakeVoxLock(out_amp=0.1)
+    den = FakeDenoiser(fail_on=3)
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        7, bridge, faces, sep, on_pcm, records.append,
+        native_turns=True, denoiser=den, packet_bytes=1280,
+    )
+    await session.start()
+    assert den.resets == 1
+    try:
+        # Packet 1: quiet room noise (400 -> denoised to 0), raw stays on bridge.offer
+        p_noise = packet40(400)
+        p_speech = packet40(4000)
+        session.push_audio(p_noise)
+        session.push_audio(p_speech)
+        session.push_audio(p_speech)  # call #3 fails -> falls back to raw p_speech
+        for _ in range(50):
+            if len(sent) >= 3:
+                break
+            await asyncio.sleep(0.01)
+        assert len(sent) == 3
+        # Bridge always receives raw post-EasyEffects audio
+        assert bridge_seen == [p_noise, p_speech, p_speech]
+        # Packet 1 denoised to silence, packet 2 denoised to 3800, packet 3 fell back to raw 4000
+        assert sent[0][0] == packet40(0)
+        assert sent[1][0] == packet40(3800)
+        assert sent[2][0] == p_speech
+        assert records[0]['raw_rms_dbfs'] > -45.0
+        assert records[0]['rms_dbfs'] == -96.0
+        assert records[0]['denoise_ms'] is not None
+        assert 'denoise_ms' not in records[2]
+        return {'resets_before_close': den.resets, 'calls': den.calls}
+    finally:
+        await session.close()
+        assert den.resets == 2
+
+report(asyncio.run(main()))
+""")
+    assert result == {"resets_before_close": 1, "calls": 3}
+
+
+def test_voxlock_selective_rescue_guards_echo_bystander_rollback_and_commits():
+    result = _run("""
+class RescueVoxLock(FakeVoxLock):
+    def __init__(self, *, out_amp=0.001, commit=True):
+        super().__init__(out_amp=out_amp)
+        self.rescue_calls = []
+        self.commit = commit
+
+    def rescue_stream(self, stretch, lookahead, enroll, *, current_out):
+        self.rescue_calls.append(len(stretch))
+        if not self.commit:
+            return current_out, False
+        return np.full(len(stretch), 0.25, dtype=np.float32), True
+
+async def run_case(native, *, asd, other_asd, commit):
+    sent, records = [], []
+    faces = Faces(asd=asd, other_asd=other_asd)
+    sep = RescueVoxLock(out_amp=0.001, commit=commit)
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        7, Bridge(), faces, sep, on_pcm, records.append,
+        native_turns=native, packet_bytes=1280,
+    )
+    session._voxlock_ready = session._enrol_complete = True
+    session._enroll_audio = np.zeros(48000, dtype=np.float32)
+    try:
+        loud = packet40(6000)  # ~-14.7 dBFS
+        for _ in range(5):
+            span = session.bridge.offer(loud, 16000, 1)
+            await session._step(loud, span, 0.0, False)
+        return {
+            'rescue_calls': len(sep.rescue_calls),
+            'reasons': [s[2] for s in sent],
+            'max_out': max(r['out_rms_dbfs'] for r in records) if records else -96.0,
+        }
+    finally:
+        await session.close()
+
+async def main():
+    echo = await run_case(True, asd=0.15, other_asd=None, commit=True)
+    bystander = await run_case(True, asd=0.95, other_asd=0.85, commit=True)
+    rollback = await run_case(True, asd=0.95, other_asd=None, commit=False)
+    native_ok = await run_case(True, asd=0.95, other_asd=None, commit=True)
+    thin_ok = await run_case(False, asd=0.95, other_asd=None, commit=True)
+    report({
+        'echo': echo,
+        'bystander': bystander,
+        'rollback': rollback,
+        'native_ok': native_ok,
+        'thin_ok': thin_ok,
+    })
+
+asyncio.run(main())
+""")
+    assert result["echo"]["rescue_calls"] == 0
+    assert result["bystander"]["rescue_calls"] == 0
+    assert result["rollback"]["rescue_calls"] >= 1
+    assert all(r == "voxlock_stream" for r in result["rollback"]["reasons"])
+    # Cooldown (0.48 s > 4*0.04 s = 0.16 s) limits rescue to 1 call across the 4 processed packets
+    assert result["native_ok"]["rescue_calls"] == 1
+    assert result["native_ok"]["reasons"][0] == "voxlock_rescue"
+    assert result["native_ok"]["max_out"] > -15.0
+    assert result["thin_ok"]["rescue_calls"] == 1
+    assert result["thin_ok"]["reasons"][0] == "voxlock_rescue"

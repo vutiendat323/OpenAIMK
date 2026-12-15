@@ -632,3 +632,83 @@ def test_voxlock_choices_load_voxlock_and_fallback_to_mossformer2(monkeypatch):
     assert worker.separator.name == "mossformer2"
     assert worker.av_separator is not None and worker.av_separator.name == "av_mossformer2"
     assert warmed == [(worker.separator, worker.av_separator)]
+
+
+def test_voxlock_modes_load_dpdfnet_respect_toggle_and_degrade_gracefully(monkeypatch, tmp_path):
+    worker_module = _worker_module()
+    fake_model = tmp_path / "dpdfnet4.onnx"
+    fake_model.write_bytes(b"fake-onnx")
+
+    def setup_voxlock(*, dpdf_error=None):
+        built = []
+
+        def make_vox(*args, **kwargs):
+            built.append("voxlock")
+            return SimpleNamespace(name="voxlock", args=args, kwargs=kwargs)
+
+        def make_dpdf(*args, **kwargs):
+            if dpdf_error is not None:
+                raise dpdf_error
+            built.append("dpdfnet")
+            return SimpleNamespace(
+                name="dpdfnet", provider="CPUExecutionProvider", args=args, kwargs=kwargs
+            )
+
+        audio = ModuleType("audio")
+        audio.__file__ = str(worker_module.ROOT / "Audio/src/audio/__init__.py")
+        fakes = {
+            "audio": audio,
+            "torch": SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)),
+            "audio.infrastructure": ModuleType("audio.infrastructure"),
+            "audio.infrastructure.tse": ModuleType("audio.infrastructure.tse"),
+            "audio.infrastructure.tse.voxlock_separator": SimpleNamespace(
+                VoxLockSeparator=make_vox
+            ),
+            "audio.infrastructure.tse.dpdfnet_denoiser": SimpleNamespace(DPDFNetDenoiser=make_dpdf),
+        }
+        for name, mod in fakes.items():
+            monkeypatch.setitem(sys.modules, name, mod)
+        from trendcoffee import gate_session
+
+        monkeypatch.setattr(gate_session, "tse_executor", lambda *seps: "pool")
+        monkeypatch.setattr(worker_module, "check_manifest", lambda checkpoint: True)
+        return built
+
+    # 1. Enabled with existing model file -> loads DPDFNetDenoiser alongside VoxLock
+    built = setup_voxlock()
+    monkeypatch.setenv("TREND_VOICE_GATE", "voxlock_native")
+    monkeypatch.setenv("TREND_DPDFNET", "1")
+    monkeypatch.setenv("TREND_DPDFNET_MODEL", str(fake_model))
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.separator.name == "voxlock"
+    assert worker.denoiser is not None and worker.denoiser.name == "dpdfnet"
+    assert worker.denoiser.args == (str(fake_model),)
+    assert worker.denoiser.kwargs == {"threads": 1}
+    assert built == ["dpdfnet", "voxlock"]
+
+    # 2. Disabled via TREND_DPDFNET=0 -> denoiser is None, VoxLock still loads
+    built = setup_voxlock()
+    monkeypatch.setenv("TREND_DPDFNET", "0")
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.denoiser is None
+    assert worker.separator.name == "voxlock"
+    assert built == ["voxlock"]
+
+    # 3. Missing model file -> degrades gracefully to None
+    built = setup_voxlock()
+    monkeypatch.setenv("TREND_DPDFNET", "1")
+    monkeypatch.setenv("TREND_DPDFNET_MODEL", str(tmp_path / "missing.onnx"))
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.denoiser is None
+    assert worker.separator.name == "voxlock"
+
+    # 4. Corrupt/failing ONNX load -> degrades gracefully to None without stopping VoxLock
+    built = setup_voxlock(dpdf_error=RuntimeError("corrupt onnx"))
+    monkeypatch.setenv("TREND_DPDFNET_MODEL", str(fake_model))
+    worker = worker_module.Worker()
+    worker.load()
+    assert worker.denoiser is None
+    assert worker.separator.name == "voxlock"
