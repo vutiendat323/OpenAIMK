@@ -668,14 +668,20 @@ def test_voxlock_modes_load_dpdfnet_respect_toggle_and_degrade_gracefully(monkey
         }
         for name, mod in fakes.items():
             monkeypatch.setitem(sys.modules, name, mod)
-        from trendcoffee import gate_session
+        from trendcoffee import gate_session, voxlock_thin
 
+        denoise_pools = []
         monkeypatch.setattr(gate_session, "tse_executor", lambda *seps: "pool")
+        monkeypatch.setattr(
+            voxlock_thin,
+            "denoise_executor",
+            lambda den: denoise_pools.append(den) or "denoise-pool",
+        )
         monkeypatch.setattr(worker_module, "check_manifest", lambda checkpoint: True)
-        return built
+        return built, denoise_pools
 
     # 1. Enabled with existing model file -> loads DPDFNetDenoiser alongside VoxLock
-    built = setup_voxlock()
+    built, denoise_pools = setup_voxlock()
     monkeypatch.setenv("TREND_VOICE_GATE", "voxlock_native")
     monkeypatch.setenv("TREND_DPDFNET", "1")
     monkeypatch.setenv("TREND_DPDFNET_MODEL", str(fake_model))
@@ -685,30 +691,38 @@ def test_voxlock_modes_load_dpdfnet_respect_toggle_and_degrade_gracefully(monkey
     assert worker.denoiser is not None and worker.denoiser.name == "dpdfnet"
     assert worker.denoiser.args == (str(fake_model),)
     assert worker.denoiser.kwargs == {"threads": 1}
+    assert worker.denoise_pool == "denoise-pool"
+    assert denoise_pools == [worker.denoiser]
     assert built == ["dpdfnet", "voxlock"]
 
     # 2. Disabled via TREND_DPDFNET=0 -> denoiser is None, VoxLock still loads
-    built = setup_voxlock()
+    built, denoise_pools = setup_voxlock()
     monkeypatch.setenv("TREND_DPDFNET", "0")
     worker = worker_module.Worker()
     worker.load()
     assert worker.denoiser is None
+    assert worker.denoise_pool is None
+    assert denoise_pools == []
     assert worker.separator.name == "voxlock"
     assert built == ["voxlock"]
 
     # 3. Missing model file -> degrades gracefully to None
-    built = setup_voxlock()
+    built, denoise_pools = setup_voxlock()
     monkeypatch.setenv("TREND_DPDFNET", "1")
     monkeypatch.setenv("TREND_DPDFNET_MODEL", str(tmp_path / "missing.onnx"))
     worker = worker_module.Worker()
     worker.load()
     assert worker.denoiser is None
+    assert worker.denoise_pool is None
+    assert denoise_pools == []
     assert worker.separator.name == "voxlock"
 
     # 4. Corrupt/failing ONNX load -> degrades gracefully to None without stopping VoxLock
-    built = setup_voxlock(dpdf_error=RuntimeError("corrupt onnx"))
+    built, denoise_pools = setup_voxlock(dpdf_error=RuntimeError("corrupt onnx"))
     monkeypatch.setenv("TREND_DPDFNET_MODEL", str(fake_model))
     worker = worker_module.Worker()
     worker.load()
     assert worker.denoiser is None
+    assert worker.denoise_pool is None
+    assert denoise_pools == []
     assert worker.separator.name == "voxlock"

@@ -65,6 +65,29 @@ RESCUE_MIN_IN_DBFS = -28.0
 RESCUE_MAX_OUT_DBFS = -28.0
 RESCUE_SUPPRESS_DB = 14.0
 RESCUE_COOLDOWN_S = 0.48
+DENOISE_QUEUE_MAX = 4  # bounded 2-stage buffer (4 * 40 ms = 160 ms) between CPU & GPU lanes
+DENOISE_WARMUP_BYTES = 1280  # 40 ms = 640 samples (4 * 160-sample STFT hops)
+
+
+def denoise_executor(denoiser: Any) -> ThreadPoolExecutor:
+    """One dedicated CPU thread for a stateful denoiser, warmed on itself and shared across guests."""
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-denoise")
+    started = time.monotonic()
+
+    def warm() -> None:
+        if hasattr(denoiser, "denoise_pcm16"):
+            denoiser.denoise_pcm16(bytes(DENOISE_WARMUP_BYTES))
+        if hasattr(denoiser, "reset"):
+            denoiser.reset()
+
+    pool.submit(warm).result()
+    print(
+        f"[voxlock_thin] Denoiser thread warmed in {(time.monotonic() - started) * 1000:.0f} ms "
+        f"({type(denoiser).__name__})",
+        file=sys.stderr,
+        flush=True,
+    )
+    return pool
 
 
 @dataclass
@@ -101,6 +124,7 @@ class ThinVoxLockSession:
         log_dir: Path | None = None,
         monitor: TargetAudioMonitor | None = None,
         tse_pool: ThreadPoolExecutor | None = None,
+        denoise_pool: ThreadPoolExecutor | None = None,
         stay_m: float | None = None,
         packet_bytes: int = PACKET_BYTES,
     ) -> None:
@@ -120,12 +144,23 @@ class ThinVoxLockSession:
         self._tse_pool = tse_pool or ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="thin-tse"
         )
+        if denoiser is not None:
+            self._owns_denoise_pool = denoise_pool is None
+            self._denoise_pool: ThreadPoolExecutor | None = denoise_pool or ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="thin-denoise"
+            )
+        else:
+            self._owns_denoise_pool = False
+            self._denoise_pool = None
         self.gate = SimpleNamespace(voiceprint_ready=False, tse_ready=False, owner=owner)
         if not native_turns:
             self._fader = EdgeFader()
         self._enrol_candidates: deque[tuple[_Staged, dict]] = deque()
         self._enrol_counts: Counter[str] = Counter()
         self._inbox: asyncio.Queue[tuple[bytes, Any, float, bool]] = asyncio.Queue()
+        self._denoised_q: asyncio.Queue[tuple[bytes, Any, float, bool, float, float | None]] = (
+            asyncio.Queue(maxsize=DENOISE_QUEUE_MAX)
+        )
         self._playing = False
         self._seen_packet = False
         self._last_t = -math.inf
@@ -144,6 +179,7 @@ class ThinVoxLockSession:
         self._last_rescue_t = -math.inf
         self._denoise_ms: list[float] = []
         self._tasks: set[asyncio.Task] = set()
+        self._denoise_runner: asyncio.Task | None = None
         self._runner: asyncio.Task | None = None
         self._log = None
         self.console = GateConsole(self, monitor)
@@ -189,7 +225,10 @@ class ThinVoxLockSession:
             missing.append("faces_stale")
         elif self.faces.anchor(now, NEAR_FACE_M) is None:
             missing.append("no_live_face_within_0.8m")
-        if self._runner is None or self._runner.done():
+        runners = (
+            (self._runner, self._denoise_runner) if self.denoiser is not None else (self._runner,)
+        )
+        if any(task is None or task.done() for task in runners):
             missing.append("gate_tasks_stopped")
         return missing
 
@@ -197,10 +236,15 @@ class ThinVoxLockSession:
         if self.vad is not None and hasattr(self.vad, "reset"):
             self.vad.reset()
         if self.denoiser is not None and hasattr(self.denoiser, "reset"):
-            self.denoiser.reset()
+            assert self._denoise_pool is not None
+            await asyncio.get_running_loop().run_in_executor(
+                self._denoise_pool, self.denoiser.reset
+            )
         self._open_log()
         await self.bridge.start()
         self.bridge.pin(self.owner)
+        if self.denoiser is not None:
+            self._denoise_runner = self._spawn(self._run_denoise(), "voxlock_thin_denoise")
         self._runner = self._spawn(self._run(), "voxlock_thin_run")
 
     def push_audio(self, pcm: bytes) -> None:
@@ -220,7 +264,12 @@ class ThinVoxLockSession:
             logger.exception("voxlock_thin console audio failed")
 
     async def close(self) -> None:
-        tasks = [t for t in (self._runner, *self._tasks) if t is not None]
+        # Ordered teardown: stop Stage 1 producer before Stage 2 consumer and background tasks.
+        if self._denoise_runner is not None:
+            self._denoise_runner.cancel()
+            await asyncio.gather(self._denoise_runner, return_exceptions=True)
+            self._denoise_runner = None
+        tasks = list(dict.fromkeys(t for t in (self._runner, *self._tasks) if t is not None))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -230,19 +279,33 @@ class ThinVoxLockSession:
         self._skip_pending("session_closed")
         self._staged = None
         self._contiguous = False
-        if self._owns_tse_pool:
-            self._tse_pool.shutdown(wait=False, cancel_futures=True)
-            if hasattr(self.separator, "clear_session"):
-                self.separator.clear_session()
+        while not self._denoised_q.empty():
+            self._denoised_q.get_nowait()
+        if self._denoise_pool is not None:
             if self.denoiser is not None and hasattr(self.denoiser, "reset"):
-                self.denoiser.reset()
+                with contextlib.suppress(RuntimeError, TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.get_running_loop().run_in_executor(
+                            self._denoise_pool, self.denoiser.reset
+                        ),
+                        TSE_TIMEOUT_S,
+                    )
+            if self._owns_denoise_pool:
+                self._denoise_pool.shutdown(wait=False, cancel_futures=True)
+        if self._owns_tse_pool:
+            if hasattr(self.separator, "clear_session"):
+                with contextlib.suppress(RuntimeError, TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.get_running_loop().run_in_executor(
+                            self._tse_pool, self.separator.clear_session
+                        ),
+                        TSE_TIMEOUT_S,
+                    )
+            self._tse_pool.shutdown(wait=False, cancel_futures=True)
         else:
             if hasattr(self.separator, "clear_session"):
                 with contextlib.suppress(RuntimeError):
                     self._tse_pool.submit(self.separator.clear_session)
-            if self.denoiser is not None and hasattr(self.denoiser, "reset"):
-                with contextlib.suppress(RuntimeError):
-                    self._tse_pool.submit(self.denoiser.reset)
         p50 = round(statistics.median(self._tse_ms), 1) if self._tse_ms else 0.0
         denoise_info = (
             f"; denoise p50 {round(statistics.median(self._denoise_ms), 1)} ms"
@@ -269,18 +332,36 @@ class ThinVoxLockSession:
 
     # Main loop ---------------------------------------------------------------------------------
 
-    async def _run(self) -> None:
+    async def _run_denoise(self) -> None:
+        """Stage 1 (CPU lane): denoise incoming raw packets into the bounded inter-stage queue."""
         while True:
             pcm, span, arrival, playing = await self._inbox.get()
-            await self._step(pcm, span, arrival, playing)
+            raw_rms = _rms_dbfs(pcm)
+            cleaned, denoise_ms = await self._denoise(pcm)
+            await self._denoised_q.put((cleaned, span, arrival, playing, raw_rms, denoise_ms))
+
+    async def _run(self) -> None:
+        """Stage 2 (GPU lane): consume denoised packets (or raw inbox when no denoiser is set)."""
+        if self.denoiser is not None:
+            while True:
+                pcm, span, arrival, playing, raw_rms, denoise_ms = await self._denoised_q.get()
+                await self._step_denoised(
+                    pcm, span, arrival, playing, raw_rms=raw_rms, denoise_ms=denoise_ms
+                )
+        while True:
+            pcm, span, arrival, playing = await self._inbox.get()
+            raw_rms = _rms_dbfs(pcm)
+            await self._step_denoised(pcm, span, arrival, playing, raw_rms=raw_rms, denoise_ms=None)
 
     async def _denoise(self, pcm: bytes) -> tuple[bytes, float | None]:
         if self.denoiser is None:
             return pcm, None
+        pool = self._denoise_pool
+        assert pool is not None
         started = time.monotonic()
         try:
             future = asyncio.get_running_loop().run_in_executor(
-                self._tse_pool, self.denoiser.denoise_pcm16, pcm
+                pool, self.denoiser.denoise_pcm16, pcm
             )
             cleaned = await asyncio.wait_for(future, TSE_TIMEOUT_S)
             if not isinstance(cleaned, (bytes, bytearray)) or len(cleaned) != len(pcm):
@@ -301,6 +382,20 @@ class ThinVoxLockSession:
     async def _step(self, pcm: bytes, span: Any, arrival: float, playing: bool) -> None:
         raw_rms = _rms_dbfs(pcm)
         pcm, denoise_ms = await self._denoise(pcm)
+        await self._step_denoised(
+            pcm, span, arrival, playing, raw_rms=raw_rms, denoise_ms=denoise_ms
+        )
+
+    async def _step_denoised(
+        self,
+        pcm: bytes,
+        span: Any,
+        arrival: float,
+        playing: bool,
+        *,
+        raw_rms: float,
+        denoise_ms: float | None,
+    ) -> None:
         rms = _rms_dbfs(pcm)
         if self.native_turns:
             await self._step_native(
@@ -328,6 +423,7 @@ class ThinVoxLockSession:
         if (
             owner is not None
             and self._inbox.empty()
+            and self._denoised_q.empty()
             and bridge_flushed
             and (vad_speech or not self._voxlock_ready)
         ):

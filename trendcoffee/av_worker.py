@@ -213,6 +213,9 @@ class Worker:
         self.mode = voice_gate_mode()
         self.session = None  # gate mode: one GateSession per guest
         self.tse_pool = None  # gate mode: one warmed TSE thread shared by every guest
+        self.denoise_pool = (
+            None  # voxlock modes: one warmed CPU denoiser thread shared by every guest
+        )
         self.embedder_kind = "titanet"
 
     def new_bot_voice(self):
@@ -256,8 +259,12 @@ class Worker:
                 self.separator = TseSeparator(checkpoint, device=device)
                 logger.warning("voxlock_thin: VoxLock failed, fell back to BSRNN %s", checkpoint)
             from .gate_session import tse_executor
+            from .voxlock_thin import denoise_executor
 
             self.tse_pool = tse_executor(self.separator)
+            self.denoise_pool = (
+                denoise_executor(self.denoiser) if self.denoiser is not None else None
+            )
             return
         if av_compile():
             # Before torch is imported (inductor reads them once): the compiled kernels survive
@@ -832,6 +839,7 @@ class Worker:
             log_dir=GATE_LOG_DIR,
             monitor=TargetAudioMonitor(),
             tse_pool=self.tse_pool,
+            denoise_pool=self.denoise_pool,
             stay_m=message.get("presence_stay_m", 1.0),
         )
         self.faces_task = asyncio.create_task(self.listen_faces(url, generation))

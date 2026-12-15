@@ -967,3 +967,167 @@ asyncio.run(main())
     assert result["native_ok"]["max_out"] > -15.0
     assert result["thin_ok"]["rescue_calls"] == 1
     assert result["thin_ok"]["reasons"][0] == "voxlock_rescue"
+
+
+def test_denoise_executor_warms_and_resets_on_dedicated_thread():
+    import threading
+
+    from trendcoffee.voxlock_thin import DENOISE_WARMUP_BYTES, denoise_executor
+
+    main_tid = threading.get_ident()
+    events = []
+
+    class SpyDenoiser:
+        def denoise_pcm16(self, pcm: bytes) -> bytes:
+            events.append(("denoise", len(pcm), threading.get_ident()))
+            return pcm
+
+        def reset(self) -> None:
+            events.append(("reset", threading.get_ident()))
+
+    pool = denoise_executor(SpyDenoiser())
+    try:
+        assert len(events) == 2
+        assert events[0][0] == "denoise" and events[0][1] == DENOISE_WARMUP_BYTES
+        assert events[1][0] == "reset"
+        assert events[0][2] == events[1][1]
+        assert events[0][2] != main_tid
+    finally:
+        pool.shutdown(wait=True)
+
+
+def test_voxlock_two_stage_pipeline_nonblocking_enrolment_cpu_gpu_overlap_and_state_affinity():
+    result = _run("""
+import threading, time
+
+main_tid = threading.get_ident()
+enrol_entered = threading.Event()
+release_enrol = threading.Event()
+gpu_entered = threading.Event()
+cpu_overlapped = threading.Event()
+
+class TwoStageDenoiser:
+    def __init__(self):
+        self.denoise_tids = set()
+        self.reset_tids = set()
+        self.resets = 0
+        self.calls = 0
+
+    def reset(self):
+        self.resets += 1
+        self.reset_tids.add(threading.get_ident())
+
+    def denoise_pcm16(self, pcm):
+        self.calls += 1
+        self.denoise_tids.add(threading.get_ident())
+        if gpu_entered.is_set():
+            cpu_overlapped.set()
+        return pcm
+
+class BlockingVoxLock(FakeVoxLock):
+    def __init__(self):
+        super().__init__(out_amp=0.20)
+        self.tse_tids = set()
+        self.overlap_wait_ok = False
+
+    def prepare_enrolment(self, enroll):
+        self.tse_tids.add(threading.get_ident())
+        enrol_entered.set()
+        release_enrol.wait(2.0)
+        super().prepare_enrolment(enroll)
+
+    def separate_stream(self, stretch, lookahead, enroll, *, context=None, contiguous=False):
+        self.tse_tids.add(threading.get_ident())
+        if not gpu_entered.is_set():
+            gpu_entered.set()
+            self.overlap_wait_ok = cpu_overlapped.wait(2.0)
+        return super().separate_stream(
+            stretch, lookahead, enroll, context=context, contiguous=contiguous
+        )
+
+async def main():
+    sent, records = [], []
+    den = TwoStageDenoiser()
+    sep = BlockingVoxLock()
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((len(pcm), reason))
+
+    session = ThinVoxLockSession(
+        7, Bridge(), Faces(asd=0.95), sep, on_pcm, records.append,
+        native_turns=True, denoiser=den, packet_bytes=1280,
+    )
+    await session.start()
+    try:
+        # 1. Block prepare_enrolment on _tse_pool -> Stage 1 + Stage 2 pre-enrol must NOT stall.
+        session._spawn(session._prewarm(bytes(96000)), "test_prewarm")
+        for _ in range(100):
+            if enrol_entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert enrol_entered.is_set()
+
+        for _ in range(3):
+            session.push_audio(packet40(4000))
+        for _ in range(100):
+            if len(sent) >= 3:
+                break
+            await asyncio.sleep(0.01)
+        pre_enrol_reasons = [r for _, r in sent[:3]]
+        pre_enrol_denoise_ok = all(r.get("denoise_ms") is not None for r in records[:3])
+
+        release_enrol.set()
+        for _ in range(100):
+            if session._voxlock_ready:
+                break
+            await asyncio.sleep(0.01)
+        assert session._voxlock_ready
+
+        # 2. Prove true CPU // GPU overlap: push 2 packets so Stage 2 enters separate_stream,
+        # then push packet 3 while GPU is paused inside separate_stream.
+        session.push_audio(packet40(4000))
+        session.push_audio(packet40(4000))
+        for _ in range(100):
+            if gpu_entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert gpu_entered.is_set()
+
+        session.push_audio(packet40(4000))
+        for _ in range(100):
+            if len(sent) >= 5:
+                break
+            await asyncio.sleep(0.01)
+        post_reasons = [r for _, r in sent[3:5]]
+
+        # 3. Stage 1 health check: healthy while running, flagged when _denoise_runner stops.
+        healthy_missing = session.media_missing(time.time())
+        session._denoise_runner.cancel()
+        await asyncio.gather(session._denoise_runner, return_exceptions=True)
+        stopped_missing = session.media_missing(time.time())
+    finally:
+        release_enrol.set()
+        cpu_overlapped.set()
+        await session.close()
+
+    report({
+        'pre_enrol_reasons': pre_enrol_reasons,
+        'pre_enrol_denoise_ok': pre_enrol_denoise_ok,
+        'post_reasons': post_reasons,
+        'overlap_wait_ok': sep.overlap_wait_ok,
+        'distinct_threads': len(den.denoise_tids) == 1 and len(sep.tse_tids) == 1 and den.denoise_tids != sep.tse_tids,
+        'reset_affinity_ok': den.resets == 2 and den.reset_tids == den.denoise_tids and main_tid not in den.reset_tids,
+        'healthy_missing': healthy_missing,
+        'stopped_missing': stopped_missing,
+    })
+
+asyncio.run(main())
+""")
+    assert result["pre_enrol_reasons"] == ["native_pre_enrol"] * 3
+    assert result["pre_enrol_denoise_ok"] is True
+    assert result["post_reasons"] == ["voxlock_stream"] * 2
+    assert result["overlap_wait_ok"] is True
+    assert result["distinct_threads"] is True
+    assert result["reset_affinity_ok"] is True
+    assert result["healthy_missing"] == []
+    assert "gate_tasks_stopped" in result["stopped_missing"]
