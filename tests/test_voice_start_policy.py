@@ -57,9 +57,10 @@ def test_realtime_handles_conversation_and_delegates_cafe_requests():
     assert "hand every café request and correction to Codex immediately" in flat
     assert "Skip routine acknowledgements" in flat
     assert "stop speaking" in flat
-    assert "Never say that something was shown, added, ordered or paid unless Codex said so" in flat
+    assert "Relay only verified Codex results" in flat
+    assert "Let unfinished thoughts continue" in flat
     assert "Preserve every amount" in flat and "QR instructions exactly" in flat
-    assert "Reply in the guest's language, Vietnamese or English (Vietnamese when unsure)" in flat
+    assert "Vietnamese or English (Vietnamese when unsure)" in flat
     assert 'call yourself "em" and the guest "anh chị"' in flat
     assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"
 

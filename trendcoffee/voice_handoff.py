@@ -9,7 +9,7 @@ answer or one that asks structured questions; a leading `[FINAL]` is dropped; an
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 MAX_SPEAKABLE_TOKENS = 990
 _FINAL = "[FINAL]"
@@ -22,10 +22,61 @@ class Delegation:
 
     turn: str
     request: str
+    input_generation: int
     tools: int = 0
-    guest_started: bool = False
     menu_spoken: bool = False
     speaking: asyncio.Task | None = None
+
+
+@dataclass
+class VoiceInputs:
+    """Speech ownership for one guest thread, following Codex CLI /voice."""
+
+    input_generation: int = 0
+    delegation: Delegation | None = None
+    transcripts: set[str] = field(default_factory=set)
+    seen_inputs: set[tuple[str, str]] = field(default_factory=set)
+    # A correction can reuse a Codex turn. Keep the generation of each
+    # message from item/started until completion. None marks a consumed item.
+    agent_items: dict[tuple[str, str], int | None] = field(default_factory=dict)
+
+    def advance(self):
+        self.input_generation += 1
+        previous, self.delegation = self.delegation, None
+        if previous and previous.speaking:
+            # Native playback handles the cut. Release the speech lock without
+            # waiting for the old appendSpeech acknowledgement.
+            previous.speaking.cancel()
+
+    def transcript(self, turn_id: str | None):
+        # NativePeer gives all deltas and the final transcript the same ID.
+        # A final with no preceding delta is also a new guest input.
+        if turn_id:
+            if turn_id in self.transcripts:
+                return
+            self.transcripts.add(turn_id)
+        self.advance()
+
+    def delegate(self, turn: str, item_id: str, request: str):
+        key = (turn, item_id)
+        if key in self.seen_inputs:
+            return
+        self.seen_inputs.add(key)
+        if self.delegation is not None or self.input_generation == 0:
+            self.advance()
+        self.delegation = Delegation(turn, request, self.input_generation)
+
+    def agent_item(self, turn: str, item_id: str, *, completed: bool) -> Delegation | None:
+        current = self.delegation
+        generation = current.input_generation if current and current.turn == turn else None
+        if item_id:
+            key = (turn, item_id)
+            generation = self.agent_items.setdefault(key, generation)
+            if completed:
+                self.agent_items[key] = None
+        if completed and generation == self.input_generation:
+            return current
+        return None
 
 
 def delegated_request(item: dict) -> str | None:
@@ -75,8 +126,8 @@ def menu_reply(request: str, args: dict, result: dict) -> str | None:
     if not args and re.fullmatch(r"(?:please )?(?:show|open)(?: me)? (?:the )?menu", words):
         return "Here's the menu."
     match = re.fullmatch(
-        r"(?:bạn |em )?(?:(?:mở|vào|xem|hiện)(?: (?:cho|giúp) (?:mình|anh|chị|tôi))?"
-        r"|cho (?:mình|anh|chị|tôi) xem) (.+?)(?: nhé| nha| ạ)?",
+        r"(?:bạn |em |mình )?(?:(?:mở|vào|xem|hiện)(?: (?:cho|giúp) (?:mình|anh|chị|tôi))?"
+        r"|cho (?:mình|anh|chị|tôi) xem)(?: thêm)? (.+?)(?: nhé| nha| ạ| đi)?",
         words,
     )
     if not match:

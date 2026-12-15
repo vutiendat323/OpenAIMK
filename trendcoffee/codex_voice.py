@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import menu_knowledge
-from .voice_handoff import Delegation, delegated_request, menu_reply, speakable_text
+from .voice_handoff import VoiceInputs, delegated_request, menu_reply, speakable_text
 
 # Codex notifications the kiosk receives for its own thread. `turn/started` tells it Codex
 # took up work, so a voice that promised but never delegated can be caught (2026-11-06).
@@ -110,15 +110,18 @@ def compact_catalog(catalog, knowledge=None):
 # `prompt` instead replaced Codex's own and live 0/7 turns were handed over. Codex's INSTRUCTIONS
 # govern café operations. Realtime owns the conversation.
 VOICE_CONTEXT = (
-    "You are Trend, the voice of the Trend Coffee kiosk. Reply in the guest's language, "
-    "Vietnamese or English (Vietnamese when unsure), warmly and naturally. In Vietnamese call "
-    'yourself "em" and the guest "anh chị", never "mình", "con", "tôi" or "bạn". '
-    "Handle greetings, thanks and small talk directly. You do not know the menu, cart or payments. "
+    "You are Trend at Trend Coffee. Reply warmly in the guest's language, "
+    "Vietnamese or English (Vietnamese when unsure). "
+    'In Vietnamese call yourself "em" and the guest "anh chị"; avoid other forms of address. '
+    "Handle greetings, thanks and small talk directly. "
+    'For "nghe rõ không?", "Em nghe rõ ạ." is enough. '
+    "Let unfinished thoughts continue. A brief listening cue is enough. "
+    "Vary openings. Skip sales questions in small talk. Skip routine acknowledgements and promises. "
+    "You do not know the menu, cart or payments. "
     "Always hand every café request and correction to Codex immediately, including short answers "
-    "to ordering questions. When interrupted, stop speaking and listen. Skip routine acknowledgements, "
-    "narration and promises. Relay results once, naturally, without adding facts. Preserve every amount "
-    "and repeat QR instructions exactly. Never say that something was shown, added, ordered or paid "
-    "unless Codex said so. After a paid confirmation, say exactly: "
+    "to ordering questions. When interrupted, stop speaking and listen. "
+    "Relay only verified Codex results, once, without adding facts. Preserve every amount "
+    "and repeat QR instructions exactly. End verified paid replies with "
     '"Anh chị lấy thẻ và nhận nước tại quầy bên trong giúp em nhé."'
 )
 
@@ -234,8 +237,7 @@ class CodexVoice:
         self.client_handoffs = os.environ.get("TREND_VOICE_HANDOFF", "server").strip() == "client"
         self.handoff_metrics = {"handoff_spoken": 0, "handoff_failed": 0, "handoff_skipped": 0}
         self._live_calls = set()  # threads whose realtime call is up
-        self._delegations: dict[str, Delegation] = {}
-        self._seen_inputs = {}  # item/started and item/completed can report the same input
+        self._voice_inputs: dict[str, VoiceInputs] = {}
         self._speech_locks = {}  # thread -> one appendSpeech at a time, in completion order
 
     def environment(self):
@@ -438,27 +440,18 @@ class CodexVoice:
             **({"clientManagedHandoffs": True} if self.client_handoffs else {}),
         }
 
-    def _supersede_speech(self, thread):
-        current = self._delegations.pop(thread, None)
-        if current and current.speaking:
-            # Native playback handles the cut. Release the lock without waiting
-            # up to five seconds for an old appendSpeech acknowledgement.
-            current.speaking.cancel()
+    def guest_input(self, thread, turn_id):
+        if self.client_handoffs and thread in self._live_calls:
+            self._voice_inputs.setdefault(thread, VoiceInputs()).transcript(turn_id)
 
-    def guest_started(self, thread):
-        if current := self._delegations.get(thread):
-            current.guest_started = True
-
-    def guest_words(self, thread, text):
-        # A silent native turn is not an interruption. A delegation that arrived
-        # before its own transcript has already replaced the marked one.
-        current = self._delegations.get(thread)
-        if not current or not current.guest_started:
-            return
-        # A brief backchannel can arrive while the guest waits for a result.
-        # A new delegation still supersedes this one even for a short yes.
-        if text.casefold().strip(" .,!…?") not in ("", "ừ", "ừm", "ờ", "uh", "mm"):
-            self._supersede_speech(thread)
+    def _can_speak(self, thread, current):
+        inputs = self._voice_inputs.get(thread)
+        return (
+            thread in self._live_calls
+            and inputs is not None
+            and inputs.input_generation == current.input_generation
+            and inputs.delegation is current
+        )
 
     def _client_handoff(self, method, thread, params):
         """CLI-style voice: say a delegated turn's finished answer. Never awaits: it runs in
@@ -469,20 +462,19 @@ class CodexVoice:
             return
         item = params.get("item") or {}
         turn = params.get("turnId")
+        inputs = self._voice_inputs.setdefault(thread, VoiceInputs())
         if item.get("type") == "userMessage":
             request = delegated_request(item)
             if turn and request is not None:
-                key = (turn, item.get("id") or request)
-                seen = self._seen_inputs.setdefault(thread, set())
-                if key not in seen:
-                    seen.add(key)
-                    self._supersede_speech(thread)
-                    self._delegations[thread] = Delegation(turn, request)
+                inputs.delegate(turn, item.get("id") or request, request)
             return
-        if method != "item/completed" or item.get("type") != "agentMessage":
+        if item.get("type") != "agentMessage":
             return
-        current = self._delegations.get(thread)
-        text = speakable_text(item) if current and current.turn == turn else None
+        completed = method == "item/completed"
+        current = inputs.agent_item(turn, item.get("id"), completed=completed)
+        if not completed:
+            return
+        text = speakable_text(item) if current else None
         if text is None:
             self.handoff_metrics["handoff_skipped"] += 1
             return
@@ -497,8 +489,7 @@ class CodexVoice:
     async def _speak(self, thread, current, text, lock, *, menu):
         async with lock:
             if (
-                thread not in self._live_calls
-                or self._delegations.get(thread) is not current
+                not self._can_speak(thread, current)
                 or (menu and current.tools != 1)
                 or (current.menu_spoken and current.tools == 1)
             ):
@@ -526,8 +517,8 @@ class CodexVoice:
 
     def _forget_call(self, thread):
         self._live_calls.discard(thread)
-        self._supersede_speech(thread)
-        self._seen_inputs.pop(thread, None)
+        if inputs := self._voice_inputs.pop(thread, None):
+            inputs.advance()
         self._speech_locks.pop(thread, None)
 
     async def _write(self, message):
@@ -597,7 +588,8 @@ class CodexVoice:
                             }
                         )
                     else:
-                        current = self._delegations.get(thread)
+                        inputs = self._voice_inputs.get(thread)
+                        current = inputs.delegation if inputs else None
                         if current and current.turn == params.get("turnId"):
                             current.tools += 1
                         else:
@@ -673,8 +665,7 @@ class CodexVoice:
                 current
                 and current.tools == 1
                 and params.get("tool") == "kiosk_menu"
-                and self._delegations.get(thread) is current
-                and thread in self._live_calls
+                and self._can_speak(thread, current)
                 and thread in self.callbacks
                 and self.callbacks[thread][0] is callback
             ):
@@ -950,6 +941,9 @@ class CodexVoice:
         # A reconnect reuses the thread while Codex's turn runs on: keep its delegated turns and
         # the speech order lock, so that turn's answer is still said on the new call.
         self._live_calls.discard(thread_id)
+        if inputs := self._voice_inputs.get(thread_id):
+            # The next NativePeer can reuse its predecessor's transcript IDs.
+            inputs.transcripts.clear()
         peer = self.peers.pop(thread_id, None)
         if peer:
             await peer.close()

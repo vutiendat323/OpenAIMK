@@ -26,11 +26,18 @@ def test_short_replies_for_verified_displays():
     args = {"categories": ["đá xay", "nước ép"]}
     assert menu_reply(request, args, result) == "Anh chị xem đá xay và nước ép nhé."
     assert menu_reply(request, args, {"items": items[:1]}) is None
+    assert (
+        menu_reply("Cho mình xem nước ép đi", {"category": "nước ép"}, {"items": items[:1]})
+        == "Anh chị xem nước ép nhé."
+    )
     item = {"id": "c", "name": "Macha Sữa Gạo Rang", "price_vnd": 65000, "is_new": True}
     assert menu_reply("Cho mình xem món mới", {"item_ids": ["c"]}, {"items": [item]}) == (
         "Món mới là Macha Sữa Gạo Rang, giá 65.000 đồng ạ."
     )
     assert menu_reply("Cho mình xem món mới", {"item_ids": ["a"]}, result) is None
+    assert menu_reply("Mình xem thêm món mới", {"item_ids": ["c"]}, {"items": [item]}) == (
+        "Món mới là Macha Sữa Gạo Rang, giá 65.000 đồng ạ."
+    )
     assert menu_reply("Mở món bán chạy", {"sort": "best_sellers"}, result) is None
 
 
@@ -41,6 +48,7 @@ def test_uncertain_results_questions_and_compound_requests_need_codex():
         "Xem menu có món nào ít ngọt?",
         "Món nào mới?",
         "Mở menu và cho mình biết giá",
+        "Mình xem thêm món mới rồi thêm một cà phê",
         "Trà lê",
         "Đừng mở menu",
         "Cho mình xem món mới",

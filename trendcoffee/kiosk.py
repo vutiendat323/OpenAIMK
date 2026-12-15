@@ -2014,8 +2014,6 @@ class InteractionHost:
                 and self.greeted
             ):
                 if "/userTurn/" in method:
-                    if cli_voice() and hasattr(self.codex, "guest_started"):
-                        self.codex.guest_started(self.thread_id)
                     dropped = None
                     # Pet plays through the server speaker; Avatar 3D plays in the browser,
                     # which reports playback, so `playing` covers both characters.
@@ -2096,8 +2094,8 @@ class InteractionHost:
                 text = (transcript_buffers.get(key, "") + str(params.get("delta", "")))[:4000]
                 transcript_buffers[key] = text
                 if cli_voice():
-                    if role == "user" and hasattr(self.codex, "guest_words"):
-                        self.codex.guest_words(self.thread_id, text)
+                    if role == "user" and hasattr(self.codex, "guest_input"):
+                        self.codex.guest_input(self.thread_id, str(turn_id))
                 elif (
                     role == "assistant"
                     and not paid_verified[0]
@@ -2130,8 +2128,8 @@ class InteractionHost:
                 if role == "assistant":
                     reply_open[0] = False
                 if role == "user":
-                    if cli_voice() and hasattr(self.codex, "guest_words"):
-                        self.codex.guest_words(self.thread_id, text)
+                    if cli_voice() and text.strip() and hasattr(self.codex, "guest_input"):
+                        self.codex.guest_input(self.thread_id, str(turn_id) if turn_id else None)
                     open_turn["open"] = False  # the voice closed the guest turn itself
                     self.activity_at = self.guest_activity_at = self.clock()
                     guard.guest(text, self.clock())

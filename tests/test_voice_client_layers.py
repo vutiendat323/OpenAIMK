@@ -12,10 +12,48 @@ from test_spoken_items import says, views
 from test_spoken_items import voice as spoken_voice
 from test_spoken_warnings import session, step
 
+from trendcoffee.codex_voice import CodexVoice
+
 
 def cli(host):
     host.codex.client_handoffs = True
     return host
+
+
+def test_guest_transcript_supersedes_speech_once_even_for_a_short_ok(svc, tmp_path):
+    async def run():
+        host, on_event = await open_turn_host(svc)
+        cli(host)
+        voice = CodexVoice(tmp_path)
+        voice.client_handoffs = True
+        thread = host.thread_id
+        voice._live_calls.add(thread)
+        host.codex.guest_input = voice.guest_input
+
+        await on_event(
+            "thread/realtime/transcript/done", {"role": "user", "text": "Ép cam", "turnId": "u1"}
+        )
+        inputs = voice._voice_inputs[thread]
+        inputs.delegate("order", "order-1", "Ép cam")
+        await guest_turn(on_event, words="Dạ", turn="u2")
+        assert inputs.delegation is None
+        inputs.delegate("order", "order-2", "Dạ. Ok")
+        reply = inputs.delegation
+        await on_event(
+            "thread/realtime/transcript/delta", {"role": "user", "delta": ". Ok", "turnId": "u2"}
+        )
+        await on_event(
+            "thread/realtime/transcript/done", {"role": "user", "text": "Dạ. Ok", "turnId": "u2"}
+        )
+        assert inputs.delegation is reply
+        assert inputs.input_generation == 2
+        await on_event(
+            "thread/realtime/transcript/done", {"role": "user", "text": "Ừm", "turnId": "u3"}
+        )
+        assert inputs.delegation is None
+        await host.close()
+
+    asyncio.run(run())
 
 
 def test_client_mode_has_no_open_turn_handover(svc):

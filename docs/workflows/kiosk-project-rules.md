@@ -34,8 +34,12 @@ and test counts describe their recorded runs, not current runtime state.
 
 ## Behavior to preserve
 
-- Voice tone (updated 2026-12-15). Realtime handles greetings and small talk directly. Send café
-  requests, corrections and short ordering answers to Codex. Skip routine acknowledgments.
+- Voice tone (updated 2026-12-15). Realtime answers greetings, small talk and mic checks directly.
+  Leave room for unfinished thoughts. Use a short listening cue when helpful. Send café requests,
+  corrections and short ordering answers to Codex. In client mode, follow Codex CLI's
+  `input_generation`. A new guest transcript supersedes pending speech even for “Dạ, ok”.
+  Count each transcript once, including when its final text arrives after delegation.
+  Avoid a routine “Dạ” before answers.
   Use `say` as guidance and preserve all amounts and the next question. Prefer one short sentence
   for the answer and use more when the guest needs detail. Keep “em” and “anh chị” in Vietnamese.
   For discounts, say the percentage, points used and amount due when relevant. The screen shows the

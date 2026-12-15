@@ -103,10 +103,10 @@ def delegated(server, turn="u", request="Cho mình một trà lê", method="item
     )
 
 
-def answer(server, text, turn="u", phase="final_answer", ident="m1"):
+def answer(server, text, turn="u", phase="final_answer", ident="m1", method="item/completed"):
     server.feed(
         {
-            "method": "item/completed",
+            "method": method,
             "params": {
                 "threadId": "t",
                 "turnId": turn,
@@ -214,25 +214,17 @@ def test_correction_replaces_old_pending_and_queued_answers(tmp_path):
     asyncio.run(run())
 
 
-def test_backchannel_keeps_the_pending_answer_and_new_input_can_steer_the_same_turn(tmp_path):
+def test_late_message_on_a_steered_turn_keeps_its_original_generation(tmp_path):
     async def run():
         codex, server = menu_server(tmp_path)
         delegated(server, request="Mở menu")
-        menu_call(server)
-        reader = asyncio.create_task(codex._read())
-        await asyncio.sleep(0.04)
+        answer(server, "", ident="old", method="item/started")
         delegated(server, ident="correction")
-        await asyncio.sleep(0.03)
-        codex.guest_started("t")
-        codex.guest_words("t", " Ừm.")
+        answer(server, "Thực đơn đây ạ.", ident="old")
         answer(server, "Anh chị dùng tại quán hay mang đi ạ?")
-        await asyncio.sleep(0.04)
-        server.reader.feed_eof()
-        await reader
-        assert [s["text"] for s in server.speeches()] == [
-            "Thực đơn đây ạ.",
-            "Anh chị dùng tại quán hay mang đi ạ?",
-        ]
+        answer(server, "Anh chị dùng tại quán hay mang đi ạ?")
+        await drive(codex, server)
+        assert [s["text"] for s in server.speeches()] == ["Anh chị dùng tại quán hay mang đi ạ?"]
 
     asyncio.run(run())
 
@@ -252,8 +244,7 @@ def test_late_tool_result_still_returns_to_codex_without_speaking(tmp_path):
         menu_call(server)
         reader = asyncio.create_task(codex._read())
         await asyncio.wait_for(started.wait(), 1)
-        codex.guest_started("t")
-        codex.guest_words("t", "Đổi ý rồi")
+        codex.guest_input("t", "guest-2")
         complete.set()
         await asyncio.sleep(0.04)
         server.reader.feed_eof()
@@ -292,13 +283,12 @@ def test_new_guest_words_supersede_pending_answer_before_next_delegation(tmp_pat
         delegated(server)
         reader = asyncio.create_task(codex._read())
         await asyncio.sleep(0.03)
-        codex.guest_started("t")
-        codex.guest_words("t", "À không")
+        codex.guest_input("t", "guest-2")
         answer(server, "Câu cũ.")
-        codex.guest_started("t")
         delegated(server, turn="v")
         await asyncio.sleep(0.03)
-        codex.guest_words("t", "Cho mình một trà lê")  # already delegated
+        codex.guest_input("t", "guest-2")  # late delta
+        codex.guest_input("t", "guest-2")  # final transcript
         answer(server, "Câu mới.", turn="v")
         await asyncio.sleep(0.04)
         server.reader.feed_eof()
@@ -497,13 +487,12 @@ def test_stop_voice_forgets_the_thread(tmp_path):
         server = FakeAppServer(codex)
         delegated(server)
         await drive(codex, server, 0.03)
-        assert "t" in codex._delegations and "t" in codex._seen_inputs
+        assert "t" in codex._voice_inputs
         codex._speech_locks["t"] = asyncio.Lock()
         codex.process = SimpleNamespace(returncode=1)
         await codex.stop_voice("t")
         assert "t" not in codex._live_calls
-        assert "t" not in codex._delegations and "t" not in codex._speech_locks
-        assert "t" not in codex._seen_inputs
+        assert "t" not in codex._voice_inputs and "t" not in codex._speech_locks
 
     asyncio.run(run())
 
