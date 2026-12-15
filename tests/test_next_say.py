@@ -11,17 +11,17 @@ from trendcoffee.kiosk import TOOLS
 from trendcoffee.next_say import held_say, stop_say
 
 HOW = "Anh chị dùng tại quán hay mang đi, có ghi chú gì không ạ?"
-PAY = "Anh chị trả bằng VietQR hay Xu ạ?"
+PAY = "Anh chị trả bằng VietQR hay Xu?"
 PLACE = "Em đặt đơn luôn nhé?"
 
 
 def test_held_sentences_are_the_approved_ones():
-    assert held_say([("Latte ", 1)], "", note_asked=False) == f"Dạ, đã thêm Latte. {HOW}"
+    assert held_say([("Latte ", 1)], "", note_asked=False) == f"Em thêm Latte rồi. {HOW}"
     assert held_say([("Latte", 1)], "takeaway", note_asked=False, member=True) == (
-        f"Dạ, đã thêm Latte. {PAY}"
+        f"Em thêm Latte rồi. {PAY}"
     )
     assert held_say([("Latte", 2)], "", note_asked=True) == (
-        "Dạ, đã thêm 2 Latte. Anh chị dùng tại quán hay mang đi ạ?"
+        "Em thêm 2 Latte rồi. Anh chị dùng tại quán hay mang đi ạ?"
     )
     assert held_say([], "takeaway", note_asked=True, member=True) == f"Dạ, mang đi ạ. {PAY}"
     assert held_say([], "at_table", note_asked=True, member=True) == f"Dạ, tại quán ạ. {PAY}"
@@ -29,7 +29,7 @@ def test_held_sentences_are_the_approved_ones():
 
 def test_a_walk_in_guest_is_asked_to_place_not_how_to_pay():
     """Owner, 2026-12-05: a khách lẻ is not asked "VietQR hay Xu?"; VietQR unless they name Xu."""
-    assert held_say([("Latte", 1)], "takeaway", note_asked=False) == f"Dạ, đã thêm Latte. {PLACE}"
+    assert held_say([("Latte", 1)], "takeaway", note_asked=False) == f"Em thêm Latte rồi. {PLACE}"
     assert held_say([], "at_table", note_asked=True) == f"Dạ, tại quán ạ. {PLACE}"
     assert stop_say("points_applied", points=0, payable=93253) == (
         "Tổng là 93.253 đồng. Em đặt đơn luôn nhé?"
@@ -39,11 +39,11 @@ def test_a_walk_in_guest_is_asked_to_place_not_how_to_pay():
 def test_at_most_two_drinks_are_named():
     two = [("Latte", 1), ("Trà Lê", 2)]
     assert held_say(two, "takeaway", note_asked=True, member=True) == (
-        f"Dạ, đã thêm Latte và 2 Trà Lê. {PAY}"
+        f"Em thêm Latte và 2 Trà Lê rồi. {PAY}"
     )
     many = [*two, ("Espresso", 1), ("Americano", 1)]
     assert held_say(many, "takeaway", note_asked=True, member=True) == (
-        f"Dạ, đã thêm các món. {PAY}"
+        f"Em thêm các món rồi. {PAY}"
     )
 
 
@@ -56,10 +56,10 @@ def test_a_drink_already_in_the_cart_is_updated_not_added(svc):
         lines = [{"item_id": "coffee", "quantity": 2}]
         changed = await host._tool("kiosk_checkout", {"lines": lines, "hold": True})
         name = host.cart[0]["item"]["name"].strip()
-        assert changed["say"] == f"Dạ, đã đổi thành 2 {name}. {PLACE}"
+        assert changed["say"] == f"Em đổi thành 2 {name} rồi. {PLACE}"
         noted = [{"item_id": "coffee", "quantity": 2, "note": "ít đá"}]
         again = await host._tool("kiosk_checkout", {"lines": noted, "hold": True})
-        assert again["say"] == f"Dạ, đã cập nhật 2 {name}. {PLACE}"
+        assert again["say"] == f"Em cập nhật 2 {name} rồi. {PLACE}"
 
     asyncio.run(run())
 
@@ -68,10 +68,10 @@ def test_a_new_voucher_and_points_come_before_the_question():
     voucher = {"title": "VIP20", "percent": 20}
     assert held_say(
         [("Latte", 1)], "takeaway", note_asked=True, voucher=voucher, payable=44000, member=True
-    ) == (f"Dạ, đã thêm Latte. Giảm 20% theo ưu đãi VIP20, còn 44.000 đồng. {PAY}")
+    ) == (f"Em thêm Latte rồi. Giảm 20%, còn 44.000 đồng. {PAY}")
     assert held_say(
         [], "takeaway", note_asked=True, voucher=voucher, points=2747, payable=41253, member=True
-    ) == ("Dạ, mang đi ạ. Giảm 20% theo ưu đãi VIP20, đã dùng 2.747 điểm, còn 41.253 đồng. " + PAY)
+    ) == ("Dạ, mang đi ạ. Giảm 20% và đã dùng 2.747 điểm, còn 41.253 đồng. " + PAY)
 
 
 def test_stop_sentences_are_the_approved_ones():
@@ -119,7 +119,8 @@ def test_points_and_voucher_are_in_say_once_and_again_when_they_change(svc):
         await coffee(host)
         await member(host)
         first = await host._tool("kiosk_checkout", {"hold": True})
-        assert "VIP20%TC" in first["say"] and "5.000 điểm" in first["say"]
+        assert "Giảm 20%" in first["say"] and "5.000 điểm" in first["say"]
+        assert "VIP20%TC" not in first["say"]
         assert "điểm" not in (await host._tool("kiosk_checkout", {"hold": True}))["say"]
         assert host._points_offered is False, "only Trend's own words count as told"
         host._trend_said(first["say"])
@@ -195,7 +196,7 @@ def test_a_drink_codex_names_again_is_not_said_as_added(svc):
         await hold(host, "coffee", fulfillment="takeaway")
         both = await hold(host, "coffee", "tea")
         tea = next(line["item"]["name"] for line in host.cart if line["item"]["id"] == "tea")
-        assert both["say"] == f"Dạ, đã thêm {tea.strip()}. {PLACE}"
+        assert both["say"] == f"Em thêm {tea.strip()} rồi. {PLACE}"
 
     asyncio.run(run())
 
@@ -205,7 +206,7 @@ def test_a_walk_in_guest_who_named_xu_hears_place_and_pays_with_xu(svc):
         host = host_for(svc)
         held = await hold(host, "coffee", fulfillment="takeaway", method="xu")
         name = host.cart[0]["item"]["name"].strip()
-        assert held["say"] == f"Dạ, đã thêm {name}. {PLACE}"
+        assert held["say"] == f"Em thêm {name} rồi. {PLACE}"
         await host._tool("kiosk_checkout", {})
         assert host._open_order()["payment_method"] == "xu"
 

@@ -54,6 +54,7 @@ def test_both_transports_keep_codex_prompt_and_add_the_cafe_context_as_an_initia
 def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
     flat = " ".join(VOICE_CONTEXT.split())
     assert "hand every guest request to Codex right away" in flat
+    assert 'one short acknowledgement such as "Dạ." No narration or promises.' in flat
     assert "Never say that something was shown, added, ordered or paid unless Codex said so" in flat
     # Owner 2026-12-14: Codex's answer is said as written, one form of address, no forced "Dạ".
     assert "say its answer as written, without adding facts" in flat

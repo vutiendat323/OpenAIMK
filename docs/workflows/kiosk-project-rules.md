@@ -34,17 +34,18 @@ and test counts describe their recorded runs, not current runtime state.
 
 ## Behavior to preserve
 
-- Voice tone (updated 2026-11-03): warm, friendly-barista tone with light emotion in Vietnamese;
-  2–3 short sentences (~40 words max) for conversation/suggestions; 1–2 friendly sentences (~25 words)
-  after tool results; acknowledgment remains 4–8 words. Locked rules remain: exact QR payment sentence
+- Voice tone (updated 2026-12-15): speak like friendly café staff. While Codex works, use one short
+  acknowledgment such as “Dạ.” without narrating or promising a result. Prefer one short sentence
+  for the answer and use more when the guest needs detail. Keep “em” and “anh chị” in Vietnamese.
+  For discounts, say the percentage, points used and amount due when relevant. The screen shows the
+  voucher name. Locked rules remain: exact QR payment sentence
   ('Anh chị quét QR trên màn hình để thanh toán nhé, thẻ của anh chị là số N.' with the order's pickup
   card, from the tool's `qr_reply`; user decision 2026-11-06; orders without a card keep
   'Anh chị quét QR trên màn hình để thanh toán nhé.'). The paid result is NOT a fixed sentence (user decision
   2026-11-05; amended 2026-11-14): only after a tool reports paid, Trend confirms naturally, may
   mention at most two drinks and "tại bàn"/"mang đi", but never speaks a table number or label.
   Every verified-paid reply ends with "Anh chị lấy thẻ và nhận nước tại quầy bên trong giúp em nhé."
-  The two-sentence reply may use about 40 words including that reminder. Do not promise table
-  delivery or that drinks are ready. Applies to automatic notices and payment questions;
+  Do not promise table delivery or that drinks are ready. Applies to automatic notices and payment questions;
   `claim_guard.PAID` recognises free wording;
   ask whether the guest wants to pay before placing an order (user decision 2026-11-13, replacing "no order
   confirmation questions"); at most two drink names spoken; never claim checkout/payment success before tool verification.

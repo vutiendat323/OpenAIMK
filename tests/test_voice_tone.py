@@ -34,12 +34,11 @@ def test_checkout_replies_stay_short_and_unconfirmed():
     assert "never over 20 words" not in INSTRUCTIONS, "the old blanket limit is replaced"
 
 
-def test_conversation_replies_are_warm_and_a_little_longer():
+def test_conversation_prefers_a_short_sentence_with_room_for_detail():
     flat = " ".join(INSTRUCTIONS.split())
     assert re.search(r"warm, friendly", flat)
-    # Owner, 2026-12-14: no fixed word counts (2026-12-03 had about 25 / 15 words); short enough
-    # for one breath. A result's `say` is said as it is.
-    assert "short enough to say in one breath" in flat
+    assert "one short sentence when possible" in flat
+    assert "Use more sentences when the guest needs detail" in flat
     assert "about 25 words" not in flat and "about 15 words" not in flat
     assert "reply with exactly `say` and add nothing" in flat
     assert "light emotion" in flat or "gentle emotion" in flat
