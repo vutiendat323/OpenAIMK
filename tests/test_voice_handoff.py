@@ -1,4 +1,60 @@
-from trendcoffee.voice_handoff import MAX_SPEAKABLE_TOKENS, approx_tokens, speakable_text
+from trendcoffee.voice_handoff import (
+    MAX_SPEAKABLE_TOKENS,
+    approx_tokens,
+    delegated_request,
+    menu_reply,
+    speakable_text,
+)
+
+
+def test_only_the_current_request_counts_for_display():
+    envelope = (
+        "<realtime_delegation><input>Cho mình xem món mới</input>"
+        "<transcript_delta>user: Mở menu</transcript_delta></realtime_delegation>"
+    )
+    assert delegated_request({"content": [{"text": envelope}]}) == "Cho mình xem món mới"
+    tail = envelope.replace("<input>", "<source>transcript_tail_flush</source><input>")
+    assert delegated_request({"content": [{"text": tail}]}) is None
+
+
+def test_short_replies_for_verified_displays():
+    items = [{"id": "a", "category": "nước ép"}, {"id": "b", "category": "đá xay"}]
+    result = {"items": items}
+    assert menu_reply("Bạn vào thực đơn", {}, result) == "Thực đơn đây ạ."
+    assert menu_reply("Show me the menu.", {}, result) == "Here's the menu."
+    request = "Mở cho mình đá xay với lại nước ép"
+    args = {"categories": ["đá xay", "nước ép"]}
+    assert menu_reply(request, args, result) == "Anh chị xem đá xay và nước ép nhé."
+    assert menu_reply(request, args, {"items": items[:1]}) is None
+    item = {"id": "c", "name": "Macha Sữa Gạo Rang", "price_vnd": 65000, "is_new": True}
+    assert menu_reply("Cho mình xem món mới", {"item_ids": ["c"]}, {"items": [item]}) == (
+        "Món mới là Macha Sữa Gạo Rang, giá 65.000 đồng ạ."
+    )
+    assert menu_reply("Cho mình xem món mới", {"item_ids": ["a"]}, result) is None
+    assert menu_reply("Mở món bán chạy", {"sort": "best_sellers"}, result) is None
+
+
+def test_uncertain_results_questions_and_compound_requests_need_codex():
+    result = {"items": [{"id": "a", "category": "cà phê"}]}
+    for request in (
+        "Mở menu rồi thêm một cà phê",
+        "Xem menu có món nào ít ngọt?",
+        "Món nào mới?",
+        "Mở menu và cho mình biết giá",
+        "Trà lê",
+        "Đừng mở menu",
+        "Cho mình xem món mới",
+    ):
+        assert menu_reply(request, {}, result) is None
+    for invalid in (
+        {},
+        {"items": []},
+        {"items": [{"id": "a", "stale": True}]},
+        {**result, "requires_clarification": True},
+        {**result, "error": "unavailable"},
+        {**result, "unknown_categories": ["trà"]},
+    ):
+        assert menu_reply("Mở menu", {}, invalid) is None
 
 
 def msg(text, phase="final_answer", **extra):

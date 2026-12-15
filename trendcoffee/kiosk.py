@@ -577,7 +577,7 @@ TOOLS = [
     ),
     _tool(
         "kiosk_checkout",
-        "Put the guest's drinks in the cart and, without hold, place the cart as the order and display its payment QR inline. Place an order only after the guest said yes to paying. Each line names a drink in full, lines=[{item_id,quantity,options,note},...]: a drink already waiting in the cart replaces that drink's line (give the new total quantity), a new drink is added, drinks not named stay. hold=true puts the lines in the cart on screen without ordering (held=true). Supply fulfillment here when known; without hold and with none chosen yet the kiosk places tại quán, the screen's default: never pick takeaway yourself. At-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order. method: the way the guest chose; never choose it for them. A question how to pay ('thanh toán như thế nào') is not a yes: place nothing, hold the lines and answer 'Dạ, anh chị có thể quét mã VietQR bằng app ngân hàng, hoặc trả bằng Xu trong app Trend ạ. Anh chị chọn cách nào ạ?', then place with the chosen method. A plain yes with no method uses VietQR, the default. After the QR the only switch is xu -> vietqr. If a Xu QR could not be made, offer VietQR: for a placed order kiosk_payment(method='vietqr'); after xu_unavailable nothing was placed, so checkout again with method=vietqr. A Xu order may wait for the guest to show the app's Thanh toán bằng Xu QR to the camera (status awaiting_scan, qr_available true): say qr_reply; paid is only what kiosk_payment reports. xu_attempt_running: a Xu payment for this order is being checked; ask the guest to wait a moment, change nothing. If points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used. A result's `say` already tells the guest the voucher, the points and the new total, and asks the next question: reply with it. points_applied, total_changed, voucher_dropped: nothing was placed; say `say`, then follow `next`. Never ask whether to use points. voucher_unverified: nothing was placed; say the shop cannot check the voucher now, so the guest pays without it (kiosk_voucher action=off) or tries later. Never read the phone number.",
+        "Put the guest's drinks in the cart and, without hold, place the cart as the order and display its payment QR inline. Place an order only after the guest said yes to paying. Each line names a drink in full, lines=[{item_id,quantity,options,note},...]: a drink already waiting in the cart replaces that drink's line (give the new total quantity), a new drink is added, drinks not named stay. hold=true puts the lines in the cart on screen without ordering (held=true). Supply fulfillment here when known; without hold and with none chosen yet the kiosk places tại quán, the screen's default: never pick takeaway yourself. At-table auto-selects the first available live table if none is selected or specified. Repeating checkout without cart changes returns the same order. method: the way the guest chose; never choose it for them. A question how to pay ('thanh toán như thế nào') is not a yes: place nothing, hold the lines and answer 'Dạ, anh chị có thể quét mã VietQR bằng app ngân hàng, hoặc trả bằng Xu trong app Trend ạ. Anh chị chọn cách nào ạ?', then place with the chosen method. A plain yes with no method uses VietQR, the default. After the QR the only switch is xu -> vietqr. If a Xu QR could not be made, offer VietQR: for a placed order kiosk_payment(method='vietqr'); after xu_unavailable nothing was placed, so checkout again with method=vietqr. A Xu order may wait for the guest to show the app's Thanh toán bằng Xu QR to the camera (status awaiting_scan, qr_available true): say qr_reply; paid is only what kiosk_payment reports. xu_attempt_running: a Xu payment for this order is being checked; ask the guest to wait a moment, change nothing. If points_used is 0 or member_attached is false after the guest chose points, say the points could not be used this time; never claim points were used. Use `say` as guidance. Keep the discount, points, total and next question exact in meaning. points_applied, total_changed, voucher_dropped: nothing was placed; explain `say` and follow `next`. Never ask whether to use points. voucher_unverified: nothing was placed; say the shop cannot check the voucher now, so the guest pays without it (kiosk_voucher action=off) or tries later. Never read the phone number.",
         {
             "lines": LINES,
             "fulfillment": {"enum": ["takeaway", "at_table"]},
@@ -2014,6 +2014,8 @@ class InteractionHost:
                 and self.greeted
             ):
                 if "/userTurn/" in method:
+                    if cli_voice() and hasattr(self.codex, "guest_started"):
+                        self.codex.guest_started(self.thread_id)
                     dropped = None
                     # Pet plays through the server speaker; Avatar 3D plays in the browser,
                     # which reports playback, so `playing` covers both characters.
@@ -2094,7 +2096,8 @@ class InteractionHost:
                 text = (transcript_buffers.get(key, "") + str(params.get("delta", "")))[:4000]
                 transcript_buffers[key] = text
                 if cli_voice():
-                    pass  # no kiosk stop of what the voice says (the CLI has none)
+                    if role == "user" and hasattr(self.codex, "guest_words"):
+                        self.codex.guest_words(self.thread_id, text)
                 elif (
                     role == "assistant"
                     and not paid_verified[0]
@@ -2127,6 +2130,8 @@ class InteractionHost:
                 if role == "assistant":
                     reply_open[0] = False
                 if role == "user":
+                    if cli_voice() and hasattr(self.codex, "guest_words"):
+                        self.codex.guest_words(self.thread_id, text)
                     open_turn["open"] = False  # the voice closed the guest turn itself
                     self.activity_at = self.guest_activity_at = self.clock()
                     guard.guest(text, self.clock())

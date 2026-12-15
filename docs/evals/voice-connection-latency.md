@@ -62,3 +62,28 @@ Live native fixture test deliberately held the menu tool for three seconds. TREN
 Focused AV/menu/prepared tests: **17 passed**; Ruff check/format passed. WebRTC and PCM configuration are both covered. API update waits for the active customer session to end; current cart is not intentionally interrupted.
 
 Deployment completed after the active guest ended: owned API pid 378120 restarted; Visual/C920 continued running. Health endpoint passed. The change is now active for new voice sessions.
+
+## Realtime conversation and verified menu speech — 2026-12-15
+
+The café context now lets Realtime answer greetings and small talk directly. It skips routine
+acknowledgments and sends café requests and corrections to Codex. In client handoff mode, a
+simple display request can use the verified menu result immediately. The tool still returns its
+full result to Codex. A successful speech request suppresses the redundant final for that
+display. Questions, ambiguous results and checkout still use the Codex answer.
+
+Offline replay used the 14:49 session's three delegated inputs and recorded tool results.
+The intervals below run from the recorded tool completion to the original Codex final.
+
+| Display | Items returned | Original interval | Speech requests during replay |
+| --- | ---: | ---: | ---: |
+| Full menu | 83 | 1,775 ms | 1 |
+| Blended drinks and juices | 14 | 2,301 ms | 1 |
+| New item | 1 | 2,020 ms | 1 |
+
+All three requests reached the simulated app-server before the recorded final was supplied.
+These intervals measure the wait bypassed in the application. They exclude speech synthesis,
+network and speaker playback. Measure end of guest speech to first useful audio on the device
+after rollout. Keep greetings and acknowledgments separate from useful answers.
+
+Run `.venv/bin/python -m pytest -q tests/test_voice_handoff.py tests/test_voice_client_handoff.py`
+for the offline display, interruption, delayed acknowledgment and fallback tests.

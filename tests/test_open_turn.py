@@ -137,8 +137,10 @@ def test_the_kiosk_keeps_waiting_while_words_keep_arriving(svc):
 def test_the_kiosk_does_not_act_while_trend_is_speaking(svc):
     async def run():
         host, on_event = await open_turn_host(svc)
-        host.playing = True
         await guest_turn(on_event)
+        # A guest turn interrupts existing playback. Simulate speech that
+        # starts while the turn is still open, before the watchdog wakes.
+        host.playing = True
         await asyncio.sleep(WAIT * 2.5)
         assert host.codex.turns == []
         host.playing = False

@@ -51,13 +51,14 @@ def test_both_transports_keep_codex_prompt_and_add_the_cafe_context_as_an_initia
     asyncio.run(run())
 
 
-def test_the_cafe_context_is_short_and_hands_every_request_to_codex():
+def test_realtime_handles_conversation_and_delegates_cafe_requests():
     flat = " ".join(VOICE_CONTEXT.split())
-    assert "hand every guest request to Codex right away" in flat
-    assert 'one short acknowledgement such as "Dạ." No narration or promises.' in flat
+    assert "Handle greetings, thanks and small talk directly" in flat
+    assert "hand every café request and correction to Codex immediately" in flat
+    assert "Skip routine acknowledgements" in flat
+    assert "stop speaking" in flat
     assert "Never say that something was shown, added, ordered or paid unless Codex said so" in flat
-    # Owner 2026-12-14: Codex's answer is said as written, one form of address, no forced "Dạ".
-    assert "say its answer as written, without adding facts" in flat
+    assert "Preserve every amount" in flat and "QR instructions exactly" in flat
     assert "Reply in the guest's language, Vietnamese or English (Vietnamese when unsure)" in flat
     assert 'call yourself "em" and the guest "anh chị"' in flat
     assert len(flat.split()) < 150, "short: the 645-word voice prompt made the voice answer itself"

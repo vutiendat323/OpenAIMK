@@ -116,7 +116,7 @@ def test_backing_codex_has_entire_catalog_while_voice_delegates_without_copying_
         voice = next(params for method, params in captured if method == "thread/realtime/start")
         context = voice["initialItems"][0]["text"]
         assert "You do not know the menu" in context
-        assert "hand every guest request to Codex" in context
+        assert "hand every café request and correction to Codex" in context
         assert "03d9fe8299" not in json.dumps(voice, ensure_ascii=False)
         await native.stop_voice("guest")
         assert "guest" not in native.instructions

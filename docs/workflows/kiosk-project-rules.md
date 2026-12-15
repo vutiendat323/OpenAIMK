@@ -34,8 +34,9 @@ and test counts describe their recorded runs, not current runtime state.
 
 ## Behavior to preserve
 
-- Voice tone (updated 2026-12-15): speak like friendly café staff. While Codex works, use one short
-  acknowledgment such as “Dạ.” without narrating or promising a result. Prefer one short sentence
+- Voice tone (updated 2026-12-15). Realtime handles greetings and small talk directly. Send café
+  requests, corrections and short ordering answers to Codex. Skip routine acknowledgments.
+  Use `say` as guidance and preserve all amounts and the next question. Prefer one short sentence
   for the answer and use more when the guest needs detail. Keep “em” and “anh chị” in Vietnamese.
   For discounts, say the percentage, points used and amount due when relevant. The screen shows the
   voucher name. Locked rules remain: exact QR payment sentence

@@ -1,8 +1,6 @@
 """Warm, natural spoken replies without weakening the checkout and payment contract.
 
-Since 2026-11-12 the realtime voice keeps Codex's own prompt plus the short `VOICE_CONTEXT`
-(tests/test_voice_start_policy.py) and hands every request to Codex, so these rules live in Codex's
-`INSTRUCTIONS`, which compose the answers the voice relays.
+Realtime handles conversation. Codex composes verified café replies for appendSpeech.
 """
 
 import re
@@ -40,7 +38,9 @@ def test_conversation_prefers_a_short_sentence_with_room_for_detail():
     assert "one short sentence when possible" in flat
     assert "Use more sentences when the guest needs detail" in flat
     assert "about 25 words" not in flat and "about 15 words" not in flat
-    assert "reply with exactly `say` and add nothing" in flat
+    assert "Use `say` as guidance" in flat
+    assert "keep every discount, points amount and total" in flat
+    assert "same next question" in flat
     assert "light emotion" in flat or "gentle emotion" in flat
     assert "Never read the menu" in flat
 
@@ -60,7 +60,7 @@ def test_trend_calls_itself_em_and_the_guest_anh_chi():
     assert "call yourself 'em' and the guest 'anh chị'" in flat
     assert 'call yourself "em" and the guest "anh chị"' in VOICE_CONTEXT
     assert 'start with "Dạ"' not in VOICE_CONTEXT, "no forced opening word"
-    assert "in your own words" not in VOICE_CONTEXT, "Codex's answer is said as written"
+    assert "without adding facts" in VOICE_CONTEXT
     for sentence in (
         PAY,
         PLACE,

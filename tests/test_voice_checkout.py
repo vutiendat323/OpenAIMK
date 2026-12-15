@@ -292,7 +292,7 @@ def test_the_prompt_asks_before_paying_and_locks_a_placed_order():
     flat = " ".join(INSTRUCTIONS.split())
     assert "ASK BEFORE PAYING" in flat
     # 2026-12-03: the pay question is the held cart's `say` (tests/test_next_say.py).
-    assert "Reply with its `say`, which asks the one thing still owed" in flat
+    assert "Ask what `say` still needs" in flat
     assert "never place an order without the guest's yes" in flat.lower()
     assert "PLACED ORDERS ARE LOCKED" in flat
     assert "Dạ, đơn này đã chốt rồi ạ. Anh chị có muốn thanh toán đơn này trước không ạ?" in flat

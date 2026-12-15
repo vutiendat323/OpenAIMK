@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import menu_knowledge
-from .voice_handoff import speakable_text
+from .voice_handoff import Delegation, delegated_request, menu_reply, speakable_text
 
 # Codex notifications the kiosk receives for its own thread. `turn/started` tells it Codex
 # took up work, so a voice that promised but never delegated can be caught (2026-11-06).
@@ -108,16 +108,16 @@ def compact_catalog(catalog, knowledge=None):
 # context. 2026-11-12 (output/voice-config-ab-2026-11-12): the Codex CLI pattern handed 11/12
 # guest requests to Codex, the earlier 645-word voice `prompt` 7/12; sending this text as the
 # `prompt` instead replaced Codex's own and live 0/7 turns were handed over. Codex's INSTRUCTIONS
-# compose the answers the voice relays.
+# govern café operations. Realtime owns the conversation.
 VOICE_CONTEXT = (
     "You are Trend, the voice of the Trend Coffee kiosk. Reply in the guest's language, "
     "Vietnamese or English (Vietnamese when unsure), warmly and naturally. In Vietnamese call "
-    'yourself "em" and the guest "anh chị", never "mình", "con", "tôi" or "bạn". Expect words like '
-    "thực đơn, cam tươi, trà, cà phê, mang đi, tại quán, ghi chú, thanh toán. You do not "
-    "know the menu, the cart, orders or payments: hand every guest request to Codex right away and "
-    'say just one short acknowledgement such as "Dạ." No narration or promises. '
-    "When Codex answers, say its answer as "
-    "written, without adding facts. Never say that something was shown, added, ordered or paid "
+    'yourself "em" and the guest "anh chị", never "mình", "con", "tôi" or "bạn". '
+    "Handle greetings, thanks and small talk directly. You do not know the menu, cart or payments. "
+    "Always hand every café request and correction to Codex immediately, including short answers "
+    "to ordering questions. When interrupted, stop speaking and listen. Skip routine acknowledgements, "
+    "narration and promises. Relay results once, naturally, without adding facts. Preserve every amount "
+    "and repeat QR instructions exactly. Never say that something was shown, added, ordered or paid "
     "unless Codex said so. After a paid confirmation, say exactly: "
     '"Anh chị lấy thẻ và nhận nước tại quầy bên trong giúp em nhé."'
 )
@@ -234,7 +234,8 @@ class CodexVoice:
         self.client_handoffs = os.environ.get("TREND_VOICE_HANDOFF", "server").strip() == "client"
         self.handoff_metrics = {"handoff_spoken": 0, "handoff_failed": 0, "handoff_skipped": 0}
         self._live_calls = set()  # threads whose realtime call is up
-        self._delegated_turns = {}  # thread -> Codex turns the voice handed over
+        self._delegations: dict[str, Delegation] = {}
+        self._seen_inputs = {}  # item/started and item/completed can report the same input
         self._speech_locks = {}  # thread -> one appendSpeech at a time, in completion order
 
     def environment(self):
@@ -437,6 +438,28 @@ class CodexVoice:
             **({"clientManagedHandoffs": True} if self.client_handoffs else {}),
         }
 
+    def _supersede_speech(self, thread):
+        current = self._delegations.pop(thread, None)
+        if current and current.speaking:
+            # Native playback handles the cut. Release the lock without waiting
+            # up to five seconds for an old appendSpeech acknowledgement.
+            current.speaking.cancel()
+
+    def guest_started(self, thread):
+        if current := self._delegations.get(thread):
+            current.guest_started = True
+
+    def guest_words(self, thread, text):
+        # A silent native turn is not an interruption. A delegation that arrived
+        # before its own transcript has already replaced the marked one.
+        current = self._delegations.get(thread)
+        if not current or not current.guest_started:
+            return
+        # A brief backchannel can arrive while the guest waits for a result.
+        # A new delegation still supersedes this one even for a short yes.
+        if text.casefold().strip(" .,!…?") not in ("", "ừ", "ừm", "ờ", "uh", "mm"):
+            self._supersede_speech(thread)
+
     def _client_handoff(self, method, thread, params):
         """CLI-style voice: say a delegated turn's finished answer. Never awaits: it runs in
         the reader loop, which must stay free to read the appendSpeech reply."""
@@ -447,30 +470,47 @@ class CodexVoice:
         item = params.get("item") or {}
         turn = params.get("turnId")
         if item.get("type") == "userMessage":
-            # The CLI's own test (realtime_delegation_input): the voice handed this turn over.
-            texts = [
-                str(c.get("text", "")) for c in item.get("content") or [] if isinstance(c, dict)
-            ]
-            if turn and any("<realtime_delegation>" in text for text in texts):
-                self._delegated_turns.setdefault(thread, set()).add(turn)
+            request = delegated_request(item)
+            if turn and request is not None:
+                key = (turn, item.get("id") or request)
+                seen = self._seen_inputs.setdefault(thread, set())
+                if key not in seen:
+                    seen.add(key)
+                    self._supersede_speech(thread)
+                    self._delegations[thread] = Delegation(turn, request)
             return
         if method != "item/completed" or item.get("type") != "agentMessage":
             return
-        delegated = turn in self._delegated_turns.get(thread, ())
-        text = speakable_text(item) if delegated else None
+        current = self._delegations.get(thread)
+        text = speakable_text(item) if current and current.turn == turn else None
         if text is None:
             self.handoff_metrics["handoff_skipped"] += 1
             return
-        task = asyncio.create_task(self._speak(thread, text))
+        self._queue_speech(thread, current, text)
+
+    def _queue_speech(self, thread, current, text, *, menu=False):
+        lock = self._speech_locks.setdefault(thread, asyncio.Lock())
+        task = asyncio.create_task(self._speak(thread, current, text, lock, menu=menu))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    async def _speak(self, thread, text):
-        lock = self._speech_locks.setdefault(thread, asyncio.Lock())
+    async def _speak(self, thread, current, text, lock, *, menu):
         async with lock:
+            if (
+                thread not in self._live_calls
+                or self._delegations.get(thread) is not current
+                or (menu and current.tools != 1)
+                or (current.menu_spoken and current.tools == 1)
+            ):
+                self.handoff_metrics["handoff_skipped"] += 1
+                return
+            current.speaking = asyncio.current_task()
             try:
                 await self.append_speech(thread, text)
             except Exception as error:
+                # An acknowledgement timeout can mean speech is already playing.
+                if menu and isinstance(error, TimeoutError):
+                    current.menu_spoken = True
                 self.handoff_metrics["handoff_failed"] += 1
                 logging.getLogger(__name__).warning(
                     "Codex answer not spoken at %s: %s",
@@ -478,11 +518,16 @@ class CodexVoice:
                     type(error).__name__,
                 )
                 return
+            finally:
+                current.speaking = None
+            if menu:
+                current.menu_spoken = True
             self.handoff_metrics["handoff_spoken"] += 1
 
     def _forget_call(self, thread):
         self._live_calls.discard(thread)
-        self._delegated_turns.pop(thread, None)
+        self._supersede_speech(thread)
+        self._seen_inputs.pop(thread, None)
         self._speech_locks.pop(thread, None)
 
     async def _write(self, message):
@@ -552,7 +597,12 @@ class CodexVoice:
                             }
                         )
                     else:
-                        task = asyncio.create_task(self._tool(message))
+                        current = self._delegations.get(thread)
+                        if current and current.turn == params.get("turnId"):
+                            current.tools += 1
+                        else:
+                            current = None
+                        task = asyncio.create_task(self._tool(message, current))
                         self.tasks.add(task)
                         task.add_done_callback(self.tasks.discard)
                     continue
@@ -600,7 +650,7 @@ class CodexVoice:
                         {"threadId": thread, "reason": "codex_process_closed"},
                     )
 
-    async def _tool(self, message):
+    async def _tool(self, message, current=None):
         params = message["params"]
         try:
             callback = self.callbacks[params["threadId"]][0]
@@ -617,6 +667,20 @@ class CodexVoice:
                 "contentItems": [{"type": "inputText", "text": json.dumps({"error": code})}],
                 "success": False,
             }
+        else:
+            thread = params["threadId"]
+            if (
+                current
+                and current.tools == 1
+                and params.get("tool") == "kiosk_menu"
+                and self._delegations.get(thread) is current
+                and thread in self._live_calls
+                and thread in self.callbacks
+                and self.callbacks[thread][0] is callback
+            ):
+                text = menu_reply(current.request, params.get("arguments") or {}, result)
+                if text:
+                    self._queue_speech(thread, current, text, menu=True)
         with contextlib.suppress(OSError, RuntimeError):
             await self._write({"id": message["id"], "result": content})
 

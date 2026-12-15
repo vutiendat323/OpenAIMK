@@ -83,18 +83,20 @@ def client_codex(tmp_path, *, client=True, live=True):
     return codex
 
 
-def delegated(server, turn="u"):
+def delegated(server, turn="u", request="Cho mình một trà lê", method="item/started", ident=None):
     server.feed(
         {
-            "method": "item/started",
+            "method": method,
             "params": {
                 "threadId": "t",
                 "turnId": turn,
                 "item": {
                     "type": "userMessage",
-                    "id": "in-" + turn,
+                    "id": ident or "in-" + turn,
                     "clientId": None,
-                    "content": [{"type": "text", "text": DELEGATION, "text_elements": []}],
+                    "content": [
+                        {"type": "text", "text": DELEGATION.replace("Cho mình một trà lê", request)}
+                    ],
                 },
             },
         }
@@ -123,6 +125,187 @@ def tool_call(server, ident=99):
             "params": {"threadId": "t", "tool": "kiosk_menu", "arguments": {}},
         }
     )
+
+
+def menu_call(server, turn="u", args=None):
+    server.feed(
+        {
+            "id": 99,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "t",
+                "turnId": turn,
+                "tool": "kiosk_menu",
+                "arguments": args or {},
+            },
+        }
+    )
+
+
+def menu_server(tmp_path, speech="ok"):
+    codex = client_codex(tmp_path)
+
+    async def menu(params):
+        return {"items": [{"id": "a", "name": "Ép Cam", "category": "nước ép"}]}
+
+    codex.callbacks["t"] = (menu, codex.callbacks["t"][1])
+    return codex, FakeAppServer(codex, speech)
+
+
+def test_menu_is_spoken_before_final_once_even_with_a_slow_ack(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path, 0.08)
+        delegated(server, request="Bạn vào thực đơn")
+        menu_call(server)
+        reader = asyncio.create_task(codex._read())
+        await asyncio.sleep(0.03)
+        assert server.tool_replies(99)[0]["result"]["success"]
+        assert [s["text"] for s in server.speeches()] == ["Thực đơn đây ạ."]
+        delegated(server, request="Bạn vào thực đơn", method="item/completed")
+        answer(server, "Lặp lại.")
+        await asyncio.sleep(0.12)
+        server.reader.feed_eof()
+        await reader
+        assert len(server.speeches()) == 1
+        assert codex.handoff_metrics["handoff_spoken"] == 1
+
+    asyncio.run(run())
+
+
+def test_rejected_early_speech_falls_back_to_codex(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path, "error")
+        delegated(server, request="Cho mình xem menu")
+        menu_call(server)
+        reader = asyncio.create_task(codex._read())
+        await asyncio.sleep(0.04)
+        server.speech = "ok"
+        answer(server, "Câu của Codex.")
+        await asyncio.sleep(0.04)
+        server.reader.feed_eof()
+        await reader
+        assert [s["text"] for s in server.speeches()] == ["Thực đơn đây ạ.", "Câu của Codex."]
+        assert codex.handoff_metrics["handoff_spoken"] == 1
+
+    asyncio.run(run())
+
+
+def test_correction_replaces_old_pending_and_queued_answers(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path)
+        lock = codex._speech_locks.setdefault("t", asyncio.Lock())
+        async with lock:
+            delegated(server, request="Mở menu")
+            menu_call(server)
+            reader = asyncio.create_task(codex._read())
+            await asyncio.sleep(0.03)
+            answer(server, "Câu đang chờ.")
+            delegated(server, turn="v", request="À không, cho xem món mới.")
+            delegated(server, method="item/completed", request="Mở menu")
+            answer(server, "Câu cũ đến muộn.")
+            answer(server, "Món mới đây ạ.", turn="v")
+            await asyncio.sleep(0.03)
+        await asyncio.sleep(0.05)
+        server.reader.feed_eof()
+        await reader
+        assert server.tool_replies(99)
+        assert [s["text"] for s in server.speeches()] == ["Món mới đây ạ."]
+
+    asyncio.run(run())
+
+
+def test_backchannel_keeps_the_pending_answer_and_new_input_can_steer_the_same_turn(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path)
+        delegated(server, request="Mở menu")
+        menu_call(server)
+        reader = asyncio.create_task(codex._read())
+        await asyncio.sleep(0.04)
+        delegated(server, ident="correction")
+        await asyncio.sleep(0.03)
+        codex.guest_started("t")
+        codex.guest_words("t", " Ừm.")
+        answer(server, "Anh chị dùng tại quán hay mang đi ạ?")
+        await asyncio.sleep(0.04)
+        server.reader.feed_eof()
+        await reader
+        assert [s["text"] for s in server.speeches()] == [
+            "Thực đơn đây ạ.",
+            "Anh chị dùng tại quán hay mang đi ạ?",
+        ]
+
+    asyncio.run(run())
+
+
+def test_late_tool_result_still_returns_to_codex_without_speaking(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path)
+        started, complete = asyncio.Event(), asyncio.Event()
+
+        async def slow_menu(params):
+            started.set()
+            await complete.wait()
+            return {"items": [{"id": "a"}]}
+
+        codex.callbacks["t"] = (slow_menu, codex.callbacks["t"][1])
+        delegated(server, request="Mở menu")
+        menu_call(server)
+        reader = asyncio.create_task(codex._read())
+        await asyncio.wait_for(started.wait(), 1)
+        codex.guest_started("t")
+        codex.guest_words("t", "Đổi ý rồi")
+        complete.set()
+        await asyncio.sleep(0.04)
+        server.reader.feed_eof()
+        await reader
+        assert server.tool_replies(99)[0]["result"]["success"]
+        assert not server.speeches()
+
+    asyncio.run(run())
+
+
+def test_correction_does_not_wait_for_a_missing_ack_of_old_speech(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path, "never")
+        delegated(server, request="Mở menu")
+        menu_call(server)
+        reader = asyncio.create_task(codex._read())
+        async with asyncio.timeout(1):
+            while not server.speeches():
+                await asyncio.sleep(0.005)
+            server.speech = "ok"
+            delegated(server, turn="v")
+            answer(server, "Đổi sang trà lê ạ.", turn="v")
+            while len(server.speeches()) < 2 or codex.pending:
+                await asyncio.sleep(0.005)
+        server.reader.feed_eof()
+        await reader
+        assert server.speeches()[-1]["text"] == "Đổi sang trà lê ạ."
+        assert codex.handoff_metrics["handoff_failed"] == 0
+
+    asyncio.run(run())
+
+
+def test_new_guest_words_supersede_pending_answer_before_next_delegation(tmp_path):
+    async def run():
+        codex, server = menu_server(tmp_path)
+        delegated(server)
+        reader = asyncio.create_task(codex._read())
+        await asyncio.sleep(0.03)
+        codex.guest_started("t")
+        codex.guest_words("t", "À không")
+        answer(server, "Câu cũ.")
+        codex.guest_started("t")
+        delegated(server, turn="v")
+        await asyncio.sleep(0.03)
+        codex.guest_words("t", "Cho mình một trà lê")  # already delegated
+        answer(server, "Câu mới.", turn="v")
+        await asyncio.sleep(0.04)
+        server.reader.feed_eof()
+        await reader
+        assert [s["text"] for s in server.speeches()] == ["Câu mới."]
+
+    asyncio.run(run())
 
 
 async def drive(codex, server, seconds=0.15):
@@ -311,12 +494,16 @@ def test_the_speech_order_lock_outlives_a_reconnect(tmp_path):
 def test_stop_voice_forgets_the_thread(tmp_path):
     async def run():
         codex = client_codex(tmp_path)
-        codex._delegated_turns["t"] = {"u"}
+        server = FakeAppServer(codex)
+        delegated(server)
+        await drive(codex, server, 0.03)
+        assert "t" in codex._delegations and "t" in codex._seen_inputs
         codex._speech_locks["t"] = asyncio.Lock()
         codex.process = SimpleNamespace(returncode=1)
         await codex.stop_voice("t")
         assert "t" not in codex._live_calls
-        assert "t" not in codex._delegated_turns and "t" not in codex._speech_locks
+        assert "t" not in codex._delegations and "t" not in codex._speech_locks
+        assert "t" not in codex._seen_inputs
 
     asyncio.run(run())
 
