@@ -4,7 +4,7 @@ Designed for the "khách đứng gần" scenario where hard onset holds, binary 
 raw-mix CAM++ rejections chop real Vietnamese words:
 
 - Phase 1 (before enrolment): 0 ms hold continuous passthrough while passively collecting
-  3.0 s of clean solo guest speech (`guest_asd >= 0.70`, not playing, no other face talking, and
+  3.0 s of clean solo guest speech (`guest_asd >= 0.55`, not playing, no other face talking, and
   Silero VAD speech when loaded — Silero is NEVER used to drop/zero forwarded audio).
 - Phase 2 (after 3 s enrolment): Always-On contiguous 40 ms causal VoxLock v2 streaming with
   1 look-ahead packet (40 ms >= 24 ms OLA lag; ~9 ms GPU per 40 ms packet on RTX 3060).
@@ -44,12 +44,13 @@ logger = logging.getLogger("trendcoffee.voxlock_thin")
 SAMPLE_RATE = 16000
 ENROL_S = 3.0
 ENROL_BYTES = int(ENROL_S * SAMPLE_RATE * 2)  # 96_000 bytes = 48_000 int16 samples
-ENROL_MIN_ASD = 0.70
+ENROL_MIN_ASD = 0.55
 ENROL_MIN_DBFS = -36.0
 ENROL_VAD_MIN = 0.30
 DISTANCE_GRACE_S = 1.2
 ACTIVE_OUT_DBFS = -42.0
 BARGE_OUT_DBFS = -34.0
+BARGE_MIN_ASD = 0.70
 PRE_ENROL_ACTIVE_DBFS = -28.0
 ASD_WAIT_S = 0.04
 TSE_TIMEOUT_S = 0.5
@@ -475,7 +476,7 @@ class ThinVoxLockSession:
             if (
                 playing
                 and guest_asd is not None
-                and guest_asd >= ENROL_MIN_ASD
+                and guest_asd >= BARGE_MIN_ASD
                 and (vad_speech or rms >= PRE_ENROL_ACTIVE_DBFS)
             ):
                 accepted, reason = True, "kept_barge_in"
@@ -711,7 +712,7 @@ class ThinVoxLockSession:
             staged.playing
             and out_rms >= BARGE_OUT_DBFS
             and eff_asd is not None
-            and eff_asd >= ENROL_MIN_ASD
+            and eff_asd >= BARGE_MIN_ASD
         ):
             accepted, reason = True, "kept_barge_in"
         elif out_rms >= ACTIVE_OUT_DBFS:

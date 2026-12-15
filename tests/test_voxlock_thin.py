@@ -564,7 +564,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result[0]["stay_m"] == 1.0
     assert result[0]["guest_asd"] == 0.3
     assert result[0]["other_speech_sources"] == ["asd"]
-    assert result[0]["min_asd"] == 0.7 and result[0]["min_rms_dbfs"] == -36
+    assert result[0]["min_asd"] == 0.55 and result[0]["min_rms_dbfs"] == -36
     assert result[0]["latest_asd_latency_ms"] == 23.2
     assert result[0]["decision_delay_ms"] >= 0
     assert result[1]["reasons"] == ["asd_missing"]
@@ -580,6 +580,50 @@ with tempfile.TemporaryDirectory() as tmp:
         ["session_closed"],
     ]
     assert all(r["status"] == "skipped" for r in result[6:])
+
+
+def test_native_enrolment_min_asd_threshold_boundary():
+    result = _run("""
+import tempfile
+from pathlib import Path
+
+class BoundaryFaces(Faces):
+    def active_speaker(self, track, t0, t1, *, stream_id, now):
+        if track == 7 and stream_id == 's1':
+            return 0.55 if t0 < 1000.02 else 0.54
+        return super().active_speaker(track, t0, t1, stream_id=stream_id, now=now)
+
+async def main(directory):
+    sent = []
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append(reason)
+
+    session = ThinVoxLockSession(
+        7, Bridge(), BoundaryFaces(), FakeVoxLock(), on_pcm, lambda record: None,
+        native_turns=True, stay_m=1.0, log_dir=directory,
+    )
+    await session.start()
+    try:
+        for _ in range(6):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: len(sent) == 6)
+    finally:
+        await session.close()
+    rows = [json.loads(line) for line in next(directory.glob('native-*.jsonl')).read_text().splitlines()]
+    report([rows[0]['enrolment'], rows[1]['enrolment']])
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(Path(tmp)))
+""")
+    assert result[0]["status"] == "selected"
+    assert result[0]["reasons"] == []
+    assert result[0]["guest_asd"] == 0.55
+    assert result[0]["min_asd"] == 0.55
+    assert result[1]["status"] == "rejected"
+    assert result[1]["reasons"] == ["asd_low"]
+    assert result[1]["guest_asd"] == 0.54
+    assert result[1]["min_asd"] == 0.55
 
 
 def test_native_enrolment_prefers_near_guest_unless_asd_confirms_another_speaker():
