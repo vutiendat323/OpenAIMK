@@ -48,6 +48,8 @@ class EvalShop:
             return self.ok({"accessToken": "h." + part.decode().rstrip("=") + ".s"})
         if path == "/auth/profile":
             return self.ok({"slug": STAFF_SLUG})
+        if path == "/tables":
+            return self.ok([{"slug": "eval-table", "name": "1", "status": "available"}])
         if path == "/user":
             member = {"slug": MEMBER_SLUG, "phonenumber": PHONE, "firstName": "An"}
             return self.ok(
@@ -203,6 +205,23 @@ PAY = r"thanh toán|trả bằng|vietqr|đặt (đơn|luôn)"
 LATTE, TAKE = "Cho mình một latte", "Mang đi, không ghi chú gì"
 
 CASES = {
+    "voice_note_then_pay": Case(
+        ["Cho mình cà phê đen", "Không đường, ít đá. Thanh toán giúp mình"],
+        {
+            0: lambda s: first(cart(s, cà_phê_đen=1), ask(s, HOW)),
+            1: lambda s: first(
+                one_qr(s),
+                "" if any(
+                    "không đường" in line.get("note", "").lower()
+                    and "ít đá" in line.get("note", "").lower()
+                    for call in s.calls if call["tool"] == "kiosk_checkout"
+                    for line in call["args"].get("lines", [])
+                ) else "missing drink note",
+            ),
+        },
+        yes_at=1,
+        ordering={0},
+    ),
     "no_fulfillment": Case(
         [LATTE, TAKE, "Có, VietQR nha"],
         {

@@ -9,6 +9,7 @@ answer or one that asks structured questions; a leading `[FINAL]` is dropped; an
 
 import asyncio
 import re
+import time
 from dataclasses import dataclass, field
 
 MAX_SPEAKABLE_TOKENS = 990
@@ -23,6 +24,8 @@ class Delegation:
     turn: str
     request: str
     input_generation: int
+    source: str = "realtime"
+    started: float = field(default_factory=time.monotonic)
     tools: int = 0
     menu_spoken: bool = False
     speaking: asyncio.Task | None = None
@@ -39,6 +42,14 @@ class VoiceInputs:
     # A correction can reuse a Codex turn. Keep the generation of each
     # message from item/started until completion. None marks a consumed item.
     agent_items: dict[tuple[str, str], int | None] = field(default_factory=dict)
+    latest: str | None = None
+    heard_at: float = 0.0
+    handled: bool = False
+    recovered: str = ""
+    pending: dict[str, tuple[int, str, float]] = field(default_factory=dict)
+    blocked: set[str] = field(default_factory=set)
+    partial: set[str] = field(default_factory=set)
+    turns: dict[str, Delegation] = field(default_factory=dict)
 
     def advance(self):
         self.input_generation += 1
@@ -56,15 +67,65 @@ class VoiceInputs:
                 return
             self.transcripts.add(turn_id)
         self.advance()
+        self.latest = turn_id
+        self.heard_at = time.monotonic()
+        self.handled = False
+        self.recovered = ""
 
-    def delegate(self, turn: str, item_id: str, request: str):
+    def delegate(self, turn: str, item_id: str, request: str, *, source="realtime", started=None):
         key = (turn, item_id)
         if key in self.seen_inputs:
             return
         self.seen_inputs.add(key)
+        if source == "realtime":
+            if self.recovered and words_key(request) == self.recovered:
+                # A delayed native handoff may start a second turn or steer the first.
+                if not self.delegation or self.delegation.turn != turn:
+                    self.blocked.add(turn)
+                return
+            # A fresh native request may steer a previous turn.
+            self.blocked.discard(turn)
+            self.partial.discard(turn)
+            self.handled = True
+            started = self.heard_at or time.monotonic()
         if self.delegation is not None or self.input_generation == 0:
             self.advance()
-        self.delegation = Delegation(turn, request, self.input_generation)
+        self.delegation = Delegation(
+            turn, request, self.input_generation, source, started or time.monotonic()
+        )
+        self.turns[turn] = self.delegation
+
+    def notice(self, turn, item_id, text):
+        """Only the echo of a locally submitted turn can own a kiosk reply."""
+        pending = self.pending.pop(text, None)
+        if pending is None:
+            return
+        generation, source, started = pending
+        if source == "partial":
+            self.partial.add(turn)
+        if generation != self.input_generation:
+            if source != "notice":
+                self.blocked.add(turn)
+            return
+        self.delegate(turn, item_id, "", source=source, started=started)
+
+    def tool_rejection(self, turn, name, args):
+        """Enforce partial-speech limits even if the agent ignores the recovery instruction."""
+        if turn in self.blocked:
+            return "duplicate_or_stale_request"
+        owner = self.turns.get(turn)
+        if owner and owner.source in ("partial", "recovery") and owner is not self.delegation:
+            return "superseded_recovery"
+        if turn in self.partial:
+            allowed = (
+                name == "kiosk_menu"
+                or (name == "kiosk_checkout" and args.get("hold") is True)
+                or (name == "kiosk_cart" and args.get("action") == "view")
+                or (name == "kiosk_scan" and args.get("action") == "open")
+            )
+            if not allowed:
+                return "incomplete_guest_input"
+        return None
 
     def agent_item(self, turn: str, item_id: str, *, completed: bool) -> Delegation | None:
         current = self.delegation
@@ -77,6 +138,23 @@ class VoiceInputs:
         if completed and generation == self.input_generation:
             return current
         return None
+
+
+def words_key(text):
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+# A backup for explicit café requests, never a general small-talk router.
+_CAFE = re.compile(
+    r"\b(?:cà phê|cafe|bạc xỉu|trà|latte|espresso|americano|menu|thực đơn|"
+    r"(?:ít|không|thêm|bớt|nhiều) (?:đường|đá|sữa)|mang đi|tại (?:quán|bàn)|"
+    r"thành viên|tích điểm|dùng điểm|trả bằng xu|thanh toán|"
+    r"coffee|tea|no sugar|less ice|takeaway|to go|member|pay)\b"
+)
+
+
+def cafe_request(text):
+    return bool(_CAFE.search(words_key(text)))
 
 
 def delegated_request(item: dict) -> str | None:

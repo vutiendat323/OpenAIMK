@@ -14,7 +14,14 @@ from collections import Counter
 from pathlib import Path
 
 from . import menu_knowledge
-from .voice_handoff import VoiceInputs, delegated_request, menu_reply, speakable_text
+from .voice_handoff import (
+    VoiceInputs,
+    cafe_request,
+    delegated_request,
+    menu_reply,
+    speakable_text,
+    words_key,
+)
 
 # Codex notifications the kiosk receives for its own thread. `turn/started` tells it Codex
 # took up work, so a voice that promised but never delegated can be caught (2026-11-06).
@@ -115,11 +122,12 @@ VOICE_CONTEXT = (
     'In Vietnamese call yourself "em" and the guest "anh chị"; avoid other forms of address. '
     "Handle greetings, thanks and small talk directly. "
     'For "nghe rõ không?", "Em nghe rõ ạ." is enough. '
-    "Let unfinished thoughts continue. A brief listening cue is enough. "
+    "Let unfinished thoughts continue. Use brief listening cues. "
     "Vary openings. Skip sales questions in small talk. Skip routine acknowledgements and promises. "
     "You do not know the menu, cart or payments. "
-    "Always hand every café request and correction to Codex immediately, including short answers "
-    "to ordering questions. When interrupted, stop speaking and listen. "
+    "Always hand every café request and correction to Codex immediately, including answers "
+    'to ordering questions, "Không đường, ít đá", "Mình là thành viên" and payment requests. '
+    "When interrupted, stop speaking and listen. "
     "Relay only verified Codex results, once, without adding facts. Preserve every amount "
     "and repeat QR instructions exactly. End verified paid replies with "
     '"Anh chị lấy thẻ và nhận nước tại quầy bên trong giúp em nhé."'
@@ -441,8 +449,62 @@ class CodexVoice:
         }
 
     def guest_input(self, thread, turn_id):
+        """Return whether this transcript still needs a delegation timer."""
         if self.client_handoffs and thread in self._live_calls:
-            self._voice_inputs.setdefault(thread, VoiceInputs()).transcript(turn_id)
+            inputs = self._voice_inputs.setdefault(thread, VoiceInputs())
+            inputs.transcript(turn_id)
+            return inputs.latest == turn_id and not inputs.handled
+        return False
+
+    async def recover_guest(self, thread, turn_id, words, *, complete):
+        inputs = self._voice_inputs.get(thread)
+        if (
+            not self.client_handoffs
+            or thread not in self._live_calls
+            or not inputs
+            or not turn_id
+            or inputs.latest != turn_id
+            or inputs.handled
+            or self.running_turn(thread)
+            or not cafe_request(words)
+        ):
+            return False
+        source = "recovery" if complete else "partial"
+        instruction = (
+            "Handle this completed request once, checking existing changes first."
+            if complete
+            else "This transcript is incomplete. Clarify ambiguous words. You may show the menu, "
+            "open member sign-in or hold a clearly requested cart edit. Never place an order, "
+            "take payment or treat partial speech as consent."
+        )
+        text = (
+            f"Kiosk notice, missed voice request. {instruction} "
+            "Only the following quoted words are guest speech: "
+            + json.dumps(words[:500], ensure_ascii=False)
+        )
+        inputs.handled = True
+        inputs.recovered = words_key(words)
+        await self.start_turn(thread, text, source=source)
+        return True
+
+    def _handoff_log(self, thread, outcome, current=None, *, reason="-", turn=None):
+        inputs = self._voice_inputs.get(thread)
+        generation = (
+            current.input_generation if current else inputs.input_generation if inputs else -1
+        )
+        elapsed = round((time.monotonic() - current.started) * 1000) if current else -1
+        logging.getLogger(__name__).warning(
+            "Voice handoff at %s thread=%.8s turn=%.13s generation=%s source=%s "
+            "outcome=%s reason=%s elapsed_ms=%d",
+            time.strftime("%H:%M:%S"),
+            thread,
+            turn or (current.turn if current else "-"),
+            generation,
+            current.source if current else "-",
+            outcome,
+            reason,
+            elapsed,
+        )
 
     def _can_speak(self, thread, current):
         inputs = self._voice_inputs.get(thread)
@@ -464,19 +526,38 @@ class CodexVoice:
         turn = params.get("turnId")
         inputs = self._voice_inputs.setdefault(thread, VoiceInputs())
         if item.get("type") == "userMessage":
+            previous = inputs.delegation
             request = delegated_request(item)
             if turn and request is not None:
                 inputs.delegate(turn, item.get("id") or request, request)
+            elif turn:
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        inputs.notice(turn, item.get("id") or part["text"], part["text"])
+            if inputs.delegation is not previous:
+                self._handoff_log(thread, "started", inputs.delegation)
             return
         if item.get("type") != "agentMessage":
             return
         completed = method == "item/completed"
+        key = (turn, item.get("id"))
+        duplicate = key in inputs.agent_items and inputs.agent_items[key] is None
         current = inputs.agent_item(turn, item.get("id"), completed=completed)
         if not completed:
             return
         text = speakable_text(item) if current else None
         if text is None:
             self.handoff_metrics["handoff_skipped"] += 1
+            owner = inputs.turns.get(turn)
+            if duplicate:
+                reason = "duplicate"
+            elif current:
+                reason = "not_speakable"
+            elif turn in inputs.blocked:
+                reason = "duplicate_or_stale_request"
+            else:
+                reason = "stale" if owner else "unowned"
+            self._handoff_log(thread, "skipped", owner, reason=reason, turn=turn)
             return
         self._queue_speech(thread, current, text)
 
@@ -494,15 +575,27 @@ class CodexVoice:
                 or (current.menu_spoken and current.tools == 1)
             ):
                 self.handoff_metrics["handoff_skipped"] += 1
+                reason = (
+                    "stale"
+                    if not self._can_speak(thread, current)
+                    else "menu_already_sent"
+                    if current.menu_spoken
+                    else "multiple_tools"
+                )
+                self._handoff_log(thread, "skipped", current, reason=reason)
                 return
             current.speaking = asyncio.current_task()
             try:
                 await self.append_speech(thread, text)
+            except asyncio.CancelledError:
+                self._handoff_log(thread, "cancelled", current, reason="superseded_or_closed")
+                raise
             except Exception as error:
                 # An acknowledgement timeout can mean speech is already playing.
                 if menu and isinstance(error, TimeoutError):
                     current.menu_spoken = True
                 self.handoff_metrics["handoff_failed"] += 1
+                self._handoff_log(thread, "failed", current, reason=type(error).__name__)
                 logging.getLogger(__name__).warning(
                     "Codex answer not spoken at %s: %s",
                     time.strftime("%H:%M:%S"),
@@ -514,6 +607,7 @@ class CodexVoice:
             if menu:
                 current.menu_spoken = True
             self.handoff_metrics["handoff_spoken"] += 1
+            self._handoff_log(thread, "sent", current, reason="menu" if menu else "final")
 
     def _forget_call(self, thread):
         self._live_calls.discard(thread)
@@ -644,6 +738,22 @@ class CodexVoice:
 
     async def _tool(self, message, current=None):
         params = message["params"]
+        inputs = self._voice_inputs.get(params["threadId"])
+        turn = params.get("turnId")
+        rejection = inputs and inputs.tool_rejection(
+            turn, params.get("tool"), params.get("arguments") or {}
+        )
+        if rejection:
+            self._handoff_log(
+                params["threadId"], "tool_blocked", current, reason=rejection, turn=turn
+            )
+            content = {
+                "contentItems": [{"type": "inputText", "text": json.dumps({"error": rejection})}],
+                "success": False,
+            }
+            with contextlib.suppress(OSError, RuntimeError):
+                await self._write({"id": message["id"], "result": content})
+            return
         try:
             callback = self.callbacks[params["threadId"]][0]
             result = await callback(params)
@@ -944,6 +1054,9 @@ class CodexVoice:
         if inputs := self._voice_inputs.get(thread_id):
             # The next NativePeer can reuse its predecessor's transcript IDs.
             inputs.transcripts.clear()
+            inputs.latest = None
+            inputs.recovered = ""
+            inputs.pending.clear()
         peer = self.peers.pop(thread_id, None)
         if peer:
             await peer.close()
@@ -1000,13 +1113,27 @@ class CodexVoice:
         """The id of the Codex turn running on the thread, from Codex's turn events, or None."""
         return self._running_turns.get(thread_id)
 
-    async def start_turn(self, thread_id, text):
+    async def start_turn(self, thread_id, text, *, source="notice"):
         """Run a Codex turn on the guest's thread; its answer reaches the realtime voice."""
-        await self.request(
-            "turn/start",
-            {"threadId": thread_id, "input": [{"type": "text", "text": text}]},
-            timeout=5,
-        )
+        inputs = None
+        if (
+            self.client_handoffs
+            and thread_id in self._live_calls
+            and text.startswith("Kiosk notice,")
+        ):
+            inputs = self._voice_inputs.setdefault(thread_id, VoiceInputs())
+            started = inputs.heard_at if source != "notice" else time.monotonic()
+            inputs.pending[text] = (inputs.input_generation, source, started)
+        try:
+            await self.request(
+                "turn/start",
+                {"threadId": thread_id, "input": [{"type": "text", "text": text}]},
+                timeout=5,
+            )
+        except BaseException:
+            if inputs:
+                inputs.pending.pop(text, None)
+            raise
 
     async def name_thread(self, thread_id, name):
         """A readable title in Codex's session list. Cosmetic: never raises."""

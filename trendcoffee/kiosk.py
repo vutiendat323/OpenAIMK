@@ -1730,10 +1730,56 @@ class InteractionHost:
         answered_mid_turn = [False]  # a Codex turn ran when the guest's last turn finished
 
         def cli_voice():
-            """CLI-style voice (TREND_VOICE_HANDOFF=client, owner 2026-12-14): Codex CLI /voice
-            has none of the kiosk's own voice patches (unbacked paid stop, wrong card stop,
-            promise takeover, open-turn handover, spoken drinks to the screen), so they are off."""
+            """Client speech ownership with a backup for missed café requests."""
             return getattr(self.codex, "client_handoffs", False) is True
+
+        recovery_timer = None
+
+        def client_input(turn_id, words, *, complete):
+            nonlocal recovery_timer
+            thread = self.thread_id
+            key = str(turn_id) if turn_id else None
+            if not self.codex.guest_input(thread, key):
+                return  # A late final must not cancel a newer request's timer.
+            if recovery_timer:
+                recovery_timer.cancel()
+            recover = getattr(self.codex, "recover_guest", None)
+            if not recover or not key:
+                return
+
+            async def wait_for_delegation():
+                nonlocal recovery_timer
+                wait = min(1.5, self.open_turn_wait) if complete else self.open_turn_wait
+                await asyncio.sleep(wait)
+                while (
+                    self.active
+                    and generation == self.generation
+                    and self.voice_connection is connection
+                ):
+                    if (
+                        self.playing
+                        or codex_running()
+                        or (
+                            self.last_accepted_audio_at
+                            and self.clock() - self.last_accepted_audio_at < wait
+                        )
+                    ):
+                        await asyncio.sleep(self.open_turn_poll)
+                        continue
+                    # A new transcript may cancel a timer, never an in-flight turn/start.
+                    recovery_timer = None
+                    try:
+                        if await recover(thread, key, words, complete=complete):
+                            self.audio_metrics["voice_recoveries"] = (
+                                self.audio_metrics.get("voice_recoveries", 0) + 1
+                            )
+                    except Exception:
+                        logging.getLogger(__name__).exception("Kiosk missed voice request failed")
+                    return
+
+            recovery_timer = asyncio.create_task(wait_for_delegation())
+            self.cleanup_tasks.add(recovery_timer)
+            recovery_timer.add_done_callback(self.cleanup_tasks.discard)
 
         # The QR sentence the kiosk had the voice say: when, and which reply carried it.
 
@@ -2095,7 +2141,7 @@ class InteractionHost:
                 transcript_buffers[key] = text
                 if cli_voice():
                     if role == "user" and hasattr(self.codex, "guest_input"):
-                        self.codex.guest_input(self.thread_id, str(turn_id))
+                        client_input(turn_id, text, complete=False)
                 elif (
                     role == "assistant"
                     and not paid_verified[0]
@@ -2129,7 +2175,7 @@ class InteractionHost:
                     reply_open[0] = False
                 if role == "user":
                     if cli_voice() and text.strip() and hasattr(self.codex, "guest_input"):
-                        self.codex.guest_input(self.thread_id, str(turn_id) if turn_id else None)
+                        client_input(turn_id, text, complete=True)
                     open_turn["open"] = False  # the voice closed the guest turn itself
                     self.activity_at = self.guest_activity_at = self.clock()
                     guard.guest(text, self.clock())
@@ -4083,7 +4129,7 @@ class InteractionHost:
             if thread and hasattr(self.codex, "start_turn"):
                 try:
                     await self.codex.start_turn(thread, text)
-                    # CLI-style voice says no kiosk turn's answer: the screen shows it instead.
+                    # Keep client-mode warnings visible even if speech is interrupted.
                     if getattr(self.codex, "client_handoffs", False) is not True:
                         return
                 except Exception:
