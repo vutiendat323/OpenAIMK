@@ -466,6 +466,23 @@ class TestFacesEventAsd:
         (track,) = _server(state, _cfg())._faces_event()["tracks"]
         assert track["asd"] is None and track["active_speaker_probability"] is None
 
+    def test_extra_track_result_is_also_attached_to_its_track(self):
+        state, window = _two_track_state_with_result()
+        state.asd.push_extra_crop(4, window.audio_t0 + 0.02, np.zeros((112, 112), np.uint8))
+        for k in range(25):
+            state.asd.push_extra_crop(4, window.audio_t0 + 0.02 + 0.04 * k,
+                                      np.zeros((112, 112), np.uint8))
+        extras = state.asd.extra_windows(window, offset_secs=0.0, now=time.time())
+        assert [w.track_id for w in extras] == [4]
+        assert state.asd.publish_extra(
+            AsdResult("s1", 4, window.audio_t0, np.full(25, 0.25, np.float32))
+        )
+        event = _server(state, _cfg())._faces_event()
+        tracks = {t["track_id"]: t for t in event["tracks"]}
+        assert tracks[3]["active_speaker_probability"] == pytest.approx(0.8)
+        assert tracks[4]["active_speaker_probability"] == pytest.approx(0.25)
+        assert tracks[4]["asd"]["t0"] == window.audio_t0
+
 
 def _publish(state, track_id=3, stream_id="s1"):
     """One real window for *stream_id* and a published result for it."""
@@ -641,6 +658,33 @@ class TestAsdPush:
         assert asyncio.run(scenario())
         assert len(calls) == 2
         assert [e["event"] for e in owner.events()].count("asd") == 1
+
+    def test_push_sends_both_primary_and_extra_tracks_for_same_t0(self):
+        state, server, owner = _v2_owner()
+
+        async def scenario():
+            server._asd_published = asyncio.Event()
+            task = asyncio.create_task(server._asd_push_loop())
+            window = _publish(state)
+            for k in range(25):
+                state.asd.push_extra_crop(
+                    4, window.audio_t0 + 0.02 + 0.04 * k, np.zeros((112, 112), np.uint8)
+                )
+            (extra,) = state.asd.extra_windows(window, offset_secs=0.0, now=time.time())
+            assert state.asd.publish_extra(
+                AsdResult("s1", 4, extra.audio_t0, np.full(25, 0.25, np.float32))
+            )
+            server._asd_published.set()
+            await asyncio.sleep(0.05)
+            server._asd_published.set()  # same t0 must not be pushed again
+            await asyncio.sleep(0.03)
+            task.cancel()
+            return window.audio_t0
+
+        t0 = asyncio.run(scenario())
+        events = [e for e in owner.events() if e["event"] == "asd"]
+        assert [(e["track_id"], e["t0"]) for e in events] == [(3, t0), (4, t0)]
+        assert events[1]["probabilities"][0] == pytest.approx(0.25)
 
 
 # ---------------------------------------------------------------------------

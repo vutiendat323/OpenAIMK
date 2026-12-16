@@ -12,7 +12,10 @@ from Visual.application.active_speaker import prepare_face_crop, prepare_face_vi
 from Visual.application.ports import Embedder, FaceDetector, LipReader, Tracker
 from Visual.application.state import SharedState
 from Visual.config import Config
+from Visual.domain.active_speaker import MAX_EXTRA_TRACKS
 from Visual.domain.geometry import face_distance, iou
+
+EXTRA_ASD_NEAR_M = 1.5
 
 
 def _new_face_line(record: dict) -> str:
@@ -145,6 +148,20 @@ def _track_loop(state: SharedState, cfg: Config, face_detector: FaceDetector,
                     if state.asd.wants_colour:  # operator capture only
                         state.asd.push_colour(
                             chosen_id, frame_ts, prepare_face_view(frame, chosen_box))
+            extras = [
+                (face_distances[tid], tid, box)
+                for _, tid, box in confirmed
+                if tid != chosen_id and 0.0 < face_distances.get(tid, 0.0) < EXTRA_ASD_NEAR_M
+            ]
+            extras.sort(key=lambda item: item[0])
+            for _, tid, box in extras[:MAX_EXTRA_TRACKS]:
+                try:
+                    extra_crop = prepare_face_crop(frame, box)
+                except Exception as e:
+                    print(f"[track] extra ASD crop error: {e}")
+                    continue
+                if extra_crop is not None:
+                    state.asd.push_extra_crop(tid, frame_ts, extra_crop)
 
         state.scene.observe_faces(tracked, face_distances, face_landmarks,
                                   frame_seq=frame_seq, captured_at=frame_ts)

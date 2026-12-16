@@ -467,3 +467,38 @@ def test_the_track_timing_includes_reading_the_lips():
         state.running = False
         for t in threads:
             t.join(timeout=2.0)
+
+
+def test_tracker_crops_at_most_two_nearby_extra_faces_below_1_5m():
+    class _FourFaces:
+        def detect(self, frame):
+            return [
+                _face_at(0.7, -0.20),
+                _face_at(1.0, -0.06),
+                _face_at(1.3, +0.15),
+                _face_at(1.8, +0.55),
+            ]
+
+    state = SharedState()
+    state.put_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+    threads = _start_track_only(state, _FourFaces())
+    try:
+        snap = _wait_for(state, lambda s: len([p for p in s.people if p.raw is not None]) == 4)
+        by_dist = sorted((p for p in snap.people if p.raw is not None), key=lambda p: p.raw)
+        nearest_id = by_dist[0].id
+        expected_extra_ids = [by_dist[1].id, by_dist[2].id]
+        far_id = by_dist[3].id
+        assert by_dist[2].raw < 1.5 <= by_dist[3].raw
+
+        state.asd.start_stream("s1")
+        for _ in range(5):
+            state.put_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+            time.sleep(0.02)
+        _wait_until(lambda: len(state.asd._crops) >= 1 and len(state.asd._extra_crops) == 2)
+        assert state.asd._track_id == nearest_id
+        assert sorted(state.asd._extra_crops) == sorted(expected_extra_ids)
+        assert far_id not in state.asd._extra_crops
+    finally:
+        state.running = False
+        for t in threads:
+            t.join(timeout=2.0)

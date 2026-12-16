@@ -173,13 +173,19 @@ class LightASD:
         self._audio_input, self._visual_input = (i.name for i in self._session.get_inputs())
         self._output = self._session.get_outputs()[0].name
 
-    def predict(self, pcm16: np.ndarray, crops: np.ndarray) -> np.ndarray:
+    def prepare_audio(self, pcm16: np.ndarray) -> np.ndarray:
+        """Compute MFCC features once so multiple faces share one audio pass."""
         if pcm16.shape != (16000,) or pcm16.dtype != np.int16:
             raise ValueError(f"pcm16 must be int16 (16000,), got {pcm16.dtype} {pcm16.shape}")
+        return prepare_audio(pcm16)
+
+    def predict_with_audio(self, audio: np.ndarray, crops: np.ndarray) -> np.ndarray:
+        """Score 25 face crops against precomputed float32 (1, 100, 13) MFCC features."""
+        if audio.shape != (1, 100, 13) or audio.dtype != np.float32:
+            raise ValueError(f"audio must be float32 (1,100,13), got {audio.dtype} {audio.shape}")
         if crops.shape != (25, 112, 112) or crops.dtype != np.uint8:
             raise ValueError(f"crops must be uint8 (25,112,112), got {crops.dtype} {crops.shape}")
 
-        audio = prepare_audio(pcm16)
         visual = crops[None].astype(np.float32)
         probs = self._session.run([self._output], {
             self._audio_input: audio,
@@ -194,3 +200,6 @@ class LightASD:
         if not ((probs >= 0.0) & (probs <= 1.0)).all():
             raise ValueError("model output has probabilities outside [0, 1]")
         return probs
+
+    def predict(self, pcm16: np.ndarray, crops: np.ndarray) -> np.ndarray:
+        return self.predict_with_audio(self.prepare_audio(pcm16), crops)

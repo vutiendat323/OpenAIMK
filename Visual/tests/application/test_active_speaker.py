@@ -310,3 +310,76 @@ def test_a_failing_lip_sync_model_stops_only_lip_sync():
         assert state.asd_status == "ready" and state.asd.latest_sync(102.0) is None
     finally:
         _stop(state, thread)
+
+
+def test_worker_scores_primary_and_extras_sharing_audio_preprocessing():
+    state = SharedState()
+    state.asd.start_stream("s1")
+    t0 = time.time() - 1.1
+    _feed_window(state.asd, track_id=7, audio_t0=t0)
+    for k in range(25):
+        state.asd.push_extra_crop(8, t0 + 0.02 + 0.04 * k, np.full((112, 112), 40, np.uint8))
+
+    sentinel_audio = np.ones((1, 100, 13), np.float32)
+
+    class _SharedDetector:
+        def __init__(self):
+            self.prepare_calls = 0
+            self.predict_with_audio_calls = []
+
+        def prepare_audio(self, pcm16):
+            self.prepare_calls += 1
+            return sentinel_audio
+
+        def predict_with_audio(self, audio, crops):
+            self.predict_with_audio_calls.append((audio is sentinel_audio, float(crops.mean())))
+            val = 0.2 if crops.mean() > 25 else 0.9
+            return np.full(25, val, np.float32)
+
+        def predict(self, pcm16, crops):
+            raise AssertionError("predict() should not be used when prepare_audio is available")
+
+    detector = _SharedDetector()
+    thread = _run(state, detector)
+    try:
+        assert _wait(lambda: len(state.asd.latest_extra_results(time.time())) == 1)
+        primary = state.asd.latest_result(time.time())
+        (extra,) = state.asd.latest_extra_results(time.time())
+        assert primary is not None and primary.track_id == 7
+        assert float(primary.probabilities[0]) == pytest.approx(0.9)
+        assert extra.track_id == 8 and extra.audio_t0 == primary.audio_t0
+        assert float(extra.probabilities[0]) == pytest.approx(0.2)
+        assert detector.prepare_calls == 1
+        assert len(detector.predict_with_audio_calls) == 2
+        assert all(same for same, _ in detector.predict_with_audio_calls)
+    finally:
+        _stop(state, thread)
+
+
+def test_extra_track_inference_error_does_not_disable_primary_asd():
+    state = SharedState()
+    state.asd.start_stream("s1")
+    t0 = time.time() - 1.1
+    _feed_window(state.asd, track_id=7, audio_t0=t0)
+    for k in range(25):
+        state.asd.push_extra_crop(8, t0 + 0.02 + 0.04 * k, np.full((112, 112), 40, np.uint8))
+
+    class _ExtraFailsDetector:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, pcm16, crops):
+            self.calls += 1
+            if crops.mean() > 25:
+                raise RuntimeError("bad extra crop")
+            return _PROBS
+
+    detector = _ExtraFailsDetector()
+    thread = _run(state, detector)
+    try:
+        assert _wait(lambda: detector.calls >= 2 and state.asd.latest_result(time.time()) is not None)
+        assert state.asd_status == "ready"
+        assert state.asd.active
+        assert state.asd.latest_extra_results(time.time()) == []
+    finally:
+        _stop(state, thread)

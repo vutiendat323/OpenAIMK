@@ -67,6 +67,13 @@ def prepare_face_view(frame_bgr: np.ndarray, box: tuple) -> np.ndarray | None:
     return cv2.resize(crop, (_RESIZE, _RESIZE))
 
 
+def _validate_probs(raw: object) -> np.ndarray:
+    probs = np.asarray(raw, dtype=np.float32)
+    if probs.shape != (NUM_BINS,) or not ((probs >= 0.0) & (probs <= 1.0)).all():
+        raise ValueError(f"model output must be 25 values in [0, 1], got {probs.shape}")
+    return probs
+
+
 def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector,
               lip_sync: LipSyncScorer | None = None) -> None:
     """Score the newest complete window of the selected track as soon as input arrives.
@@ -87,16 +94,39 @@ def _asd_loop(state: SharedState, cfg: Config, detector: ActiveSpeakerDetector,
         window = state.asd.next_window(offset_secs=cfg.asd_audio_offset_secs, now=time.time())
         if window is None:
             continue
+        shared_audio = None
+        use_shared_audio = (
+            hasattr(detector, "prepare_audio") and hasattr(detector, "predict_with_audio")
+        )
         try:
-            probs = np.asarray(detector.predict(window.pcm16, window.crops), dtype=np.float32)
-            if probs.shape != (NUM_BINS,) or not ((probs >= 0.0) & (probs <= 1.0)).all():
-                raise ValueError(f"model output must be 25 values in [0, 1], got {probs.shape}")
+            if use_shared_audio:
+                shared_audio = detector.prepare_audio(window.pcm16)
+                raw = detector.predict_with_audio(shared_audio, window.crops)
+            else:
+                raw = detector.predict(window.pcm16, window.crops)
+            probs = _validate_probs(raw)
         except Exception as e:
             print(f"[asd] inference failed, ASD disabled until restart: {e}")
             state.asd_status = "unavailable"
             state.asd.stop_stream(window.stream_id)
             return
         state.asd.publish(AsdResult(window.stream_id, window.track_id, window.audio_t0, probs))
+
+        for extra in state.asd.extra_windows(
+            window, offset_secs=cfg.asd_audio_offset_secs, now=time.time()
+        ):
+            try:
+                if use_shared_audio:
+                    extra_raw = detector.predict_with_audio(shared_audio, extra.crops)
+                else:
+                    extra_raw = detector.predict(extra.pcm16, extra.crops)
+                extra_probs = _validate_probs(extra_raw)
+            except Exception as e:
+                print(f"[asd] extra track {extra.track_id} inference failed: {e}")
+                continue
+            state.asd.publish_extra(
+                AsdResult(extra.stream_id, extra.track_id, extra.audio_t0, extra_probs)
+            )
         if lip_sync is None:
             continue
         span = state.asd.sync_window(offset_secs=cfg.asd_audio_offset_secs, now=time.time())

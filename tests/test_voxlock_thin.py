@@ -1107,3 +1107,83 @@ asyncio.run(main())
     assert result["reset_affinity_ok"] is True
     assert result["healthy_missing"] == []
     assert "gate_tasks_stopped" in result["stopped_missing"]
+
+
+def test_native_enrolment_ignores_far_other_asd_and_vetoes_near_other_asd_without_blocking_live_audio():
+    result = _run("""
+import tempfile
+from pathlib import Path
+
+class Group(Faces):
+    def __init__(self, *, asd=0.9, dist=0.5, other_asd=None, other_dist=1.8):
+        super().__init__(asd=asd, dist=dist, other_asd=other_asd)
+        self.other_dist = other_dist
+
+    def tracks_at(self, t):
+        tracks = []
+        if self.visible:
+            tracks.append({'track_id': 7, 'distance_m': self.dist})
+        if self.other_asd is not None:
+            tracks.append({'track_id': 3, 'distance_m': self.other_dist})
+        return tracks
+
+async def main(directory):
+    faces = Group(asd=0.9, dist=0.5, other_asd=0.90, other_dist=1.8)
+    sent = []
+
+    async def on_pcm(pcm, accepted, reason):
+        sent.append((pcm, accepted, reason))
+
+    session = ThinVoxLockSession(
+        7, Bridge(), faces, FakeVoxLock(), on_pcm, lambda record: None,
+        native_turns=True, stay_m=1.0, log_dir=directory,
+    )
+    await session.start()
+    try:
+        # 1. Far face (>= 1.5 m) with high ASD does not veto native enrolment.
+        for _ in range(5):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: len(sent) == 5)
+
+        # 2. Near face (< 1.5 m) with ASD >= 0.50 vetoes sample 1 but never blocks live audio.
+        faces.other_dist, faces.other_asd = 1.1, 0.65
+        session.push_audio(packet40(2000))
+        assert await until(lambda: len(sent) == 6)
+
+        # 3. Finish remaining 74 samples to complete 3.0 s enrolment.
+        faces.other_asd = 0.20
+        for _ in range(74):
+            session.push_audio(packet40(3000))
+        assert await until(lambda: session.gate.tse_ready)
+
+        # 4. Once enrolled, a near speaker never blocks or silences voxlock_stream.
+        faces.other_dist, faces.other_asd = 1.1, 0.90
+        session.push_audio(packet40(4000))
+        session.push_audio(packet40(4000))
+        assert await until(lambda: any(r == 'voxlock_stream' for _, _, r in sent))
+    finally:
+        await session.close()
+
+    rows = [json.loads(line) for line in next(directory.glob('native-*.jsonl')).read_text().splitlines()]
+    samples = [r['enrolment'] for r in rows if 'enrolment' in r]
+    stream_rows = [r for r in rows if r.get('reason') == 'voxlock_stream']
+    report({
+        'far_sample': samples[0],
+        'near_sample': samples[1],
+        'sent_during_veto': sent[5][2],
+        'stream_count': len(stream_rows),
+        'last_stream_reason': sent[-1][2],
+    })
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(Path(tmp)))
+""")
+    assert result["far_sample"]["status"] == "selected"
+    assert result["far_sample"]["others_talking"] is False
+    assert result["far_sample"]["other_asd"] == 0.9
+    assert result["near_sample"]["status"] == "rejected"
+    assert result["near_sample"]["reasons"] == ["others_talking"]
+    assert result["near_sample"]["other_asd"] == 0.65
+    assert result["sent_during_veto"] == "native_pre_enrol"
+    assert result["stream_count"] >= 1
+    assert result["last_stream_reason"] == "voxlock_stream"

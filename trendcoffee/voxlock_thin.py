@@ -56,6 +56,7 @@ ASD_WAIT_S = 0.04
 TSE_TIMEOUT_S = 0.5
 HISTORY_S = 2.0
 NEAR_FACE_M = 0.8
+OTHER_NEAR_M = 1.5
 MOUTH_ACTIVE = 0.50
 ASD_LIPS = 0.50
 DENOISE_QUEUE_MAX = 4  # bounded 2-stage buffer (4 * 40 ms = 160 ms) between CPU & GPU lanes
@@ -851,6 +852,7 @@ class ThinVoxLockSession:
         distance = None
         others_talking = False
         other_mouth_active = False
+        max_other_asd: float | None = None
         limit = self.stay_m
         if fresh:
             for track in self.faces.tracks_at(span.start):
@@ -881,10 +883,14 @@ class ThinVoxLockSession:
                 if asd is None:
                     mouth = self.faces.mouth(tid, t0, t1)
                     other_mouth_active |= mouth is not None and mouth >= MOUTH_ACTIVE
-                elif asd >= ASD_LIPS:
-                    others_talking = True
-                    if evidence is not None:
-                        evidence.setdefault("other_speech_sources", []).append("asd")
+                else:
+                    max_other_asd = asd if max_other_asd is None else max(max_other_asd, asd)
+                    valid_other_dist = type(dist) in (int, float) and 0 < dist < math.inf
+                    other_far = valid_other_dist and dist >= OTHER_NEAR_M
+                    if asd >= ASD_LIPS and (not self.native_turns or not other_far):
+                        others_talking = True
+                        if evidence is not None:
+                            evidence.setdefault("other_speech_sources", []).append("asd")
         # In native mode a bystander's mouth movement alone cannot veto the nearby guest.
         if not self.native_turns:
             others_talking |= other_mouth_active
@@ -907,6 +913,7 @@ class ThinVoxLockSession:
                 owner_tracked=owner_tracked,
                 distance_m=distance,
                 asd_source=asd_source,
+                other_asd=_round(max_other_asd),
                 other_mouth_active=other_mouth_active,
             )
         return guest_asd, bool(guest_visible), owner_near, others_talking

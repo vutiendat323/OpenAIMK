@@ -108,6 +108,7 @@ class VisionWSServer:
         self._asd_stream: str | None = None
         self._asd_version: int | None = None
         self._asd_sent_t0: float | None = None
+        self._asd_extra_sent_t0: dict[int, float] = {}
         self._asd_published: asyncio.Event | None = None
         # Lip crops for the v2 owner: bytes ready to send, newest 8 kept.  `gen` changes with
         # every on/off so a crop scheduled before the change is dropped when it lands.
@@ -174,6 +175,9 @@ class VisionWSServer:
         # Only a result still within 1 s of its window's end; it keeps its own
         # audio t0 however many faces events carry it.
         result = self._state.asd.latest_result(now)
+        extra_by_track = {
+            r.track_id: r for r in self._state.asd.latest_extra_results(now)
+        }
         tracks = []
         scene = self._state.scene.snapshot()
         if self._video_selected_at is not None and (
@@ -183,10 +187,14 @@ class VisionWSServer:
         pad_fresh = scene.spoof_captured_at is not None and 0 <= now - scene.spoof_captured_at <= 1.5
         for p in scene.people:
             x1, _, x2, _ = p.box
+            res = (
+                result if (result is not None and result.track_id == p.id)
+                else extra_by_track.get(p.id)
+            )
             asd, prob = None, None
-            if result is not None and result.track_id == p.id:
-                probs = [float(v) for v in result.probabilities]
-                asd = {"stream_id": result.stream_id, "t0": result.audio_t0,
+            if res is not None:
+                probs = [float(v) for v in res.probabilities]
+                asd = {"stream_id": res.stream_id, "t0": res.audio_t0,
                        "frame_secs": BIN_STEP_SECS, "probabilities": probs}
                 prob = (probs[-1] + probs[-2]) / 2
             tracks.append({
@@ -533,6 +541,7 @@ class VisionWSServer:
             return reply("busy")
         self._asd_owner, self._asd_stream = websocket, stream_id
         self._asd_version, self._asd_sent_t0 = version, None
+        self._asd_extra_sent_t0.clear()
         self._set_asd_crops(False)  # a new stream asks for crops again
         self._state.asd.start_stream(stream_id)
         return reply("ready")
@@ -639,6 +648,24 @@ class VisionWSServer:
                 self._asd_crops_sent.append(now)
                 self._prune_crops_sent(now)
 
+    def _build_asd_event(self, result, *, include_sync: bool = False) -> dict:
+        event = {
+            "event": "asd",
+            "stream_id": result.stream_id,
+            "track_id": result.track_id,
+            "t0": result.audio_t0,
+            "frame_secs": BIN_STEP_SECS,
+            "probabilities": [float(v) for v in result.probabilities],
+        }
+        if include_sync:
+            sync = self._state.asd.latest_sync(time.time())
+            if (sync is not None and sync.stream_id == result.stream_id
+                    and sync.track_id == result.track_id):
+                # Lip-sync confidence of the 1.52 s ending at `end` (optional; newest known).
+                event["sync"] = {"end": sync.end, "secs": SYNC_PACKETS * PACKET_SECS,
+                                 "confidence": sync.confidence}
+        return event
+
     def _asd_event(self) -> dict | None:
         """The newest ASD result for the v2 owner, once per window."""
         if self._asd_owner is None or self._asd_version != 2:
@@ -648,16 +675,20 @@ class VisionWSServer:
                 or result.audio_t0 == self._asd_sent_t0):
             return None
         self._asd_sent_t0 = result.audio_t0
-        event = {"event": "asd", "stream_id": result.stream_id, "track_id": result.track_id,
-                 "t0": result.audio_t0, "frame_secs": BIN_STEP_SECS,
-                 "probabilities": [float(v) for v in result.probabilities]}
-        sync = self._state.asd.latest_sync(time.time())
-        if (sync is not None and sync.stream_id == result.stream_id
-                and sync.track_id == result.track_id):
-            # Lip-sync confidence of the 1.52 s ending at `end` (optional; newest known).
-            event["sync"] = {"end": sync.end, "secs": SYNC_PACKETS * PACKET_SECS,
-                             "confidence": sync.confidence}
-        return event
+        return self._build_asd_event(result, include_sync=True)
+
+    def _extra_asd_events(self) -> list[dict]:
+        """Any unsent ASD results for nearby non-primary tracks of the v2 owner."""
+        if self._asd_owner is None or self._asd_version != 2:
+            return []
+        events: list[dict] = []
+        for result in self._state.asd.latest_extra_results(time.time()):
+            if (result.stream_id != self._asd_stream
+                    or self._asd_extra_sent_t0.get(result.track_id) == result.audio_t0):
+                continue
+            self._asd_extra_sent_t0[result.track_id] = result.audio_t0
+            events.append(self._build_asd_event(result))
+        return events
 
     def _publish_listener(self, loop):
         """Runs on the ASD worker thread: wake the push loop on the WS loop."""
@@ -677,23 +708,33 @@ class VisionWSServer:
             # One bad result must not end every later push (CancelledError is
             # a BaseException and still stops the loop).
             try:
-                owner, event = self._asd_owner, self._asd_event()
-                if owner is None or event is None:
+                owner = self._asd_owner
+                if owner is None:
                     continue
-                payload = json.dumps(event)
+                events = []
+                primary = self._asd_event()
+                if primary is not None:
+                    events.append(primary)
+                events.extend(self._extra_asd_events())
+                if not events:
+                    continue
+                payloads = [json.dumps(event) for event in events]
             except Exception:
                 _log.exception("WS asd event error")
                 continue
-            try:
-                await owner.send(payload)
-            except Exception as e:
-                _log.debug("WS asd send error: %s", e)
+            for payload in payloads:
+                try:
+                    await owner.send(payload)
+                except Exception as e:
+                    _log.debug("WS asd send error: %s", e)
 
     def _release_asd(self, websocket) -> None:
         """Stop and clear *websocket*'s own stream; anyone else's is untouched."""
         if websocket is self._asd_owner:
             self._state.asd.stop_stream(self._asd_stream)
             self._asd_owner, self._asd_stream, self._asd_version = None, None, None
+            self._asd_sent_t0 = None
+            self._asd_extra_sent_t0.clear()
             self._set_asd_crops(False)
 
     def _process_request(self, connection, request):

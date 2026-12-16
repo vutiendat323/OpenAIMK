@@ -181,6 +181,38 @@ def test_predict_rejects_nan_output(tmp_path, monkeypatch):
         model.predict(_GOOD_PCM, _GOOD_CROPS)
 
 
+def test_prepare_audio_and_predict_with_audio_match_predict(tmp_path, monkeypatch):
+    recorded = []
+
+    class _RecordingSession(_FakeSession):
+        def run(self, output_names, feed):
+            recorded.append((feed["audio"].copy(), feed["visual"].copy()))
+            return super().run(output_names, feed)
+
+    monkeypatch.setattr(
+        light_asd_module.ort,
+        "InferenceSession",
+        lambda path, sess_options=None, providers=None: _RecordingSession(_GOOD_OUTPUT, providers),
+    )
+    model = LightASD(_write_model_and_manifest(tmp_path))
+    pcm = (np.sin(np.arange(16000) * 0.05) * 3000).astype(np.int16)
+    crops = np.full((25, 112, 112), 42, dtype=np.uint8)
+
+    via_predict = model.predict(pcm, crops)
+    audio = model.prepare_audio(pcm)
+    via_split = model.predict_with_audio(audio, crops)
+
+    assert audio.shape == (1, 100, 13) and audio.dtype == np.float32
+    assert np.allclose(via_split, via_predict)
+    assert np.array_equal(recorded[0][0], recorded[1][0])
+    with pytest.raises(ValueError):
+        model.predict_with_audio(np.zeros((1, 99, 13), np.float32), crops)
+    with pytest.raises(ValueError):
+        model.predict_with_audio(np.zeros((1, 100, 13), np.float64), crops)
+    with pytest.raises(ValueError):
+        model.predict_with_audio(audio, np.zeros((25, 56, 56), np.uint8))
+
+
 def test_predict_rejects_out_of_range_output(tmp_path, monkeypatch):
     bad = _GOOD_OUTPUT.copy()
     bad[0] = 1.5

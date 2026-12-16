@@ -3,7 +3,14 @@
 import numpy as np
 import pytest
 
-from Visual.domain.active_speaker import AsdResult, AsdWindow, AVBuffer
+from Visual.domain.active_speaker import (
+    MAX_EXTRA_TRACKS,
+    NEAREST_TOLERANCE_SECS,
+    RESULT_VALID_SECS,
+    AsdResult,
+    AsdWindow,
+    AVBuffer,
+)
 
 PACKET_SECS = 0.080
 PACKET_SAMPLES = 1280
@@ -560,3 +567,78 @@ class TestCropListener:
         buffer.set_crop_listener(None)
         buffer.push_crop(1, 100.0, np.zeros((112, 112), np.uint8))
         assert seen == []
+
+
+class TestExtraTrackWindows:
+    def test_extra_crops_stay_capped_and_return_aligned_windows_on_primary_audio(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        feed_window(buffer, "s1", 1, audio_t0=100.0, video_shift=0.0)
+        for k in range(25):
+            ts = 100.02 + 0.04 * k
+            buffer.push_extra_crop(1, ts, np.full((112, 112), 10, np.uint8))
+            buffer.push_extra_crop(2, ts, np.full((112, 112), 20, np.uint8))
+            buffer.push_extra_crop(3, ts, np.full((112, 112), 30, np.uint8))
+            buffer.push_extra_crop(4, ts, np.full((112, 112), 40, np.uint8))
+        assert sorted(buffer._extra_crops) == [2, 3]
+        assert len(buffer._extra_crops) == MAX_EXTRA_TRACKS
+
+        primary = buffer.next_window(offset_secs=0.0, now=101.3)
+        assert primary is not None
+        extras = buffer.extra_windows(primary, offset_secs=0.0, now=101.3)
+        assert [w.track_id for w in extras] == [2, 3]
+        for w, fill in zip(extras, (20, 30)):
+            assert w.audio_t0 == primary.audio_t0
+            assert np.array_equal(w.pcm16, primary.pcm16)
+            assert w.crops.shape == (25, 112, 112)
+            assert np.all(w.crops == fill)
+        assert buffer.extra_windows(primary, offset_secs=0.0, now=101.3) == []
+
+        probs2 = np.full(25, 0.2, np.float32)
+        probs3 = np.full(25, 0.7, np.float32)
+        assert not buffer.publish_extra(AsdResult("other", 2, primary.audio_t0, probs2))
+        assert not buffer.publish_extra(AsdResult("s1", 1, primary.audio_t0, probs2))
+        assert not buffer.publish_extra(AsdResult("s1", 2, primary.audio_t0 + 0.08, probs2))
+        assert buffer.publish_extra(AsdResult("s1", 3, primary.audio_t0, probs3))
+        assert buffer.publish_extra(AsdResult("s1", 2, primary.audio_t0, probs2))
+
+        fresh = buffer.latest_extra_results(101.5)
+        assert [r.track_id for r in fresh] == [2, 3]
+        assert buffer.latest_extra_results(primary.audio_t0 + RESULT_VALID_SECS + 0.01) == []
+
+    def test_stale_extra_eviction_track_promotion_and_gap_resets(self):
+        buffer = AVBuffer()
+        buffer.start_stream("s1")
+        feed_window(buffer, "s1", 1, audio_t0=100.0, video_shift=0.0)
+        for k in range(25):
+            ts = 100.02 + 0.04 * k
+            buffer.push_extra_crop(2, ts, np.full((112, 112), 2, np.uint8))
+            buffer.push_extra_crop(3, ts, np.full((112, 112), 3, np.uint8))
+        later = 100.98 + NEAREST_TOLERANCE_SECS + 0.05
+        buffer.push_extra_crop(2, later, np.full((112, 112), 2, np.uint8))
+        buffer.push_extra_crop(4, later, np.full((112, 112), 4, np.uint8))
+        assert sorted(buffer._extra_crops) == [2, 4]
+
+        primary = buffer.next_window(offset_secs=0.0, now=101.3)
+        extras = buffer.extra_windows(primary, offset_secs=0.0, now=101.3)
+        assert [w.track_id for w in extras] == [2]
+        assert buffer.publish_extra(AsdResult("s1", 2, primary.audio_t0, np.full(25, 0.4, np.float32)))
+
+        buffer.select_track(2)
+        assert 2 not in buffer._extra_crops
+        assert buffer.latest_extra_results(101.5) == []
+
+        buffer.select_track(1)
+        feed_window(buffer, "s1", 1, audio_t0=102.0, video_shift=0.0)
+        for k in range(25):
+            buffer.push_extra_crop(4, 102.02 + 0.04 * k, np.full((112, 112), 4, np.uint8))
+        primary2 = buffer.next_window(offset_secs=0.0, now=103.3)
+        extras2 = buffer.extra_windows(primary2, offset_secs=0.0, now=103.3)
+        assert [w.track_id for w in extras2] == [4]
+        res4 = AsdResult("s1", 4, primary2.audio_t0, np.full(25, 0.8, np.float32))
+        assert buffer.publish_extra(res4)
+        assert not buffer.push_audio("s1", 99, 105.0, np.zeros(PACKET_SAMPLES, np.int16))
+        assert buffer.latest_extra_results(105.5) == []
+        assert not buffer.publish_extra(res4)
+        buffer.select_track(None)
+        assert buffer._extra_crops == {}
